@@ -46,7 +46,7 @@ import kotlinx.coroutines.withContext
 sealed interface ReaderUiState {
     data object Loading : ReaderUiState
 
-    data class Error(val message: String) : ReaderUiState
+    data class Error(val error: ContentLoadError) : ReaderUiState
 
     data class Ready(
         val volume: ComicVolume,
@@ -225,14 +225,15 @@ class ReaderViewModel(
                         startPage = safeStartPage,
                         title = comic.title,
                     )
-                } catch (e: ComicOpenException) {
-                    ReaderUiState.Error(e.message ?: "打开失败")
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: SecurityException) {
-                    ReaderUiState.Error("没有权限读取该文件，可能已失效")
                 } catch (e: Exception) {
-                    ReaderUiState.Error(e.message?.let { "打开漫画失败：$it" } ?: "打开漫画失败")
+                    val message = when (e) {
+                        is ComicOpenException -> e.message ?: "打开失败"
+                        is SecurityException -> "没有权限读取该文件，可能已失效"
+                        else -> e.message?.let { "打开漫画失败：$it" } ?: "打开漫画失败"
+                    }
+                    ReaderUiState.Error(plainContentLoadError(message).recordFailure("Open local comic", e))
                 }
         }
     }

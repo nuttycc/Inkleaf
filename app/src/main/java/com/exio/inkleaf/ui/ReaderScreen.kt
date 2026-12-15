@@ -124,6 +124,7 @@ import com.exio.inkleaf.data.PageRenderRequest
 import com.exio.inkleaf.data.ReaderPageCacheKey
 import com.exio.inkleaf.data.ReaderPageDirection
 import com.exio.inkleaf.data.ReaderSettings
+import com.exio.inkleaf.diagnostics.LocalDiagnostics
 import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -183,8 +184,7 @@ fun ReaderScreen(
     val presentationState =
         when (val state = viewModel.state) {
             ReaderUiState.Loading -> ReaderPresentationState.Loading
-            is ReaderUiState.Error ->
-                ReaderPresentationState.Error(plainContentLoadError(state.message))
+            is ReaderUiState.Error -> ReaderPresentationState.Error(state.error)
             is ReaderUiState.Ready ->
                 ReaderPresentationState.Ready(
                     volume = state.volume,
@@ -444,6 +444,9 @@ private fun ComicPager(
     val currentContextPage = pagerChapterWindow?.contextPageAt(pagerState.currentPage)
     val currentRealPage = currentContextPage?.pageIndex ?: pagerState.currentPage
     val currentVolume = currentContextPage?.chapter?.payload?.volume ?: volume
+    LaunchedEffect(currentVolume, currentRealPage) {
+        LocalDiagnostics.trail.add("Reader page ${currentRealPage + 1}/${currentVolume.totalPageCount}")
+    }
     val isCurrentVolumeActive = actions.isVolumeActive(currentVolume)
     val currentTransition = (currentWindowItem as? ReaderChapterWindowItem.Boundary)?.transition
     val isTransitionPage = currentTransition != null
@@ -1716,7 +1719,7 @@ private fun ComicPage(
     var decodeRetryRequest by remember(pageStateKey) { mutableIntStateOf(0) }
     // 网络类失败的手动重试：点击错误页触发 produceState 重跑（滑走再滑回的显式替代）
     var pageRetryRequest by remember(pageStateKey) { mutableIntStateOf(0) }
-    var decodeFailureMessage by remember(pageStateKey) { mutableStateOf<String?>(null) }
+    var decodeFailure by remember(pageStateKey) { mutableStateOf<ContentLoadError?>(null) }
     val isCurrentPage = pageStateKey == currentPageStateKey
     fun resetZoom() {
         scale = MIN_ZOOM_SCALE
@@ -1827,10 +1830,10 @@ private fun ComicPage(
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (e: ComicOpenException) {
-                            PageContent.Error(e.toContentLoadError())
-                        } catch (_: Exception) {
-                            PageContent.Error(plainContentLoadError("本页无法打开"))
+                        } catch (e: Exception) {
+                            val error = if (e is ComicOpenException) e.toContentLoadError()
+                                else plainContentLoadError("本页无法打开")
+                            PageContent.Error(error.recordFailure("Load page ${page + 1}", e))
                         } finally {
                             onVolumeTaskFinished(volume)
                         }
@@ -1923,7 +1926,8 @@ private fun ComicPage(
                                     if (decodeRetryRequest == 0 && volume.invalidatePage(page)) {
                                         decodeRetryRequest += 1
                                     } else {
-                                        decodeFailureMessage = "页面图片无法解码"
+                                        decodeFailure = plainContentLoadError("页面图片无法解码")
+                                            .recordFailure("Decode page ${page + 1}", it.result.throwable)
                                         imageReady = true
                                     }
                                 },
@@ -1986,6 +1990,7 @@ private fun ComicPage(
                                     style = MaterialTheme.typography.labelMedium,
                                 )
                             }
+                            CopyErrorButton(c.error, contentColor)
                         }
                     }
 
@@ -1998,14 +2003,18 @@ private fun ComicPage(
 
                     is PageContent.Bitmap,
                     is PageContent.Bytes -> {
-                        if (decodeFailureMessage != null) {
-                            Text(
-                                text = requireNotNull(decodeFailureMessage),
-                                color = contentColor,
-                                style = MaterialTheme.typography.bodyLarge,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(32.dp),
-                            )
+                        val failure = decodeFailure
+                        if (failure != null) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = failure.message,
+                                    color = contentColor,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(32.dp),
+                                )
+                                CopyErrorButton(failure, contentColor)
+                            }
                         } else if (pagePainter == null) {
                             DelayedSpinner(showDelay = 200.milliseconds, color = contentColor)
                         } else {

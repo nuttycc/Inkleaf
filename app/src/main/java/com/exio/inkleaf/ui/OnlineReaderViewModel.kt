@@ -691,6 +691,7 @@ internal class OnlineReaderViewModel(
             state =
                 ReaderPresentationState.Error(
                     error.toContentLoadError(isNetworkAvailable = application.isNetworkAvailable())
+                        .recordFailure("Open online chapter ($pluginId)", error)
                 )
         }
     }

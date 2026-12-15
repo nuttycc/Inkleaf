@@ -1,5 +1,6 @@
 package com.exio.inkleaf.ui
 
+import android.content.ClipData
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -17,19 +18,45 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlinedR
+import com.exio.inkleaf.diagnostics.LocalDiagnostics
+import kotlinx.coroutines.launch
+
+internal fun ContentLoadError.recordFailure(operation: String, cause: Throwable): ContentLoadError =
+    copy(technicalDetail = LocalDiagnostics.recordError("$operation ($kind)\n${cause.stackTraceToString()}"))
+
+@Composable
+internal fun CopyErrorButton(error: ContentLoadError, contentColor: Color) {
+    if (error.technicalDetail.isBlank()) return
+    var copied by remember(error) { mutableStateOf(false) }
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    TextButton(
+        onClick = {
+            scope.launch {
+                val clip = ClipData.newPlainText("Inkleaf", error.technicalDetail.take(48_000))
+                clipboard.setClipEntry(ClipEntry(clip))
+                copied = true
+            }
+        },
+        colors = ButtonDefaults.textButtonColors(contentColor = contentColor.copy(alpha = 0.8f)),
+    ) {
+        Text(if (copied) "已复制错误信息" else "复制错误信息")
+    }
+}
 
 /** 按失败类别选择 Material Symbols 图标，供阅读器各错误态使用。 */
 internal fun ContentLoadErrorKind.errorIconRes(): Int =
@@ -68,8 +95,6 @@ internal fun ReaderErrorContent(
     onAction: (() -> Unit)? = null,
     actionLabel: String? = null,
 ) {
-    var detailCopied by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
     Column(
         modifier = modifier.padding(horizontal = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -123,17 +148,6 @@ internal fun ReaderErrorContent(
         ) {
             Text(backLabel)
         }
-        if (error.technicalDetail.isNotBlank()) {
-            TextButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(error.technicalDetail))
-                    detailCopied = true
-                },
-                colors =
-                    ButtonDefaults.textButtonColors(contentColor = contentColor.copy(alpha = 0.6f)),
-            ) {
-                Text(if (detailCopied) "已复制错误信息" else "复制错误信息")
-            }
-        }
+        CopyErrorButton(error, contentColor)
     }
 }
