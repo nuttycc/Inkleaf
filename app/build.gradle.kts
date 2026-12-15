@@ -37,7 +37,7 @@ val gitShortHash = providers.exec {
 
 android {
     namespace = "com.exio.inkleaf"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
         applicationId = "com.exio.inkleaf"

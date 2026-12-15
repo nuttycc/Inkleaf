@@ -13,6 +13,7 @@ import com.ms.square.debugoverlay.DebugOverlay
 import com.ms.square.debugoverlay.extension.timber.DebugOverlayTimberTree
 import com.ms.square.debugoverlay.model.LogEntry
 import java.io.File
+import java.io.OutputStream
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,8 +34,12 @@ internal object LocalDiagnostics {
         scope.launch { runCatching { history.records() } }
         trail.add("App started")
         DebugOverlay.addBugReportContributor(
-            BugReportDataContributor("inkleaf.txt") { out ->
-                out.write(redactDiagnostics(summary()).toByteArray())
+            object : BugReportDataContributor {
+                override val filename = "inkleaf.txt"
+
+                override fun writeTo(outputStream: OutputStream) {
+                    outputStream.write(redactDiagnostics(summary()).toByteArray())
+                }
             }
         )
     }

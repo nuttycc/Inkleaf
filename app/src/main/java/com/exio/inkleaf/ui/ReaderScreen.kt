@@ -52,11 +52,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -1108,8 +1108,6 @@ private fun ReaderTopBar(
 }
 
 /** Shared reader bottom Chrome for page controls and chapter-transition status. */
-// Slider 的 thumb/track 自定义插槽在 M3 里仍标记为实验性 API
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderBottomControls(
     visible: Boolean,
@@ -1179,7 +1177,11 @@ private fun ReaderBottomControls(
                     Column {
                         // 拖动中的临时值；null = 未在拖动，滑杆跟随真实页码。
                         // 松手才真正跳页：拖动中实时翻页会狂触发图片加载
-                        var draggingValue by remember { mutableStateOf<Float?>(null) }
+                        var draggingValue by remember(pageCount) { mutableStateOf<Float?>(null) }
+                        val sliderState = remember(pageCount) {
+                            SliderState(trackRange = 0f..(pageCount - 1).coerceAtLeast(0).toFloat())
+                        }
+                        sliderState.value = draggingValue ?: currentPage.toFloat()
                         val shownPage = draggingValue?.roundToInt() ?: currentPage
 
                         // 胶片条与滑杆共享 shownPage：拖滑杆时胶片实时跟随滚动，
@@ -1213,7 +1215,7 @@ private fun ReaderBottomControls(
                                 modifier = Modifier.widthIn(min = 36.dp),
                             )
                             Slider(
-                                value = draggingValue ?: currentPage.toFloat(),
+                                state = sliderState,
                                 onValueChange = { draggingValue = it },
                                 onValueChangeFinished = {
                                     draggingValue?.let { value ->
@@ -1221,7 +1223,6 @@ private fun ReaderBottomControls(
                                         draggingValue = null
                                     }
                                 },
-                                valueRange = 0f..(pageCount - 1).coerceAtLeast(0).toFloat(),
                                 thumb = {
                                     Box(
                                         modifier =
@@ -1230,14 +1231,8 @@ private fun ReaderBottomControls(
                                                 .background(Color.White)
                                     )
                                 },
-                                track = {
-                                    val fraction =
-                                        if (pageCount > 1) {
-                                            (draggingValue ?: currentPage.toFloat()) /
-                                                (pageCount - 1)
-                                        } else {
-                                            0f
-                                        }
+                                track = { state ->
+                                    val fraction = state.coercedValueAsFraction
                                     Box(modifier = Modifier.fillMaxWidth().height(14.dp)) {
                                         Box(
                                             modifier =
