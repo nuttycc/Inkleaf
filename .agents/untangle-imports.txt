@@ -1,0 +1,905 @@
+app/src/main/java/com/exio/inkleaf/AtomicFileReplacement.kt
+
+
+app/src/main/java/com/exio/inkleaf/DeveloperMode.kt
+
+
+app/src/main/java/com/exio/inkleaf/InkleafApplication.kt
+ com.exio.inkleaf.data.AlbumExporter
+ com.exio.inkleaf.data.AlbumRepository
+ com.exio.inkleaf.data.ComicRepository
+ com.exio.inkleaf.data.OnlinePageCache
+ com.exio.inkleaf.data.ReaderCache
+ com.exio.inkleaf.plugin.OnlineContentRepository
+ com.exio.inkleaf.plugin.PluginBrowseRepository
+ com.exio.inkleaf.plugin.PluginCatalog
+ com.exio.inkleaf.plugin.PluginManager
+ com.exio.inkleaf.plugin.PluginNetworkPolicy
+ com.exio.inkleaf.plugin.PluginPackageStore
+ com.exio.inkleaf.plugin.PluginRepoRepository
+ com.exio.inkleaf.plugin.PluginRuntimeManager
+ com.exio.inkleaf.plugin.PluginSessionStateRepository
+ com.exio.inkleaf.plugin.PluginSettingsRepository
+ com.exio.inkleaf.plugin.SourceActionRunner
+ com.exio.inkleaf.plugin.SourceSessionHint
+ com.exio.inkleaf.plugin.asSessionStore
+
+app/src/main/java/com/exio/inkleaf/InkleafFileProvider.kt
+
+
+app/src/main/java/com/exio/inkleaf/MainActivity.kt
+ com.exio.inkleaf.data.ThemeSettings
+ com.exio.inkleaf.data.ThemeSettingsRepository
+ com.exio.inkleaf.plugin.PluginContentCodec
+ com.exio.inkleaf.ui.AlbumEditorScreen
+ com.exio.inkleaf.ui.FavoriteViewerScreen
+ com.exio.inkleaf.ui.HistoryScreen
+ com.exio.inkleaf.ui.ImportFromFileScreen
+ com.exio.inkleaf.ui.ImportFromUrlScreen
+ com.exio.inkleaf.ui.OnlineComicScreen
+ com.exio.inkleaf.ui.OnlineReaderScreen
+ com.exio.inkleaf.ui.OnlineReaderTarget
+ com.exio.inkleaf.ui.PluginDiscoverScreen
+ com.exio.inkleaf.ui.ReaderScreen
+ com.exio.inkleaf.ui.SavedScreen
+ com.exio.inkleaf.ui.SettingsScreen
+ com.exio.inkleaf.ui.ShelfScreen
+ com.exio.inkleaf.ui.SourceDetailScreen
+ com.exio.inkleaf.ui.SourceListMode
+ com.exio.inkleaf.ui.SourceListScreen
+ com.exio.inkleaf.ui.ThemeSettingsScreen
+ com.exio.inkleaf.ui.theme.InkleafTheme
+ com.exio.inkleaf.ui.toRouteSeed
+
+app/src/main/java/com/exio/inkleaf/ThemeNightModeController.kt
+ com.exio.inkleaf.data.DarkMode
+ com.exio.inkleaf.data.ThemeSettings
+ com.exio.inkleaf.data.planThemeApplication
+ com.exio.inkleaf.data.resolveDark
+
+app/src/main/java/com/exio/inkleaf/data/AlbumComicVolume.kt
+ com.exio.inkleaf.data.db.AlbumPageEntity
+
+app/src/main/java/com/exio/inkleaf/data/AlbumExporter.kt
+ com.exio.inkleaf.data.db.AlbumPageEntity
+ com.exio.inkleaf.data.db.AppDatabase
+ com.exio.inkleaf.data.db.BookSourceType
+
+app/src/main/java/com/exio/inkleaf/data/AlbumFiles.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/AlbumRepository.kt
+ com.exio.inkleaf.data.db.AlbumPageEntity
+ com.exio.inkleaf.data.db.AppDatabase
+ com.exio.inkleaf.data.db.BookSourceType
+ com.exio.inkleaf.data.db.ComicEntity
+
+app/src/main/java/com/exio/inkleaf/data/BookmarkPageIdentity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/BookmarkRepository.kt
+ com.exio.inkleaf.data.db.AppDatabase
+ com.exio.inkleaf.data.db.BookSourceType
+ com.exio.inkleaf.data.db.BookmarkEntity
+ com.exio.inkleaf.data.db.BookmarkWithComic
+ com.exio.inkleaf.data.db.ComicEntity
+
+app/src/main/java/com/exio/inkleaf/data/CacheFileUtils.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/CacheSettings.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ChapterProgress.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ChapterSort.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ChapterSync.kt
+ com.exio.inkleaf.data.db.ChapterEntity
+
+app/src/main/java/com/exio/inkleaf/data/ComicBook.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ComicIdentity.kt
+ com.exio.inkleaf.data.ComicIdentity.fileKey
+
+app/src/main/java/com/exio/inkleaf/data/ComicRepository.kt
+ com.exio.inkleaf.data.db.AppDatabase
+ com.exio.inkleaf.data.db.BookSourceType
+ com.exio.inkleaf.data.db.ChapterEntity
+ com.exio.inkleaf.data.db.ComicEntity
+ com.exio.inkleaf.data.db.ComicGroupEntity
+ com.exio.inkleaf.data.db.FolderWithCount
+ com.exio.inkleaf.data.db.GroupWithCount
+ com.exio.inkleaf.data.db.LibraryExclusionEntity
+ com.exio.inkleaf.data.db.LibraryFolderEntity
+ com.exio.inkleaf.data.db.LibraryFolderType
+ com.exio.inkleaf.data.db.OnlineComicGroupEntity
+ com.exio.inkleaf.replaceFileAtomically
+
+app/src/main/java/com/exio/inkleaf/data/ComicVolume.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/Covers.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/DiscoverLayoutSettings.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/FavoriteRepository.kt
+ com.exio.inkleaf.data.db.AppDatabase
+ com.exio.inkleaf.data.db.ComicEntity
+ com.exio.inkleaf.data.db.FavoritePageEntity
+
+app/src/main/java/com/exio/inkleaf/data/GalleryExport.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/HistoryDateGrouping.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/LibraryScanner.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/LibrarySyncPolicy.kt
+ com.exio.inkleaf.data.db.BookSourceType
+
+app/src/main/java/com/exio/inkleaf/data/OnlinePageCache.kt
+ com.exio.inkleaf.replaceFileAtomically
+
+app/src/main/java/com/exio/inkleaf/data/PdfComicVolume.kt
+ com.exio.inkleaf.data.PdfComicVolume.Companion.pdfiumLock
+ com.exio.inkleaf.data.db.ChapterEntity
+
+app/src/main/java/com/exio/inkleaf/data/Prefs.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ReaderCache.kt
+ com.exio.inkleaf.replaceFileAtomically
+
+app/src/main/java/com/exio/inkleaf/data/ReaderContentIdentity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ReaderPageCacheKey.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ReaderSettings.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ReadingClock.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ReadingPositionResolver.kt
+ com.exio.inkleaf.data.db.BookSourceType
+
+app/src/main/java/com/exio/inkleaf/data/ReadingSessionMapping.kt
+ com.exio.inkleaf.data.db.ReadingSessionEntity
+
+app/src/main/java/com/exio/inkleaf/data/ReadingSessionModels.kt
+ com.exio.inkleaf.data.db.BookSourceType
+
+app/src/main/java/com/exio/inkleaf/data/ReadingSessionRepository.kt
+ com.exio.inkleaf.data.db.AppDatabase
+ com.exio.inkleaf.data.db.HistoryRowProjection
+ com.exio.inkleaf.data.db.ReadingSessionEntity
+
+app/src/main/java/com/exio/inkleaf/data/ReadingSessionRules.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ReadingSessionStateMachine.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ShelfLayoutSettings.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ThemeApplicationPolicy.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ThemeSettings.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/ZipComicVolume.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/AlbumPageDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/AlbumPageEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/AppDatabase.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/BookmarkDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/BookmarkEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/BookSourceType.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/ChapterDao.kt
+ com.exio.inkleaf.data.ChapterDiff
+
+app/src/main/java/com/exio/inkleaf/data/db/ChapterEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/ComicDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/ComicEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/ComicGroupDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/ComicGroupEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/FavoriteDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/FavoritePageEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/LibraryExclusionDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/LibraryExclusionEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/LibraryFolderDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/LibraryFolderEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/LibraryFolderType.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/OnlineComicGroupDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/OnlineComicGroupEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/ReadingSessionDao.kt
+
+
+app/src/main/java/com/exio/inkleaf/data/db/ReadingSessionEntity.kt
+
+
+app/src/main/java/com/exio/inkleaf/diagnostics/AppErrorReporter.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/DohFallbackDns.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/JmSegmentation.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/JmSegmentationImage.kt
+ com.exio.inkleaf.data.ComicOpenException
+
+app/src/main/java/com/exio/inkleaf/plugin/OnlineChapterPages.kt
+ com.exio.inkleaf.data.ComicOpenException
+
+app/src/main/java/com/exio/inkleaf/plugin/OnlineChapterSource.kt
+ com.exio.inkleaf.data.ComicOpenException
+ com.exio.inkleaf.data.OnlinePageCache
+ com.exio.inkleaf.data.OnlinePageCacheIdentity
+
+app/src/main/java/com/exio/inkleaf/plugin/OnlineChapterVolume.kt
+ com.exio.inkleaf.data.ChapterProgress
+ com.exio.inkleaf.data.ComicOpenException
+ com.exio.inkleaf.data.ComicVolume
+ com.exio.inkleaf.data.OnlinePageCache
+ com.exio.inkleaf.data.OnlinePageCacheIdentity
+ com.exio.inkleaf.data.OnlinePageCacheKey
+ com.exio.inkleaf.data.OnlinePageLoadPriority
+
+app/src/main/java/com/exio/inkleaf/plugin/OnlineContentRepository.kt
+ com.exio.inkleaf.replaceFileAtomically
+ com.exio.inkleaf.data.OnlineChapterIdentity
+ com.exio.inkleaf.data.OnlineContentIdentity
+ com.exio.inkleaf.data.OnlinePageIdentity
+ com.exio.inkleaf.data.OnlinePageLocation
+
+app/src/main/java/com/exio/inkleaf/plugin/PageImageTransforms.kt
+ com.exio.inkleaf.data.ComicOpenException
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginBootstrap.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginBrowseRepository.kt
+ com.exio.inkleaf.replaceFileAtomically
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginContentModels.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginHostApi.kt
+ com.exio.inkleaf.replaceFileAtomically
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginHostMethods.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginManager.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginManifest.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginNetworkPolicy.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginPackageDownloader.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginPackageStore.kt
+ com.exio.inkleaf.replaceFileAtomically
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginPackageValidator.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginRepoModels.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginRepoRepository.kt
+ com.exio.inkleaf.replaceFileAtomically
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginRpc.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginRuntime.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginRuntimePolicy.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginSessionStateRepository.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginSettingsRepository.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginStorageModels.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginUpdatePlanner.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/PluginVersion.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/SourceActionRunner.kt
+
+
+app/src/main/java/com/exio/inkleaf/plugin/SourceSessionHint.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/AccountFavoriteSheet.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/AlbumEditorScreen.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.data.AlbumPageDraft
+
+app/src/main/java/com/exio/inkleaf/ui/AlbumEditorViewModel.kt
+ com.exio.inkleaf.data.AlbumPageDraft
+ com.exio.inkleaf.data.AlbumRepository
+ com.exio.inkleaf.data.ShelfSettingsRepository
+
+app/src/main/java/com/exio/inkleaf/ui/AppUpdateViewModel.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.update.ApkDownloadProgress
+ com.exio.inkleaf.update.AppUpdate
+ com.exio.inkleaf.update.AppUpdateApkDownloader
+ com.exio.inkleaf.update.AppUpdateCheckResult
+ com.exio.inkleaf.update.AppUpdateChecker
+ com.exio.inkleaf.update.AppUpdateEntry
+ com.exio.inkleaf.update.AppUpdateInstaller
+ com.exio.inkleaf.update.AppUpdatePlatform
+ com.exio.inkleaf.update.AppUpdateState
+
+app/src/main/java/com/exio/inkleaf/ui/BrowseSessions.kt
+ com.exio.inkleaf.plugin.ComicSummary
+ com.exio.inkleaf.plugin.PluginBrowseCacheKey
+ com.exio.inkleaf.plugin.PluginBrowseCacheSnapshot
+ com.exio.inkleaf.plugin.PluginBrowseRequest
+ com.exio.inkleaf.plugin.PluginFilterDescriptor
+ com.exio.inkleaf.plugin.PluginRpcException
+ com.exio.inkleaf.plugin.PluginSearchPage
+
+app/src/main/java/com/exio/inkleaf/ui/ContentLoadError.kt
+ com.exio.inkleaf.data.ComicOpenException
+ com.exio.inkleaf.plugin.PluginErrorCode
+ com.exio.inkleaf.plugin.PluginRpcException
+
+app/src/main/java/com/exio/inkleaf/ui/DiscoverGridLayout.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/DiscoverScrollState.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/DiscoverSources.kt
+ com.exio.inkleaf.plugin.InstalledPlugin
+ com.exio.inkleaf.plugin.PluginCapabilities
+ com.exio.inkleaf.plugin.isUsable
+
+app/src/main/java/com/exio/inkleaf/ui/DiscoverViewModel.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.data.DiscoverLayoutMode
+ com.exio.inkleaf.data.DiscoverLayoutSettings
+ com.exio.inkleaf.data.DiscoverSettingsRepository
+ com.exio.inkleaf.data.GridColumnsMode
+ com.exio.inkleaf.plugin.ComicSummary
+ com.exio.inkleaf.plugin.InstalledPlugin
+ com.exio.inkleaf.plugin.PluginBrowseCacheKey
+ com.exio.inkleaf.plugin.PluginBrowseRequest
+ com.exio.inkleaf.plugin.PluginFeedDescriptor
+ com.exio.inkleaf.plugin.PluginSearchRequest
+ com.exio.inkleaf.plugin.PluginSearchResult
+
+app/src/main/java/com/exio/inkleaf/ui/ErrorStateUi.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/ExpressiveComponents.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/FavoritesScreen.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.data.db.FavoritePageEntity
+
+app/src/main/java/com/exio/inkleaf/ui/FavoritesViewModel.kt
+ com.exio.inkleaf.data.FavoriteRepository
+ com.exio.inkleaf.data.db.FavoritePageEntity
+
+app/src/main/java/com/exio/inkleaf/ui/FavoriteViewerScreen.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.data.db.FavoritePageEntity
+
+app/src/main/java/com/exio/inkleaf/ui/Feedback.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/FoldersSheet.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.data.db.FolderWithCount
+ com.exio.inkleaf.data.db.LibraryFolderType
+
+app/src/main/java/com/exio/inkleaf/ui/FoldersViewModel.kt
+ com.exio.inkleaf.data.AddFolderOutcome
+ com.exio.inkleaf.data.ComicRepository
+ com.exio.inkleaf.data.ShelfSettingsRepository
+ com.exio.inkleaf.data.db.FolderWithCount
+ com.exio.inkleaf.data.db.LibraryFolderEntity
+
+app/src/main/java/com/exio/inkleaf/ui/GridDefaults.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/HistoryScreen.kt
+ com.exio.inkleaf.R
+
+app/src/main/java/com/exio/inkleaf/ui/HistoryViewModel.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.data.ComicRepository
+ com.exio.inkleaf.data.HistoryDateGrouping
+ com.exio.inkleaf.data.ReadingPositionResolution
+ com.exio.inkleaf.data.ReadingPositionResolver
+ com.exio.inkleaf.data.ReadingSessionRepository
+ com.exio.inkleaf.data.SystemReadingClock
+ com.exio.inkleaf.data.db.BookSourceType
+ com.exio.inkleaf.data.db.HistoryRowProjection
+ com.exio.inkleaf.data.db.ReadingSessionEntity
+ com.exio.inkleaf.plugin.OnlineComicRecord
+ com.exio.inkleaf.plugin.OnlineReadingSessionRecord
+
+app/src/main/java/com/exio/inkleaf/ui/ImportSourceScreens.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.plugin.PluginDownloadSource
+ com.exio.inkleaf.plugin.PluginInstallResult
+
+app/src/main/java/com/exio/inkleaf/ui/NetworkAvailability.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineBookmarkAggregation.kt
+ com.exio.inkleaf.data.OnlinePageIdentity
+ com.exio.inkleaf.plugin.ChapterSummary
+ com.exio.inkleaf.plugin.OnlinePageBookmark
+ com.exio.inkleaf.plugin.PageDescriptor
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineComicScreen.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.R
+ com.exio.inkleaf.plugin.ChapterSummary
+ com.exio.inkleaf.plugin.OnlineReadingPosition
+ com.exio.inkleaf.plugin.PluginActionKind
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineComicViewModel.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.plugin.ChapterSummary
+ com.exio.inkleaf.plugin.ComicDetail
+ com.exio.inkleaf.plugin.ComicSummary
+ com.exio.inkleaf.plugin.OnlineAvailability
+ com.exio.inkleaf.plugin.OnlineComicRecord
+ com.exio.inkleaf.plugin.OnlineContentRepository
+ com.exio.inkleaf.plugin.OnlineReadingPosition
+ com.exio.inkleaf.plugin.OnlineUserReference
+ com.exio.inkleaf.plugin.PluginActionDescriptor
+ com.exio.inkleaf.plugin.PluginActionKind
+ com.exio.inkleaf.plugin.PluginActionScope
+ com.exio.inkleaf.plugin.PluginErrorCode
+ com.exio.inkleaf.plugin.PluginFilterOption
+ com.exio.inkleaf.plugin.PluginChapterRequest
+ com.exio.inkleaf.plugin.PluginContentCodec
+ com.exio.inkleaf.plugin.PluginDetailRequest
+ com.exio.inkleaf.plugin.PluginRpcException
+ com.exio.inkleaf.plugin.actionsInScope
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineImageRequests.kt
+ com.exio.inkleaf.data.ReaderPageCacheKey
+ com.exio.inkleaf.plugin.PageImage
+
+app/src/main/java/com/exio/inkleaf/ui/OnlinePagePrefetch.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/OnlinePageResolution.kt
+ com.exio.inkleaf.plugin.PageDescriptor
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineReaderScreen.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineReaderViewModel.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.data.ComicOpenException
+ com.exio.inkleaf.data.ComicVolume
+ com.exio.inkleaf.data.OnlineChapterIdentity
+ com.exio.inkleaf.data.OnlineContentIdentity
+ com.exio.inkleaf.data.OnlinePageIdentity
+ com.exio.inkleaf.data.OnlinePageLocation
+ com.exio.inkleaf.data.ReaderCache
+ com.exio.inkleaf.data.ReadingSessionEndReason
+ com.exio.inkleaf.data.galleryDisplayName
+ com.exio.inkleaf.data.saveImageBytesToGallery
+ com.exio.inkleaf.plugin.ChapterSummary
+ com.exio.inkleaf.plugin.OnlineAvailability
+ com.exio.inkleaf.plugin.OnlineChapterRevalidation
+ com.exio.inkleaf.plugin.OnlineChapterSource
+ com.exio.inkleaf.plugin.OnlineChapterVolume
+ com.exio.inkleaf.plugin.OnlinePageBookmark
+ com.exio.inkleaf.plugin.OnlinePageFavorite
+ com.exio.inkleaf.plugin.PluginContentCodec
+ com.exio.inkleaf.plugin.VersionedChapterPages
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineReadingSession.kt
+ com.exio.inkleaf.data.OnlinePageLocation
+ com.exio.inkleaf.data.ReadingSessionRules
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineReadingSessions.kt
+ com.exio.inkleaf.data.OnlineContentIdentity
+ com.exio.inkleaf.data.OnlinePageLocation
+ com.exio.inkleaf.data.ReadingSessionRules
+ com.exio.inkleaf.plugin.OnlineReadingSessionRecord
+
+app/src/main/java/com/exio/inkleaf/ui/OnlineRecordModels.kt
+ com.exio.inkleaf.data.OnlinePageLocation
+ com.exio.inkleaf.plugin.OnlineAvailability
+ com.exio.inkleaf.plugin.OnlineComicRecord
+ com.exio.inkleaf.plugin.OnlinePageBookmark
+ com.exio.inkleaf.plugin.OnlinePageFavorite
+ com.exio.inkleaf.plugin.OnlineReadingSessionRecord
+ com.exio.inkleaf.plugin.PageImage
+
+app/src/main/java/com/exio/inkleaf/ui/PageIdentity.kt
+ com.exio.inkleaf.data.ComicVolume
+ com.exio.inkleaf.data.PageRenderRequest
+
+app/src/main/java/com/exio/inkleaf/ui/PluginDiscoverScreen.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.data.DiscoverLayoutMode
+ com.exio.inkleaf.data.DiscoverLayoutSettings
+ com.exio.inkleaf.data.GridColumnsMode
+ com.exio.inkleaf.plugin.ComicSummary
+ com.exio.inkleaf.plugin.InstalledPlugin
+ com.exio.inkleaf.plugin.PageImage
+ com.exio.inkleaf.plugin.PluginErrorCode
+ com.exio.inkleaf.plugin.PluginFilterDescriptor
+ com.exio.inkleaf.plugin.PluginSearchResult
+
+app/src/main/java/com/exio/inkleaf/ui/PluginRepoState.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.plugin.PluginDownloadSource
+ com.exio.inkleaf.plugin.PluginRepoContract
+ com.exio.inkleaf.plugin.PluginRepoEntry
+ com.exio.inkleaf.plugin.PluginRepoIndex
+ com.exio.inkleaf.plugin.PluginRepoRepository
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt
+ com.exio.inkleaf.R
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderChaptersSheet.kt
+ com.exio.inkleaf.data.ComicVolume
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderChapterWindow.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderMarks.kt
+ com.exio.inkleaf.data.BookmarkRepository
+ com.exio.inkleaf.data.BookmarkToggleResult
+ com.exio.inkleaf.data.ComicOpenException
+ com.exio.inkleaf.data.ComicVolume
+ com.exio.inkleaf.data.FavoriteRepository
+ com.exio.inkleaf.data.OnlinePageIdentity
+ com.exio.inkleaf.data.OnlinePageLocation
+ com.exio.inkleaf.data.db.ComicEntity
+ com.exio.inkleaf.data.db.FavoritePageEntity
+ com.exio.inkleaf.plugin.OnlineContentRepository
+ com.exio.inkleaf.plugin.OnlinePageBookmark
+ com.exio.inkleaf.plugin.OnlinePageFavorite
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderPanel.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderPresentationModels.kt
+ com.exio.inkleaf.data.ComicVolume
+ com.exio.inkleaf.data.ReaderPageDirection
+ com.exio.inkleaf.data.ReaderPageStatusColor
+ com.exio.inkleaf.data.ReaderPageStatusPosition
+ com.exio.inkleaf.data.ReaderSettings
+ com.exio.inkleaf.data.ReaderStageBackground
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderProgressRestorePolicy.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderProgressWriteQueue.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.data.ComicOpenException
+ com.exio.inkleaf.data.ComicVolume
+ com.exio.inkleaf.data.PageRenderRequest
+ com.exio.inkleaf.data.ReaderPageCacheKey
+ com.exio.inkleaf.data.ReaderPageDirection
+ com.exio.inkleaf.data.ReaderSettings
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderSessionRecorder.kt
+ com.exio.inkleaf.data.OnlineContentIdentity
+ com.exio.inkleaf.data.OnlinePageLocation
+ com.exio.inkleaf.data.ReadingPosition
+ com.exio.inkleaf.data.ReadingPositionSnapshot
+ com.exio.inkleaf.data.ReadingSessionComicRef
+ com.exio.inkleaf.data.ReadingSessionEndReason
+ com.exio.inkleaf.data.ReadingSessionEvent
+ com.exio.inkleaf.data.ReadingSessionRepository
+ com.exio.inkleaf.data.ReadingSessionRules
+ com.exio.inkleaf.plugin.OnlineReadingSessionRecord
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderSettingsPanel.kt
+ com.exio.inkleaf.data.ReaderPageDirection
+ com.exio.inkleaf.data.ReaderPageStatusColor
+ com.exio.inkleaf.data.ReaderPageStatusPosition
+ com.exio.inkleaf.data.ReaderSettings
+ com.exio.inkleaf.data.ReaderStageBackground
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderSettingsViewModel.kt
+ com.exio.inkleaf.data.ReaderPageDirection
+ com.exio.inkleaf.data.ReaderPageStatusColor
+ com.exio.inkleaf.data.ReaderPageStatusPosition
+ com.exio.inkleaf.data.ReaderSettings
+ com.exio.inkleaf.data.ReaderSettingsRepository
+ com.exio.inkleaf.data.ReaderStageBackground
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderSheetTheme.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderToolsPanel.kt
+ com.exio.inkleaf.R
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderViewModel.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.data.BookmarkRepository
+ com.exio.inkleaf.data.ChapterProgress
+ com.exio.inkleaf.data.ComicOpenException
+ com.exio.inkleaf.data.ComicRepository
+ com.exio.inkleaf.data.ComicVolume
+ com.exio.inkleaf.data.FavoriteRepository
+ com.exio.inkleaf.data.ReaderCache
+ com.exio.inkleaf.data.ReadingPositionSnapshot
+ com.exio.inkleaf.data.ReadingSessionComicRef
+ com.exio.inkleaf.data.ReadingSessionEndReason
+ com.exio.inkleaf.data.ReadingSessionRepository
+ com.exio.inkleaf.data.db.BookSourceType
+ com.exio.inkleaf.data.db.BookmarkEntity
+ com.exio.inkleaf.data.db.ComicEntity
+ com.exio.inkleaf.data.db.FavoritePageEntity
+ com.exio.inkleaf.data.galleryDisplayName
+ com.exio.inkleaf.data.saveImageBytesToGallery
+
+app/src/main/java/com/exio/inkleaf/ui/ReaderVolumeUseRegistry.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/SavedScreen.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.data.BookmarkResolution
+ com.exio.inkleaf.data.db.BookmarkEntity
+ com.exio.inkleaf.data.db.BookmarkWithComic
+
+app/src/main/java/com/exio/inkleaf/ui/SavedViewModel.kt
+ com.exio.inkleaf.data.BookmarkRepository
+ com.exio.inkleaf.data.BookmarkResolution
+ com.exio.inkleaf.data.db.BookmarkEntity
+ com.exio.inkleaf.data.db.BookmarkWithComic
+ com.exio.inkleaf.plugin.OnlinePageBookmark
+ com.exio.inkleaf.plugin.PluginContentCodec
+
+app/src/main/java/com/exio/inkleaf/ui/SettingsScreen.kt
+ com.exio.inkleaf.DeveloperMode
+ com.exio.inkleaf.data.CacheLimit
+ com.exio.inkleaf.data.ThemeSettings
+ com.exio.inkleaf.update.AppUpdateCheckResult
+ com.exio.inkleaf.update.AppUpdateState
+
+app/src/main/java/com/exio/inkleaf/ui/SettingsViewModel.kt
+ com.exio.inkleaf.DeveloperMode
+ com.exio.inkleaf.data.CacheLimit
+ com.exio.inkleaf.data.CacheSettingsRepository
+ com.exio.inkleaf.data.ReaderCache
+
+app/src/main/java/com/exio/inkleaf/ui/Sheets.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/ShelfEntryModels.kt
+ com.exio.inkleaf.data.ShelfFilter
+ com.exio.inkleaf.data.ShelfGroupFilter
+ com.exio.inkleaf.data.ShelfSourceFilter
+ com.exio.inkleaf.data.db.ChapterEntity
+ com.exio.inkleaf.data.db.ComicEntity
+ com.exio.inkleaf.data.db.GroupWithCount
+ com.exio.inkleaf.data.db.OnlineComicGroupEntity
+ com.exio.inkleaf.plugin.OnlineComicRecord
+
+app/src/main/java/com/exio/inkleaf/ui/ShelfScreen.kt
+ com.exio.inkleaf.R
+ com.exio.inkleaf.data.CoverAspect
+ com.exio.inkleaf.data.CoverCrop
+ com.exio.inkleaf.data.GridColumnsMode
+ com.exio.inkleaf.data.LibraryScanner
+ com.exio.inkleaf.data.ShelfFilter
+ com.exio.inkleaf.data.ShelfGroupFilter
+ com.exio.inkleaf.data.ShelfLayoutSettings
+ com.exio.inkleaf.data.ShelfSourceFilter
+ com.exio.inkleaf.data.db.BookSourceType
+ com.exio.inkleaf.data.db.ComicEntity
+ com.exio.inkleaf.data.db.GroupWithCount
+ com.exio.inkleaf.plugin.OnlineComicRecord
+
+app/src/main/java/com/exio/inkleaf/ui/ShelfViewModel.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.data.AddComicOutcome
+ com.exio.inkleaf.data.AddFolderOutcome
+ com.exio.inkleaf.data.AddSeriesFolderOutcome
+ com.exio.inkleaf.data.AlbumExporter
+ com.exio.inkleaf.data.ComicRepository
+ com.exio.inkleaf.data.CoverAspect
+ com.exio.inkleaf.data.CoverCrop
+ com.exio.inkleaf.data.GridColumnsMode
+ com.exio.inkleaf.data.GroupWriteOutcome
+ com.exio.inkleaf.data.LibraryScanner
+ com.exio.inkleaf.data.ScanResult
+ com.exio.inkleaf.data.SeriesScanConfirmation
+ com.exio.inkleaf.data.ShelfFilter
+ com.exio.inkleaf.data.ShelfGroupFilter
+ com.exio.inkleaf.data.ShelfLayoutSettings
+ com.exio.inkleaf.data.ShelfSettingsRepository
+ com.exio.inkleaf.data.ShelfSourceFilter
+ com.exio.inkleaf.data.db.ComicEntity
+ com.exio.inkleaf.data.db.GroupWithCount
+ com.exio.inkleaf.data.db.OnlineComicGroupEntity
+ com.exio.inkleaf.plugin.OnlineComicRecord
+
+app/src/main/java/com/exio/inkleaf/ui/SourceAreaModels.kt
+ com.exio.inkleaf.plugin.PluginActionDescriptor
+ com.exio.inkleaf.plugin.PluginActionKind
+ com.exio.inkleaf.plugin.PluginSessionState
+ com.exio.inkleaf.plugin.PluginSettingDescriptor
+
+app/src/main/java/com/exio/inkleaf/ui/SourceDetailScreen.kt
+ com.exio.inkleaf.plugin.InstalledPlugin
+ com.exio.inkleaf.plugin.PluginActionDescriptor
+ com.exio.inkleaf.plugin.PluginActionKind
+ com.exio.inkleaf.plugin.PluginHealth
+ com.exio.inkleaf.plugin.PluginSessionState
+ com.exio.inkleaf.plugin.PluginSettingDescriptor
+
+app/src/main/java/com/exio/inkleaf/ui/SourceDetailViewModel.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.diagnostics.AppErrorReport
+ com.exio.inkleaf.diagnostics.AppErrorReporter
+ com.exio.inkleaf.plugin.InstalledPlugin
+ com.exio.inkleaf.plugin.PluginActionDescriptor
+ com.exio.inkleaf.plugin.PluginActionScope
+ com.exio.inkleaf.plugin.PluginSessionState
+ com.exio.inkleaf.plugin.PluginSettingDescriptor
+ com.exio.inkleaf.plugin.actionsInScope
+
+app/src/main/java/com/exio/inkleaf/ui/SourceFeedback.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/SourceInstallCoordinator.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.plugin.PluginDownloadSource
+ com.exio.inkleaf.plugin.PluginInstallResult
+ com.exio.inkleaf.plugin.PluginManager
+ com.exio.inkleaf.plugin.PluginRepoEntry
+ com.exio.inkleaf.plugin.PluginUpdateCandidate
+
+app/src/main/java/com/exio/inkleaf/ui/SourceInstallReporting.kt
+ com.exio.inkleaf.plugin.PluginInstallResult
+ com.exio.inkleaf.plugin.PluginInstallStatus
+
+app/src/main/java/com/exio/inkleaf/ui/SourceLifecycleModels.kt
+ com.exio.inkleaf.plugin.InstalledPlugin
+ com.exio.inkleaf.plugin.PluginEntryState
+ com.exio.inkleaf.plugin.PluginHealth
+ com.exio.inkleaf.plugin.PluginRepoEntry
+ com.exio.inkleaf.plugin.PluginRepoIndex
+ com.exio.inkleaf.plugin.PluginUpdatePlanner
+ com.exio.inkleaf.plugin.isUsable
+
+app/src/main/java/com/exio/inkleaf/ui/SourceListScreen.kt
+ com.exio.inkleaf.InkleafApplication
+ com.exio.inkleaf.R
+ com.exio.inkleaf.plugin.InstalledPlugin
+ com.exio.inkleaf.plugin.PluginHealth
+ com.exio.inkleaf.plugin.PluginRepoContract
+ com.exio.inkleaf.plugin.PluginState
+ com.exio.inkleaf.plugin.PluginUpdatePlanner
+
+app/src/main/java/com/exio/inkleaf/ui/SourceRepoSheet.kt
+ com.exio.inkleaf.plugin.PluginRepoIndex
+
+app/src/main/java/com/exio/inkleaf/ui/SourceRowComponents.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/SourceSettingsDraft.kt
+
+
+app/src/main/java/com/exio/inkleaf/ui/ThemeSettingsScreen.kt
+ com.exio.inkleaf.data.CustomStyle
+ com.exio.inkleaf.data.DarkMode
+ com.exio.inkleaf.data.ThemeColorSpec
+ com.exio.inkleaf.data.ThemeContrast
+ com.exio.inkleaf.data.ThemeSeed
+ com.exio.inkleaf.data.ThemeSettings
+ com.exio.inkleaf.data.resolveDark
+ com.exio.inkleaf.isSystemCurrentlyDark
+ com.exio.inkleaf.ui.theme.rememberInkleafColorScheme
+
+app/src/main/java/com/exio/inkleaf/ui/ThemeSettingsViewModel.kt
+ com.exio.inkleaf.data.ThemeSettings
+ com.exio.inkleaf.data.ThemeSettingsRepository
+
+app/src/main/java/com/exio/inkleaf/ui/theme/Theme.kt
+ com.exio.inkleaf.data.ThemeSettings
+
+app/src/main/java/com/exio/inkleaf/ui/theme/Type.kt
+
+
+app/src/main/java/com/exio/inkleaf/update/AppUpdate.kt
+
+
+app/src/main/java/com/exio/inkleaf/update/AppUpdateApkDownloader.kt
+
+
+app/src/main/java/com/exio/inkleaf/update/AppUpdateChecker.kt
+
+
+app/src/main/java/com/exio/inkleaf/update/AppUpdateInstaller.kt
+
+
+app/src/main/java/com/exio/inkleaf/update/AppUpdateManifest.kt
+
+
+
