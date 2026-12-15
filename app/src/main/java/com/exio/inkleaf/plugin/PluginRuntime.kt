@@ -11,6 +11,7 @@ import androidx.javascriptengine.Message
 import androidx.javascriptengine.MessagePort
 import androidx.javascriptengine.MessagePortClient
 import androidx.javascriptengine.TerminationInfo
+import com.exio.inkleaf.diagnostics.LocalDiagnostics
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import java.io.File
@@ -306,6 +307,7 @@ class PluginRuntimeManager(
                 ?: throw PluginRpcException(
                     PluginRpcError(PluginErrorCode.NOT_FOUND, "Plugin is not installed")
                 )
+        LocalDiagnostics.trail.add("Plugin $pluginId@${plugin.state.activeVersion} $method")
         if (plugin.state.health == PluginHealth.RUNTIME_UNHEALTHY) {
             throw PluginRpcException(
                 PluginRpcError(

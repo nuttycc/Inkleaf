@@ -9,6 +9,7 @@ import com.exio.inkleaf.data.AlbumRepository
 import com.exio.inkleaf.data.ComicRepository
 import com.exio.inkleaf.data.OnlinePageCache
 import com.exio.inkleaf.data.ReaderCache
+import com.exio.inkleaf.diagnostics.LocalDiagnostics
 import com.exio.inkleaf.plugin.OnlineContentRepository
 import com.exio.inkleaf.plugin.PluginBrowseRepository
 import com.exio.inkleaf.plugin.PluginCatalog
@@ -125,6 +126,7 @@ class InkleafApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         DeveloperMode.configureOverlay()
+        LocalDiagnostics.install(this, applicationScope)
         installUncaughtExceptionHandler()
 
         // Process-owned startup work must survive the short-lived Activity used to synchronize
@@ -148,6 +150,7 @@ class InkleafApplication : Application(), ImageLoaderFactory {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
+                LocalDiagnostics.recordCrash(error)
                 Timber.e(error, "Uncaught exception on thread %s", thread.name)
             } finally {
                 if (previous != null) {

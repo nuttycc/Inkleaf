@@ -30,6 +30,10 @@ fun envOrProperty(envName: String, propertyName: String): String? =
 val injectedVersionName = envOrProperty("INKLEAF_VERSION_NAME", "inkleaf.versionName")
 val injectedVersionCode =
     envOrProperty("INKLEAF_VERSION_CODE", "inkleaf.versionCode")?.toIntOrNull()
+val gitShortHash = providers.exec {
+    commandLine("git", "rev-parse", "--short", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.get().trim().ifBlank { "nogit" }
 
 android {
     namespace = "com.exio.inkleaf"
@@ -41,6 +45,7 @@ android {
         targetSdk = 37
         versionCode = injectedVersionCode ?: 1
         versionName = injectedVersionName ?: "1.0"
+        buildConfigField("String", "GIT_COMMIT", "\"$gitShortHash\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -91,6 +96,7 @@ android {
         }
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
     packaging {
@@ -103,10 +109,6 @@ android {
 
 // Debug: separate package; About shows a fixed "debug" version string.
 // APK file name carries the git commit hash + build date to tell builds apart.
-val gitShortHash = providers.exec {
-    commandLine("git", "rev-parse", "--short", "HEAD")
-    isIgnoreExitValue = true
-}.standardOutput.asText.getOrElse("nogit").trim()
 val buildDate = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)
 
 androidComponents {

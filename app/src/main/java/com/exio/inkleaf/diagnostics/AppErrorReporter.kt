@@ -27,7 +27,7 @@ object AppErrorReporter {
                 appVersion = context.appVersionNameOrUnknown(),
             )
         Timber.e(error, "%s failed", operation)
-        return report
+        return report.copy(details = LocalDiagnostics.recordError(report.details))
     }
 }
 
@@ -75,7 +75,7 @@ internal fun buildAppErrorReport(
         appendLine("Stack trace:")
         append(error.stackTraceToString())
     }
-    return AppErrorReport(summary = "操作失败：$reason", details = details)
+    return AppErrorReport(summary = "操作失败：$reason", details = redactDiagnostics(details))
 }
 
 private fun Throwable.causeChain(): List<Throwable> {

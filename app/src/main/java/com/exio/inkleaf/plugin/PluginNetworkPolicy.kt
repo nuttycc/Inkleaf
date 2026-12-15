@@ -16,6 +16,7 @@ import java.net.URI
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -27,6 +28,12 @@ import okhttp3.dnsoverhttps.DnsOverHttps
 /** Network boundary shared by plugin-controlled requests. */
 internal object PluginNetworkPolicy {
     private val debugOverlayInterceptor = DebugOverlayNetworkInterceptor(maxBodySize = 0L)
+
+    fun diagnosticRequests(): List<String> =
+        (debugOverlayInterceptor.requests as? StateFlow)?.value.orEmpty().map { request ->
+            "${java.time.Instant.ofEpochMilli(request.timestampMs)} ${request.method} " +
+                "${request.statusCode ?: "failed"} ${request.durationMs}ms"
+        }
 
     /** 插件流量的默认解析器：系统 DNS 优先，失败/空答案/私网回答时走 DoH 兜底。 DoH 端点用 IP 字面量，避免 bootstrap 解析本身被污染。 */
     private val dohFallbackDns: Dns by lazy { DohFallbackDns(Dns.SYSTEM, dohResolver) }
