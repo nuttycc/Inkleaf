@@ -27,6 +27,7 @@ coroutines = "1.11.0"
 paging = "3.5.0"
 okhttp = "5.5.0"
 spotless = "8.8.0"
+versionCatalogUpdate = "1.1.2"
 javascriptengine = "1.1.0"
 debugoverlay = "2.6.2"
 timber = "5.0.1"
@@ -85,3 +86,4 @@ kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "ko
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 google-devtools-ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
+version-catalog-update = { id = "nl.littlerobots.version-catalog-update", version.ref = "versionCatalogUpdate" }
