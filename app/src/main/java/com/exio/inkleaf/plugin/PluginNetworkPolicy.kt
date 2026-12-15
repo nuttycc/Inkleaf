@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import com.ms.square.debugoverlay.extension.okhttp.DebugOverlayNetworkInterceptor
+import com.ms.square.debugoverlay.model.NetworkRequest
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -30,7 +31,7 @@ internal object PluginNetworkPolicy {
     private val debugOverlayInterceptor = DebugOverlayNetworkInterceptor(maxBodySize = 0L)
 
     fun diagnosticRequests(): List<String> =
-        (debugOverlayInterceptor.requests as? StateFlow)?.value.orEmpty().map { request ->
+        (debugOverlayInterceptor.requests as? StateFlow<List<NetworkRequest>>)?.value.orEmpty().map { request ->
             "${java.time.Instant.ofEpochMilli(request.timestampMs)} ${request.method} " +
                 "${request.statusCode ?: "failed"} ${request.durationMs}ms"
         }

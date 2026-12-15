@@ -1,12 +1,16 @@
 package com.exio.inkleaf.ui
 
 import android.app.Application
+import android.net.Uri
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.exio.inkleaf.DeveloperMode
 import com.exio.inkleaf.data.CacheLimit
 import com.exio.inkleaf.data.CacheSettingsRepository
 import com.exio.inkleaf.data.ReaderCache
+import com.exio.inkleaf.diagnostics.LocalDiagnostics
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -99,6 +103,21 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         if (_developerModeEnabled.value == enabled) return
         DeveloperMode.setEnabled(getApplication(), enabled)
         _developerModeEnabled.value = enabled
+    }
+
+    internal fun saveDiagnostics(destination: Uri, description: String, record: File?, screenshot: Uri?) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val message = try {
+                LocalDiagnostics.export(app.contentResolver, destination, description, record, screenshot)
+                "诊断包已保存"
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                "保存失败，请检查可用空间和所选图片后重试"
+            }
+            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+        }
     }
 
     fun clearOnlineCache() {

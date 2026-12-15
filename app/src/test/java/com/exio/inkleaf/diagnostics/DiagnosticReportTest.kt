@@ -52,9 +52,16 @@ class DiagnosticReportTest {
     }
 
     @Test
-    fun `reopening history prunes expired and over budget records and keeps newest`() {
+    fun `history expires records after seven days even when under budget`() {
         val dir = temp.newFolder()
         val old = dir.resolve("old.txt").apply { writeText("expired"); setLastModified(1L) }
+        assertTrue(DiagnosticHistory(dir).records().isEmpty())
+        assertFalse(old.exists())
+    }
+
+    @Test
+    fun `reopening history prunes over budget records and keeps newest`() {
+        val dir = temp.newFolder()
         val large = dir.resolve("large.txt").apply {
             java.io.RandomAccessFile(this, "rw").use { it.setLength(21 * 1024 * 1024L) }
             setLastModified(System.currentTimeMillis() - 5000)
@@ -62,8 +69,20 @@ class DiagnosticReportTest {
         DiagnosticHistory(dir).save("Crash: password=hidden")
         val record = DiagnosticHistory(dir).records().single()
         assertFalse(record.readText().contains("hidden"))
-        assertFalse(old.exists())
         assertFalse(large.exists())
+    }
+
+    @Test
+    fun `history keeps the newest fifty errors when storage is plentiful`() {
+        val dir = temp.newFolder()
+        val now = System.currentTimeMillis()
+        repeat(51) { index ->
+            dir.resolve("$index.txt").apply { writeText("failure"); setLastModified(now - index * 2000L) }
+        }
+        val records = DiagnosticHistory(dir).records()
+        assertEquals(50, records.size)
+        assertEquals("0.txt", records.first().name)
+        assertFalse(dir.resolve("50.txt").exists())
     }
 
     @Test

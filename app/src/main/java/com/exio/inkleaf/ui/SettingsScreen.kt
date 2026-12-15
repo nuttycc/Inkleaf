@@ -75,6 +75,7 @@ fun SettingsScreen(
     var showCacheLimitSheet by remember { mutableStateOf(false) }
     var showClearOnlineCacheDialog by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showFoldersSheet by rememberSaveable { mutableStateOf(false) }
     var inlineUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
     val lastPickedFolder by foldersViewModel.lastPickedFolder.collectAsStateWithLifecycle()
@@ -200,6 +201,12 @@ fun SettingsScreen(
 
             SectionLabel("关于")
             InkleafActionListItem(
+                headline = "诊断报告",
+                supporting = "复制诊断信息、保存日志或查看历史错误",
+                onClick = { showDiagnostics = true },
+                trailingContent = { ForwardIcon() },
+            )
+            InkleafActionListItem(
                 headline = "检查更新",
                 supporting =
                     when (updateState) {
@@ -264,6 +271,15 @@ fun SettingsScreen(
                 onAddFolder = { treePicker.launch(buildFolderPickerInitialUri(lastPickedFolder)) },
                 viewModel = foldersViewModel,
             )
+        }
+    }
+
+    if (showDiagnostics) {
+        ModalBottomSheet(
+            onDismissRequest = { showDiagnostics = false },
+            sheetState = rememberExpandOnlySheetState(),
+        ) {
+            DiagnosticsSheetContent(onSave = viewModel::saveDiagnostics)
         }
     }
 

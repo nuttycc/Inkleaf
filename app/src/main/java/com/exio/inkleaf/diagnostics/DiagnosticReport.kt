@@ -10,7 +10,7 @@ private val sensitiveField = Regex(
     """(?i)(?:authorization|cookie|token|password|passwd|secret|api[_-]?key|credential|session[_-]?id|signature|密码|密钥)[\w.-]{0,64}["']?\s*[:=：].*"""
 )
 private val privateValue = Regex(
-    """(?i)(?:[a-z][\w+.-]{0,31}://|(?:bearer|basic)\s+)\S+|/(?:storage|sdcard|data|mnt|document)/.*|[\w.+-]{1,128}@[\w.-]+\.[a-z]+"""
+    """(?i)(?<![a-z0-9_.+-])[a-z][\w+.-]*://\S+|(?:bearer|basic)\s+\S+|/(?:storage|sdcard|data|mnt|document)/.*|(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]+"""
 )
 
 internal fun redactDiagnostics(text: String): String =
