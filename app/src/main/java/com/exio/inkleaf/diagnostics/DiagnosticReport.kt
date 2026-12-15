@@ -18,16 +18,18 @@ internal fun redactDiagnostics(text: String): String =
         privateValue.replace(sensitiveField.replace(line, "[redacted]"), "[redacted]")
     }
 
-internal class DiagnosticTrail {
+internal class DiagnosticBuffer(private val capacity: Int, private val maxChars: Int) {
     private val events = ArrayDeque<String>()
 
-    @Synchronized
     fun add(event: String) {
-        if (events.size == 50) events.removeFirst()
-        events.addLast("${Instant.now()} ${event.take(200)}")
+        val text = redactDiagnostics(event.take(maxChars))
+        synchronized(events) {
+            if (events.size == capacity) events.removeFirst()
+            events.addLast("${Instant.now()} $text")
+        }
     }
 
-    @Synchronized fun snapshot(): String = events.joinToString("\n")
+    fun snapshot(limit: Int = capacity): List<String> = synchronized(events) { events.takeLast(limit) }
 }
 
 internal class DiagnosticReport(
@@ -67,7 +69,7 @@ internal class DiagnosticReport(
     }
 }
 
-/** Only error snapshots survive process death. Live logs stay in DebugOverlay's bounded buffers. */
+/** Only error snapshots survive process death. */
 internal class DiagnosticHistory(private val directory: File) {
     @Synchronized
     fun save(report: String) {

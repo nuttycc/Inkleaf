@@ -125,7 +125,6 @@ class InkleafApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        DeveloperMode.configureOverlay()
         LocalDiagnostics.install(this, applicationScope)
         installUncaughtExceptionHandler()
 

@@ -1,9 +1,17 @@
 package com.exio.inkleaf.diagnostics
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.zip.ZipInputStream
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -87,12 +95,55 @@ class DiagnosticReportTest {
 
     @Test
     fun `trail evicts the oldest actions`() {
-        val trail = DiagnosticTrail()
+        val trail = DiagnosticBuffer(capacity = 50, maxChars = 200)
         repeat(51) { trail.add("page $it") }
-        val actions = trail.snapshot().lines()
+        val actions = trail.snapshot()
         assertEquals(50, actions.size)
         assertTrue(actions.first().endsWith("page 1"))
         assertTrue(actions.last().endsWith("page 50"))
+    }
+
+    @Test
+    fun `Timber buffer limits history and redacts exception details before export`() {
+        val tree = DiagnosticLogTree()
+        repeat(300) { tree.i("event %d", it) }
+        tree.e(IOException("https://private.example/secret"), "load failed")
+        val logs = tree.logs.snapshot()
+        assertEquals(300, logs.size)
+        assertTrue(logs.first().endsWith("INFO event 1"))
+        val last = tree.logs.snapshot(1).single()
+        assertTrue(last.contains("ERROR load failed"))
+        assertTrue(last.contains("IOException"))
+        assertFalse(last.contains("private.example"))
+    }
+
+    @Test
+    fun `HTTP diagnostics preserve responses and failures and omit request data`() {
+        val recorder = DiagnosticNetworkInterceptor()
+        val failure = IOException("private failure detail")
+        val client = OkHttpClient.Builder()
+            .addInterceptor(recorder)
+            .addInterceptor { chain ->
+                if (chain.request().method == "HEAD") throw failure
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(503)
+                    .message("Unavailable")
+                    .body("private payload".toResponseBody())
+                    .build()
+            }
+            .build()
+        val request = Request.Builder().url("https://private.example/content").header("X-ID", "private").build()
+        client.newCall(request).execute().use { assertEquals("private payload", it.body.string()) }
+        assertSame(failure, assertThrows(IOException::class.java) {
+            client.newCall(request.newBuilder().head().build()).execute()
+        })
+        val entries = recorder.requests.snapshot()
+        assertEquals(2, entries.size)
+        assertTrue(entries[0].contains("GET 503 "))
+        assertTrue(entries[1].contains("HEAD failed "))
+        assertFalse(entries.any { it.contains("private") })
     }
 
     private fun archive(report: DiagnosticReport): Map<String, String> {

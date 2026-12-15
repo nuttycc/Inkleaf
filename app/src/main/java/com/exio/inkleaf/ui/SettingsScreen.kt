@@ -25,7 +25,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -44,12 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.exio.inkleaf.DeveloperMode
 import com.exio.inkleaf.data.CacheLimit
 import com.exio.inkleaf.data.ThemeSettings
 import com.exio.inkleaf.update.AppUpdateCheckResult
 import com.exio.inkleaf.update.AppUpdateState
-import com.ms.square.debugoverlay.DebugOverlay
 
 /** General settings. Theme editing lives on its own route with an explicit apply boundary. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -69,7 +66,6 @@ fun SettingsScreen(
     val autoCacheBudgetBytes by viewModel.autoCacheBudgetBytes.collectAsStateWithLifecycle()
     val isClearingOnlineCache by viewModel.isClearingOnlineCache.collectAsStateWithLifecycle()
     val cacheMessage by viewModel.cacheMessage.collectAsStateWithLifecycle()
-    val developerModeEnabled by viewModel.developerModeEnabled.collectAsStateWithLifecycle()
     val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showCacheLimitSheet by remember { mutableStateOf(false) }
@@ -180,24 +176,6 @@ fun SettingsScreen(
                 onClick = { showFoldersSheet = true },
                 trailingContent = { ForwardIcon() },
             )
-
-            SectionLabel("开发者")
-            InkleafActionListItem(
-                headline = "开发者模式",
-                supporting = "显示运行时指标并启用调试控制台",
-                onClick = { viewModel.setDeveloperModeEnabled(!developerModeEnabled) },
-                trailingContent = {
-                    Switch(checked = developerModeEnabled, onCheckedChange = null)
-                },
-            )
-            if (developerModeEnabled) {
-                InkleafActionListItem(
-                    headline = "调试控制台",
-                    supporting = "查看日志、网络请求、性能与退出记录",
-                    onClick = { DebugOverlay.openPanel(context) },
-                    trailingContent = { ForwardIcon() },
-                )
-            }
 
             SectionLabel("关于")
             InkleafActionListItem(

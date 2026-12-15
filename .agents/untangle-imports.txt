@@ -1,9 +1,6 @@
 app/src/main/java/com/exio/inkleaf/AtomicFileReplacement.kt
 
 
-app/src/main/java/com/exio/inkleaf/DeveloperMode.kt
-
-
 app/src/main/java/com/exio/inkleaf/InkleafApplication.kt
  com.exio.inkleaf.data.AlbumExporter
  com.exio.inkleaf.data.AlbumRepository
@@ -735,14 +732,12 @@ app/src/main/java/com/exio/inkleaf/ui/SavedViewModel.kt
  com.exio.inkleaf.plugin.PluginContentCodec
 
 app/src/main/java/com/exio/inkleaf/ui/SettingsScreen.kt
- com.exio.inkleaf.DeveloperMode
  com.exio.inkleaf.data.CacheLimit
  com.exio.inkleaf.data.ThemeSettings
  com.exio.inkleaf.update.AppUpdateCheckResult
  com.exio.inkleaf.update.AppUpdateState
 
 app/src/main/java/com/exio/inkleaf/ui/SettingsViewModel.kt
- com.exio.inkleaf.DeveloperMode
  com.exio.inkleaf.data.CacheLimit
  com.exio.inkleaf.data.CacheSettingsRepository
  com.exio.inkleaf.data.ReaderCache

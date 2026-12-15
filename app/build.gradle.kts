@@ -146,9 +146,6 @@ dependencies {
     implementation(libs.material.kolor)
     implementation(libs.okhttp)
     implementation(libs.okhttp.dnsoverhttps)
-    implementation(libs.debugoverlay)
-    implementation(libs.debugoverlay.okhttp)
-    implementation(libs.debugoverlay.timber)
     implementation(libs.timber)
 
     // The plugin runtime is feature-gated at startup and fails closed when the WebView lacks it.
