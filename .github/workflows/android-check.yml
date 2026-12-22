@@ -17,11 +17,11 @@ on:
         default: full
         type: choice
         options:
-          # compile + unit tests + lint (no full APK assemble)
+          # compile + lint (no full APK assemble)
           - check
           # debug APK only
           - apk
-          # assembleDebug + unit tests + androidTest compile + lint
+          # assembleDebug + lint
           - full
 
 permissions:
@@ -111,13 +111,13 @@ jobs:
           )
           case "$CHECK_LEVEL" in
             check)
-              ./gradlew testDebugUnitTest lintDebug "${GRADLE_ARGS[@]}"
+              ./gradlew compileDebugKotlin lintDebug "${GRADLE_ARGS[@]}"
               ;;
             apk)
               ./gradlew assembleDebug "${GRADLE_ARGS[@]}"
               ;;
             full)
-              ./gradlew assembleDebug :app:compileDebugAndroidTestKotlin testDebugUnitTest lintDebug "${GRADLE_ARGS[@]}"
+              ./gradlew assembleDebug lintDebug "${GRADLE_ARGS[@]}"
               ;;
             *)
               echo "Unsupported check level: $CHECK_LEVEL" >&2

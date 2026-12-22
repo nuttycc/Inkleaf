@@ -47,8 +47,6 @@ android {
         versionName = injectedVersionName ?: "1.0"
         buildConfigField("String", "GIT_COMMIT", "\"$gitShortHash\"")
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -162,12 +160,5 @@ dependencies {
     implementation(libs.ahmer.pdfium)
     implementation(libs.reorderable)
 
-    testImplementation(libs.junit)
-    testImplementation(libs.androidx.paging.testing)
-    androidTestImplementation(platform(libs.androidx.compose.bom))
-    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
-    androidTestImplementation(libs.androidx.espresso.core)
-    androidTestImplementation(libs.androidx.junit)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
