@@ -32,6 +32,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -39,6 +42,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -290,7 +294,8 @@ class PluginRuntimeManager(
     private val globalHttpSemaphore = Semaphore(PluginRuntimePolicy.MAX_GLOBAL_HTTP_CONCURRENCY)
     private val pluginSemaphores = ConcurrentHashMap<String, Semaphore>()
     private val runtimes = ConcurrentHashMap<String, AndroidJavaScriptPluginRuntime>()
-    private val activeInvocations = ConcurrentHashMap<String, AtomicInteger>()
+    private val slotCoordinator =
+        PluginRuntimeSlotCoordinator(PluginRuntimePolicy.MAX_ACTIVE_ISOLATES)
     private val runtimeLastUsed = ConcurrentHashMap<String, Long>()
     private val accessCounter = AtomicLong(0L)
     @Volatile private var sandbox: JavaScriptSandbox? = null
@@ -327,19 +332,16 @@ class PluginRuntimeManager(
                 pluginSemaphores.computeIfAbsent(pluginId) {
                     Semaphore(PluginRuntimePolicy.MAX_PLUGIN_CONCURRENCY)
                 }
-            globalSemaphore.withPermit {
-                pluginSemaphore.withPermit {
-                    val active = activeInvocations.computeIfAbsent(pluginId) { AtomicInteger(0) }
-                    active.incrementAndGet()
-                    try {
-                        val runtime = runtimeFor(plugin)
-                        runtimeUsed = runtime
+            pluginSemaphore.withPermit {
+                val active = slotCoordinator.acquireInvocation(pluginId)
+                try {
+                    val runtime = runtimeFor(plugin, waitTimeoutMs = timeoutMs)
+                    runtimeUsed = runtime
+                    globalSemaphore.withPermit {
                         runtime.invoke(method, params, timeoutMs)
-                    } finally {
-                        if (active.decrementAndGet() == 0) {
-                            activeInvocations.remove(pluginId, active)
-                        }
                     }
+                } finally {
+                    slotCoordinator.releaseInvocation(pluginId, active)
                 }
             }
         } catch (error: CancellationException) {
@@ -416,7 +418,7 @@ class PluginRuntimeManager(
                 val runtimesToClose = runtimes.values.toList()
                 runtimes.clear()
                 runtimeLastUsed.clear()
-                activeInvocations.clear()
+                slotCoordinator.clear()
                 val sandboxToClose = sandbox
                 sandbox = null
                 runtimesToClose to sandboxToClose
@@ -427,95 +429,134 @@ class PluginRuntimeManager(
         callbackExecutor.shutdownNow()
     }
 
-    private suspend fun runtimeFor(plugin: InstalledPlugin): AndroidJavaScriptPluginRuntime {
-        val (resolved, created) =
-            lock.withLock {
-                check(!closed.get()) { "Plugin runtime manager is closed" }
-                val currentPlugin =
-                    withContext(Dispatchers.IO) { store.get(plugin.state.pluginId) }
-                        ?: throw PluginRpcException(
-                            PluginRpcError(PluginErrorCode.NOT_FOUND, "Plugin is not installed")
-                        )
-                if (currentPlugin.state.health == PluginHealth.RUNTIME_UNHEALTHY) {
-                    throw PluginRpcException(
-                        PluginRpcError(
-                            PluginErrorCode.RUNTIME_UNHEALTHY,
-                            "Plugin requires explicit recovery",
-                        )
-                    )
-                }
-                if (currentPlugin.state.activeVersion != plugin.state.activeVersion) {
-                    throw PluginRpcException(
-                        PluginRpcError(
-                            PluginErrorCode.RUNTIME_TERMINATED,
-                            "Plugin version changed while the invocation was waiting",
-                            retryable = true,
-                        )
-                    )
-                }
-                runtimes[plugin.state.pluginId]?.let {
-                    if (it.version == plugin.state.activeVersion) {
-                        runtimeLastUsed[plugin.state.pluginId] = accessCounter.incrementAndGet()
-                        return@withLock it to false
-                    }
-                    runtimes.remove(plugin.state.pluginId, it)
-                    runtimeLastUsed.remove(plugin.state.pluginId)
-                    it.closeOffMain()
-                }
-                evictIdleRuntimeLocked(plugin.state.pluginId)
-                val currentSandbox = ensureSandboxLocked()
-                val activeDirectory =
-                    plugin.activeDirectory
-                        ?: throw PluginRpcException(
+    private sealed interface RuntimeAcquireStep {
+        data class Ready(
+            val runtime: AndroidJavaScriptPluginRuntime,
+            val created: Boolean,
+        ) : RuntimeAcquireStep
+
+        data class WaitForSlot(val seenVersion: Long) : RuntimeAcquireStep
+    }
+
+    private suspend fun runtimeFor(
+        plugin: InstalledPlugin,
+        waitTimeoutMs: Long = PluginRuntimePolicy.NORMAL_DEADLINE_MS,
+    ): AndroidJavaScriptPluginRuntime {
+        val boundedWaitMs = waitTimeoutMs.coerceIn(1L, PluginRuntimePolicy.HARD_DEADLINE_MS)
+        val deadlineNanos = System.nanoTime() + boundedWaitMs * 1_000_000L
+        while (true) {
+            val step =
+                lock.withLock {
+                    check(!closed.get()) { "Plugin runtime manager is closed" }
+                    val currentPlugin =
+                        withContext(Dispatchers.IO) { store.get(plugin.state.pluginId) }
+                            ?: throw PluginRpcException(
+                                PluginRpcError(PluginErrorCode.NOT_FOUND, "Plugin is not installed")
+                            )
+                    if (currentPlugin.state.health == PluginHealth.RUNTIME_UNHEALTHY) {
+                        throw PluginRpcException(
                             PluginRpcError(
-                                PluginErrorCode.NOT_FOUND,
-                                "Plugin has no active version",
+                                PluginErrorCode.RUNTIME_UNHEALTHY,
+                                "Plugin requires explicit recovery",
                             )
                         )
-                val hostSession =
-                    PluginHostSession(
-                        plugin.state.pluginId,
-                        plugin.directory,
-                        globalHttpSemaphore = globalHttpSemaphore,
-                        networkContext = context,
-                        settingsReader = { pluginId, settingId ->
-                            settingsRepository?.resolve(pluginId, settingId)
-                        },
-                    )
-                lateinit var runtime: AndroidJavaScriptPluginRuntime
-                runtime =
-                    AndroidJavaScriptPluginRuntime(
-                        pluginId = plugin.state.pluginId,
-                        version = plugin.state.activeVersion!!,
-                        versionDirectory = activeDirectory,
-                        sandbox = currentSandbox,
-                        callbackExecutor = callbackExecutor,
-                        hostSession = hostSession,
-                        onTerminated = { info ->
-                            callbackExecutor.execute {
-                                runBlocking {
-                                    if (info?.status == TerminationInfo.STATUS_SANDBOX_DEAD) {
-                                        handleSandboxDeath()
-                                    } else {
-                                        handleFatal(plugin.state.pluginId, runtime)
+                    }
+                    if (currentPlugin.state.activeVersion != plugin.state.activeVersion) {
+                        throw PluginRpcException(
+                            PluginRpcError(
+                                PluginErrorCode.RUNTIME_TERMINATED,
+                                "Plugin version changed while the invocation was waiting",
+                                retryable = true,
+                            )
+                        )
+                    }
+                    runtimes[plugin.state.pluginId]?.let {
+                        if (it.version == plugin.state.activeVersion) {
+                            runtimeLastUsed[plugin.state.pluginId] = accessCounter.incrementAndGet()
+                            return@withLock RuntimeAcquireStep.Ready(it, created = false)
+                        }
+                        runtimes.remove(plugin.state.pluginId, it)
+                        runtimeLastUsed.remove(plugin.state.pluginId)
+                        it.closeOffMain()
+                        slotCoordinator.notifySlotReleased()
+                    }
+                    val seenVersion = slotCoordinator.currentReleaseVersion()
+                    if (!evictIdleRuntimeLocked(plugin.state.pluginId)) {
+                        return@withLock RuntimeAcquireStep.WaitForSlot(seenVersion)
+                    }
+                    val currentSandbox = ensureSandboxLocked()
+                    val activeDirectory =
+                        plugin.activeDirectory
+                            ?: throw PluginRpcException(
+                                PluginRpcError(
+                                    PluginErrorCode.NOT_FOUND,
+                                    "Plugin has no active version",
+                                )
+                            )
+                    val hostSession =
+                        PluginHostSession(
+                            plugin.state.pluginId,
+                            plugin.directory,
+                            globalHttpSemaphore = globalHttpSemaphore,
+                            networkContext = context,
+                            settingsReader = { pluginId, settingId ->
+                                settingsRepository?.resolve(pluginId, settingId)
+                            },
+                        )
+                    lateinit var runtime: AndroidJavaScriptPluginRuntime
+                    runtime =
+                        AndroidJavaScriptPluginRuntime(
+                            pluginId = plugin.state.pluginId,
+                            version = plugin.state.activeVersion!!,
+                            versionDirectory = activeDirectory,
+                            sandbox = currentSandbox,
+                            callbackExecutor = callbackExecutor,
+                            hostSession = hostSession,
+                            onTerminated = { info ->
+                                callbackExecutor.execute {
+                                    runBlocking {
+                                        if (info?.status == TerminationInfo.STATUS_SANDBOX_DEAD) {
+                                            handleSandboxDeath()
+                                        } else {
+                                            handleFatal(plugin.state.pluginId, runtime)
+                                        }
                                     }
                                 }
-                            }
-                        },
-                    )
-                try {
-                    runtime.start()
-                } catch (error: Throwable) {
-                    runtime.closeOffMain()
-                    throw error
+                            },
+                        )
+                    try {
+                        runtime.start()
+                    } catch (error: Throwable) {
+                        runtime.closeOffMain()
+                        throw error
+                    }
+                    runtimes[plugin.state.pluginId] = runtime
+                    runtimeLastUsed[plugin.state.pluginId] = accessCounter.incrementAndGet()
+                    RuntimeAcquireStep.Ready(runtime, created = true)
                 }
-                runtimes[plugin.state.pluginId] = runtime
-                runtimeLastUsed[plugin.state.pluginId] = accessCounter.incrementAndGet()
-                runtime to true
+            when (step) {
+                is RuntimeAcquireStep.Ready -> {
+                    // Prewarm outside the non-reentrant lock because describe performs a plugin RPC.
+                    if (step.created) prewarmSettingDescriptors(step.runtime)
+                    return step.runtime
+                }
+                is RuntimeAcquireStep.WaitForSlot -> {
+                    val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L
+                    if (
+                        remainingMs <= 0L ||
+                            !slotCoordinator.awaitSlotRelease(step.seenVersion, remainingMs)
+                    ) {
+                        throw PluginRpcException(
+                            PluginRpcError(
+                                PluginErrorCode.QUOTA_EXCEEDED,
+                                "All plugin runtime slots are busy; retry after an invocation completes",
+                                retryable = true,
+                            )
+                        )
+                    }
+                }
             }
-        // Prewarm outside the non-reentrant lock because describe performs a plugin RPC.
-        if (created) prewarmSettingDescriptors(resolved)
-        return resolved
+        }
     }
 
     /**
@@ -554,25 +595,23 @@ class PluginRuntimeManager(
         settingsRepository?.forgetDescriptors(pluginId)
     }
 
-    /** Evict only a runtime with no active invocation; busy isolates are never force-closed. */
-    private suspend fun evictIdleRuntimeLocked(requestedPluginId: String) {
-        if (runtimes.size < PluginRuntimePolicy.MAX_ACTIVE_ISOLATES) return
+    /**
+     * Evict only a runtime with no active invocation; busy isolates are never force-closed.
+     * Returns false when all slots are occupied by active invocations so the caller can wait.
+     */
+    private suspend fun evictIdleRuntimeLocked(requestedPluginId: String): Boolean {
+        if (runtimes.size < PluginRuntimePolicy.MAX_ACTIVE_ISOLATES) return true
         val candidateId =
-            runtimes.keys
-                .asSequence()
-                .filter { it != requestedPluginId }
-                .filter { (activeInvocations[it]?.get() ?: 0) == 0 }
-                .minByOrNull { runtimeLastUsed[it] ?: Long.MIN_VALUE }
-                ?: throw PluginRpcException(
-                    PluginRpcError(
-                        PluginErrorCode.QUOTA_EXCEEDED,
-                        "All plugin runtime slots are busy; retry after an invocation completes",
-                        retryable = true,
-                    )
-                )
+            slotCoordinator.selectEvictionCandidate(
+                runtimeIds = runtimes.keys,
+                requestedPluginId = requestedPluginId,
+                lastUsedByPlugin = runtimeLastUsed,
+            ) ?: return false
         val candidate = runtimes.remove(candidateId)
         runtimeLastUsed.remove(candidateId)
         candidate?.closeOffMain()
+        slotCoordinator.notifySlotReleased()
+        return true
     }
 
     private suspend fun ensureSandboxLocked(): JavaScriptSandbox {
@@ -610,6 +649,7 @@ class PluginRuntimeManager(
                 }.also { runtimeLastUsed.remove(pluginId) }
             } ?: return
         runtime.closeOffMain()
+        slotCoordinator.notifySlotReleased()
         runCatching { store.recordFatalFailure(pluginId) }
     }
 
@@ -623,6 +663,7 @@ class PluginRuntimeManager(
             runtimesToClose to sandboxToClose
         }
         resources.first.forEach { it.closeOffMain() }
+        slotCoordinator.notifySlotReleased()
         runCatching { resources.second?.close() }
     }
 
@@ -633,6 +674,7 @@ class PluginRuntimeManager(
             removed
         }
         runtime?.closeOffMain()
+        if (runtime != null) slotCoordinator.notifySlotReleased()
     }
 
     private companion object {
@@ -643,6 +685,55 @@ class PluginRuntimeManager(
                 JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE,
                 JavaScriptSandbox.JS_FEATURE_ISOLATE_TERMINATION,
             )
+    }
+}
+
+internal class PluginRuntimeSlotCoordinator(
+    private val maxActiveIsolates: Int,
+) {
+    private val activeInvocations = ConcurrentHashMap<String, AtomicInteger>()
+    private val releaseVersion = MutableStateFlow(0L)
+
+    fun acquireInvocation(pluginId: String): AtomicInteger {
+        val counter = activeInvocations.computeIfAbsent(pluginId) { AtomicInteger(0) }
+        counter.incrementAndGet()
+        return counter
+    }
+
+    fun releaseInvocation(pluginId: String, counter: AtomicInteger) {
+        if (counter.decrementAndGet() == 0) {
+            activeInvocations.remove(pluginId, counter)
+            notifySlotReleased()
+        }
+    }
+
+    fun selectEvictionCandidate(
+        runtimeIds: Set<String>,
+        requestedPluginId: String,
+        lastUsedByPlugin: Map<String, Long>,
+    ): String? {
+        if (runtimeIds.size < maxActiveIsolates) return null
+        return runtimeIds
+            .asSequence()
+            .filter { it != requestedPluginId }
+            .filter { (activeInvocations[it]?.get() ?: 0) == 0 }
+            .minByOrNull { lastUsedByPlugin[it] ?: Long.MIN_VALUE }
+    }
+
+    fun currentReleaseVersion(): Long = releaseVersion.value
+
+    suspend fun awaitSlotRelease(seenVersion: Long, timeoutMs: Long): Boolean {
+        if (timeoutMs <= 0L) return false
+        return withTimeoutOrNull(timeoutMs) { releaseVersion.first { it != seenVersion } } != null
+    }
+
+    fun notifySlotReleased() {
+        releaseVersion.update { it + 1L }
+    }
+
+    fun clear() {
+        activeInvocations.clear()
+        notifySlotReleased()
     }
 }
 
