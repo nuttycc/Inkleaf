@@ -339,8 +339,14 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
                                 try {
                                     FeedLoadResult(
                                         feeds =
-                                            catalog.describe(plugin.state.pluginId).feeds.map {
-                                                descriptor ->
+                                            catalog
+                                                .describeCached(
+                                                    plugin.state.pluginId,
+                                                    plugin.state.activeVersion.orEmpty(),
+                                                    forceRefresh = force,
+                                                )
+                                                .feeds
+                                                .map { descriptor ->
                                                 Feed(
                                                     pluginId = plugin.state.pluginId,
                                                     pluginName =

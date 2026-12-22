@@ -13,6 +13,7 @@ import com.exio.inkleaf.diagnostics.LocalDiagnostics
 import com.exio.inkleaf.plugin.OnlineContentRepository
 import com.exio.inkleaf.plugin.PluginBrowseRepository
 import com.exio.inkleaf.plugin.PluginCatalog
+import com.exio.inkleaf.plugin.PluginDescribeCache
 import com.exio.inkleaf.plugin.PluginManager
 import com.exio.inkleaf.plugin.PluginNetworkPolicy
 import com.exio.inkleaf.plugin.PluginPackageStore
@@ -66,15 +67,21 @@ class InkleafApplication : Application(), ImageLoaderFactory {
             invalidateDerivedData = pluginManager::invalidateDerivedData,
         )
     }
+    val pluginDescribeCache: PluginDescribeCache by lazy {
+        PluginDescribeCache(File(cacheDir, "plugin-describe"))
+    }
     val pluginRuntimeManager: PluginRuntimeManager by lazy {
         PluginRuntimeManager(
             this,
             pluginPackageStore,
             settingsRepository = pluginSettingsRepository,
+            describeCache = pluginDescribeCache,
         )
     }
     val pluginCatalog: PluginCatalog by lazy {
-        PluginCatalog(pluginRuntimeManager) { pluginId -> sourceSessionHint.authRequired(pluginId) }
+        PluginCatalog(pluginRuntimeManager, pluginDescribeCache) { pluginId ->
+            sourceSessionHint.authRequired(pluginId)
+        }
     }
     val pluginBrowseRepository: PluginBrowseRepository by lazy {
         PluginBrowseRepository(File(cacheDir, "plugin-browse"), pluginCatalog::browse)

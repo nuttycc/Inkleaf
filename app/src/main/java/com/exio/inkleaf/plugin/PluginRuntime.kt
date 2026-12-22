@@ -288,6 +288,7 @@ class PluginRuntimeManager(
     private val store: PluginPackageStore = PluginPackageStore(File(context.filesDir, "plugins")),
     private val callbackExecutor: ExecutorService = Executors.newCachedThreadPool(),
     private val settingsRepository: PluginSettingsRepository? = null,
+    private val describeCache: PluginDescribeCache? = null,
 ) : AutoCloseable {
     private val lock = Mutex()
     private val globalSemaphore = Semaphore(PluginRuntimePolicy.MAX_GLOBAL_CONCURRENCY)
@@ -384,6 +385,7 @@ class PluginRuntimeManager(
             withContext(Dispatchers.IO) { store.get(pluginId)?.state?.activeVersion }
         val activated = withContext(Dispatchers.IO) { store.activate(pluginId, version) }
         closeRuntime(pluginId)
+        describeCache?.clear(pluginId)
         return try {
             runtimeFor(activated)
             activated
@@ -406,6 +408,7 @@ class PluginRuntimeManager(
     suspend fun uninstall(pluginId: String): Boolean {
         if (withContext(Dispatchers.IO) { store.get(pluginId) } == null) return false
         closeRuntime(pluginId)
+        describeCache?.clear(pluginId)
         return withContext(Dispatchers.IO) { store.uninstall(pluginId) }
     }
 
@@ -566,22 +569,22 @@ class PluginRuntimeManager(
      * must not prevent browse, search, or reading calls.
      */
     private suspend fun prewarmSettingDescriptors(runtime: AndroidJavaScriptPluginRuntime) {
-        val repository = settingsRepository ?: return
+        val repository = settingsRepository
+        val cache = describeCache
+        if (repository == null && cache == null) return
         try {
             val described =
                 runtime.invoke(
                     "describe",
                     timeoutMs = PluginRuntimePolicy.LIGHT_DEADLINE_MS,
                 )
-            repository.cacheDescriptors(
-                runtime.pluginId,
-                withContext(Dispatchers.Default) { PluginContentCodec.describe(described) }
-                    .settings,
-            )
+            val parsed = withContext(Dispatchers.Default) { PluginContentCodec.describe(described) }
+            repository?.cacheDescriptors(runtime.pluginId, parsed.settings)
+            cache?.put(runtime.pluginId, runtime.version, parsed)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Throwable) {
-            repository.forgetDescriptors(runtime.pluginId)
+            repository?.forgetDescriptors(runtime.pluginId)
         }
     }
 
@@ -593,6 +596,7 @@ class PluginRuntimeManager(
     suspend fun reload(pluginId: String) {
         closeRuntime(pluginId)
         settingsRepository?.forgetDescriptors(pluginId)
+        describeCache?.clear(pluginId)
     }
 
     /**

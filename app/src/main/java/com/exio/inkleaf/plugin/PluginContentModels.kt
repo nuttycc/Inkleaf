@@ -621,6 +621,7 @@ object PluginContentLimits {
 /** Small source-aware facade used by discovery/search UI and manual diagnostics. */
 class PluginCatalog(
     private val runtimeManager: PluginRuntimeManager,
+    private val describeCache: PluginDescribeCache? = null,
     /** Told whenever a source answers that it needs a sign-in. */
     private val onAuthRequired: suspend (pluginId: String) -> Unit = {},
 ) {
@@ -643,6 +644,23 @@ class PluginCatalog(
     suspend fun describe(pluginId: String): PluginDescribeResponse {
         val result = runtimeManager.describe(pluginId)
         return withContext(Dispatchers.Default) { PluginContentCodec.describe(result) }
+    }
+
+    /**
+     * Returns cached [PluginDescribeResponse] for [pluginVersion] when available to avoid starting
+     * idle source isolates; refreshes and updates the cache on miss or when [forceRefresh] is true.
+     */
+    suspend fun describeCached(
+        pluginId: String,
+        pluginVersion: String,
+        forceRefresh: Boolean = false,
+    ): PluginDescribeResponse {
+        if (!forceRefresh) {
+            describeCache?.get(pluginId, pluginVersion)?.let { return it }
+        }
+        val response = describe(pluginId)
+        describeCache?.put(pluginId, pluginVersion, response)
+        return response
     }
 
     /** Best-effort session confirmation; plugins without the method answer with an RPC error. */
