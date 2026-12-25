@@ -350,39 +350,93 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         val recoverPrivately: Boolean = false,
     )
 
+    // A conversion keeps its own identity even if this backup contains no other copy of the bytes.
+    private fun portableCopyKey(original: String, content: String): String =
+        if (original == content || original.startsWith("restore:copy:")) original
+        else "restore:copy:${ReaderPageCacheKey.sourceRevision(listOf(content, original))}"
+
+    // A library can hold both a restored copy and a fresh conversion of the same document.
+    // The former owns its portable key; the latter needs a second, deterministic key.
+    private fun separateConversionKey(original: String, content: String): String =
+        portableCopyKey("conversion:$original", content)
+
+    /** Recognize a copy backed up on a second device when it returns to the original library. */
+    private suspend fun conversionsByPortableKey(incoming: Set<String>): Map<String, ComicEntity> {
+        if (incoming.none { it.startsWith("restore:copy:") }) return emptyMap()
+        val originals = mutableMapOf<String, ComicEntity>()
+        for (comic in db.comicDao().getBySourceType(BookSourceType.IMPORTED_ARCHIVE)) {
+            if (comic.fileKey in incoming) continue
+            val content = comic.archiveContentKey ?: continue
+            val portable = portableCopyKey(comic.fileKey, content)
+            if (portable == comic.fileKey) continue
+            val separate = separateConversionKey(comic.fileKey, content)
+            if (separate in incoming) originals[separate] = comic
+            else if (portable in incoming) originals[portable] = comic
+        }
+        return originals
+    }
+
+    // Older restores sometimes gave a converted link the plain digest as its fileKey. A shared
+    // completed session identifies such a restore; equal bytes alone could belong to another book.
+    private suspend fun legacyRestoredCopy(
+        content: String,
+        history: List<ReadingSessionEntity>,
+    ): ComicEntity? {
+        if (history.isEmpty()) return null
+        val local = db.comicDao().getByFileKey(content) ?: return null
+        val sessions = db.readingSessionDao()
+        return local.takeIf {
+            history.any { row -> sessions.getById(row.id) == row.copy(comicFileKey = content) }
+        }
+    }
+
     /** Resolve all files before the transaction, without borrowing another book's history. */
     private suspend fun resolveArchives(
         snapshot: LibrarySnapshot,
         keys: Map<Long, String>,
     ): Map<Long, ArchiveTarget> {
-        val counts = keys.values.groupingBy { it }.eachCount()
+        val incomingKeys = snapshot.comics.mapTo(mutableSetOf()) { it.fileKey }
+        val conversions = conversionsByPortableKey(incomingKeys)
+        val history = snapshot.history.groupBy { it.comicFileKey }
         val reserved =
             snapshot.comics.filterNot { it.id in keys }.mapTo(mutableSetOf()) { it.fileKey }
         val dao = db.comicDao()
+
+        suspend fun matchCopy(
+            original: String,
+            portable: String,
+            content: String,
+        ): ArchiveStorage.CopyMatch? {
+            // A device-local document ID may have been reused. Only keep it for a verified copy.
+            if (original != portable) {
+                storage
+                    .findCopy(content, dao.getByFileKey(original), allowContentMatch = false)
+                    ?.let {
+                        return it
+                    }
+            }
+            val candidate =
+                dao.getByFileKey(portable)
+                    ?: conversions[portable]
+                    ?: if (content !in incomingKeys && content !in reserved)
+                        legacyRestoredCopy(content, history[original].orEmpty())
+                    else null
+            if (candidate == null) return null
+            return checkNotNull(storage.findCopy(content, candidate, allowContentMatch = false)) {
+                "备份与本机的副本内容冲突，已保留原文件"
+            }
+        }
+
         return snapshot.archives.associate { comic ->
             val content = keys.getValue(comic.id)
             val original = comic.fileKey
-            val unique = counts[content] == 1
-            // Distinct conversions of identical bytes still have distinct progress and bookmarks.
-            // A portable key lets a second restore find each one without claiming a local SAF ID.
-            val fallback =
-                when {
-                    unique || original == content -> content
-                    original.startsWith("restore:copy:") -> original
-                    else ->
-                        "restore:copy:${ReaderPageCacheKey.sourceRevision(listOf(content, original))}"
-                }
-            val match =
-                storage
-                    .findCopy(content, dao.getByFileKey(original), allowContentMatch = unique)
-                    ?.takeUnless { it.comic.fileKey in reserved }
-                    ?: dao.getByFileKey(fallback)?.let {
-                        checkNotNull(storage.findCopy(content, it, allowContentMatch = false)) {
-                            "备份与本机的副本内容冲突，已保留原文件"
-                        }
-                    }
-            val local = match?.comic
-            val key = local?.fileKey ?: fallback
+            val canonical = portableCopyKey(original, content)
+            val portable =
+                if (canonical != original && canonical in incomingKeys)
+                    separateConversionKey(original, content)
+                else canonical
+            val match = matchCopy(original, portable, content)
+            val key = match?.comic?.fileKey ?: portable
             check(reserved.add(key)) { "备份中的多本漫画指向了同一条记录，已停止恢复" }
             if (match?.available != true) {
                 val owned = storage.privateFile(key)
