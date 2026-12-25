@@ -78,6 +78,53 @@ fun SettingsScreen(
     var inlineUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
     val lastPickedFolder by foldersViewModel.lastPickedFolder.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val transfer by viewModel.backupStatus.collectAsStateWithLifecycle()
+    val backupMessage by viewModel.backupMessage.collectAsStateWithLifecycle()
+    var restoreUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportBackup =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/zip")
+        ) { uri ->
+            if (uri != null) viewModel.transferLibrary(uri, restore = false)
+        }
+    val chooseBackup =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+            restoreUri = it?.toString()
+        }
+    restoreUri?.let { uri ->
+        ConfirmDialog(
+            "合并备份到本机？",
+            "仅恢复自己信任的备份。保留已有漫画与分组，合并书签和历史，同一本漫画采用较新的阅读进度。关联目录需要重新授权。",
+            "合并恢复",
+            {
+                restoreUri = null
+                viewModel.transferLibrary(uri.toUri(), restore = true)
+            },
+            { restoreUri = null },
+        )
+    }
+    transfer?.let { status ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(status) },
+            text = {
+                Column {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("请保持应用开启，直到操作完成。")
+                }
+            },
+            confirmButton = {},
+        )
+    }
+    backupMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissBackupMessage,
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissBackupMessage) { Text("知道了") }
+            },
+        )
+    }
 
     val installPermissionLauncher =
         rememberLauncherForActivityResult(
@@ -162,7 +209,7 @@ fun SettingsScreen(
                 supporting =
                     "已用 ${formatBytes(cacheUsage.totalBytes)} / " +
                         "上限 ${formatBytes(cacheBudgetBytes)}\n" +
-                        "本地副本 ${formatBytes(cacheUsage.localCopiesBytes)} · " +
+                        "临时阅读缓存 ${formatBytes(cacheUsage.localCopiesBytes)} · " +
                         "在线正文 ${formatBytes(cacheUsage.onlineBodyBytes)} · " +
                         "缩略图 ${formatBytes(cacheUsage.thumbnailsBytes)}",
                 onClick = { showCacheLimitSheet = true },
@@ -184,6 +231,18 @@ fun SettingsScreen(
                 supporting = "原地读取，解除关联会保留阅读记录",
                 onClick = { showFoldersSheet = true },
                 trailingContent = { ForwardIcon() },
+            )
+
+            SectionLabel("备份与恢复")
+            InkleafActionListItem(
+                "导出备份",
+                { exportBackup.launch("Inkleaf-${System.currentTimeMillis()}.zip") },
+                supporting = "书架与分组、应用内副本、图册、阅读记录和已保存的页面。备份未加密，不包含外部原文件或网站登录凭据。",
+            )
+            InkleafActionListItem(
+                "从文件恢复",
+                { chooseBackup.launch(arrayOf("*/*")) },
+                supporting = "选择 Inkleaf 备份文件，与本机数据合并",
             )
 
             SectionLabel("关于")

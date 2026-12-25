@@ -42,7 +42,7 @@ internal object ReaderPageCacheKey {
     internal fun sha256Hex(bytes: ByteArray): String =
         hex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
-    private fun hex(bytes: ByteArray): String =
+    internal fun hex(bytes: ByteArray): String =
         buildString(bytes.size * 2) {
             bytes.forEach { byte ->
                 val value = byte.toInt() and 0xff

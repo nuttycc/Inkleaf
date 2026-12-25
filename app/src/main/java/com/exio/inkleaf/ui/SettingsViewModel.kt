@@ -5,19 +5,23 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.exio.inkleaf.InkleafApplication
 import com.exio.inkleaf.data.CacheLimit
 import com.exio.inkleaf.data.CacheSettingsRepository
+import com.exio.inkleaf.data.ComicRepository
+import com.exio.inkleaf.data.LibraryBackup
 import com.exio.inkleaf.data.ReaderCache
 import com.exio.inkleaf.diagnostics.LocalDiagnostics
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -26,6 +30,43 @@ import kotlinx.coroutines.withContext
 /** Owns the non-theme settings that remain on the general settings screen. */
 class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     private val cacheRepo = CacheSettingsRepository(app)
+    private var backupJob: Job? = null
+    private val _backupStatus = MutableStateFlow<String?>(null)
+    val backupStatus = _backupStatus.asStateFlow()
+    private val _backupMessage = MutableStateFlow<String?>(null)
+    val backupMessage = _backupMessage.asStateFlow()
+
+    fun dismissBackupMessage() {
+        _backupMessage.value = null
+    }
+
+    fun transferLibrary(uri: Uri, restore: Boolean) {
+        if (backupJob?.isActive == true) return
+        backupJob =
+            viewModelScope.launch {
+                val application = getApplication<InkleafApplication>()
+                val backup = LibraryBackup(application)
+                _backupStatus.value = if (restore) "正在读取备份" else "正在整理书库"
+                try {
+                    _backupMessage.value =
+                        if (restore) backup.restore(uri) { _backupStatus.value = it }
+                        else backup.export(uri) { _backupStatus.value = it }
+                    if (restore)
+                        application.applicationScope.launch {
+                            ComicRepository(application).backfillCovers()
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _backupMessage.value =
+                        (e as? IllegalStateException)?.message
+                            ?: if (restore) "恢复失败，请检查文件是否为完整的 Inkleaf 备份，以及设备剩余空间"
+                            else "备份未完成，请检查存储空间和写入权限，丢弃未完成的文件"
+                } finally {
+                    _backupStatus.value = null
+                }
+            }
+    }
 
     val cacheLimit: StateFlow<CacheLimit> =
         cacheRepo.limit.stateIn(
@@ -35,34 +76,24 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         )
 
     /**
-     * 当前档位对应的缓存预算（字节）。AUTO 档需要查 StatFs，放 IO 线程避免主线程读盘
-     * （StrictMode DiskReadViolation）。初值 0L，UI 用 formatBytes 兜底为 "0 B"，
-     * 异步算出后立即回流，配置变化（旋转）时 ViewModel 复用，不重算。
+     * 当前档位对应的缓存预算（字节）。AUTO 档需要查 StatFs，放 IO 线程避免主线程读盘 （StrictMode DiskReadViolation）。初值 0L，UI 用
+     * formatBytes 兜底为 "0 B"， 异步算出后立即回流，配置变化（旋转）时 ViewModel 复用，不重算。
      */
     val cacheBudgetBytes: StateFlow<Long> =
         cacheLimit
             .map { withContext(Dispatchers.IO) { it.bytes(getApplication()) } }
             .flowOn(Dispatchers.IO)
-            .stateIn(
-                viewModelScope,
-                SharingStarted.WhileSubscribed(5_000),
-                0L,
-            )
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     /**
-     * AUTO 档预算（字节）。一次计算，整个 ViewModel 生命周期复用；
-     * 用于 CacheLimitSheet 内 AUTO 选项的描述文案，与 [cacheBudgetBytes] 解耦
-     * （切到固定档位时 [cacheBudgetBytes] 跟着变，但 AUTO 推荐值仍需稳定展示）。
+     * AUTO 档预算（字节）。一次计算，整个 ViewModel 生命周期复用； 用于 CacheLimitSheet 内 AUTO 选项的描述文案，与 [cacheBudgetBytes]
+     * 解耦 （切到固定档位时 [cacheBudgetBytes] 跟着变，但 AUTO 推荐值仍需稳定展示）。
      */
     val autoCacheBudgetBytes: StateFlow<Long> =
         flowOf(CacheLimit.AUTO)
             .map { withContext(Dispatchers.IO) { it.bytes(getApplication()) } }
             .flowOn(Dispatchers.IO)
-            .stateIn(
-                viewModelScope,
-                SharingStarted.WhileSubscribed(5_000),
-                0L,
-            )
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     /** Categorized unified reader-cache usage shown by the settings screen. */
     private val _cacheUsage =
@@ -96,17 +127,29 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    internal fun saveDiagnostics(destination: Uri, description: String, record: File?, screenshot: Uri?) {
+    internal fun saveDiagnostics(
+        destination: Uri,
+        description: String,
+        record: File?,
+        screenshot: Uri?,
+    ) {
         val app = getApplication<Application>()
         viewModelScope.launch {
-            val message = try {
-                LocalDiagnostics.export(app.contentResolver, destination, description, record, screenshot)
-                "诊断包已保存"
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                "保存失败，请检查可用空间和所选图片后重试"
-            }
+            val message =
+                try {
+                    LocalDiagnostics.export(
+                        app.contentResolver,
+                        destination,
+                        description,
+                        record,
+                        screenshot,
+                    )
+                    "诊断包已保存"
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    "保存失败，请检查可用空间和所选图片后重试"
+                }
             Toast.makeText(app, message, Toast.LENGTH_LONG).show()
         }
     }

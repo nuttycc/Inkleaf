@@ -17,12 +17,9 @@ import androidx.room.PrimaryKey
                 onDelete = ForeignKey.CASCADE,
             )
         ],
-    indices =
-        [
-            Index(value = ["comicId"]),
-            Index(value = ["comicId", "position"]),
-        ],
+    indices = [Index(value = ["comicId"]), Index(value = ["comicId", "position"])],
 )
+@kotlinx.serialization.Serializable
 data class AlbumPageEntity(
     @PrimaryKey val id: String,
     val comicId: Long,

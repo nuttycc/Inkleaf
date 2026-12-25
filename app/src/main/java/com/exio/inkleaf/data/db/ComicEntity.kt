@@ -16,6 +16,7 @@ import androidx.room.PrimaryKey
             Index(value = ["groupId"]),
         ],
 )
+@kotlinx.serialization.Serializable
 data class ComicEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val uri: String, // 外部 SAF Uri 或应用自有副本的 file Uri

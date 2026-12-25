@@ -24,6 +24,7 @@ import androidx.room.PrimaryKey
             Index(value = ["addedAt"]),
         ],
 )
+@kotlinx.serialization.Serializable
 data class BookmarkEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val comicId: Long,

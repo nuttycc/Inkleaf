@@ -31,6 +31,7 @@ import androidx.room.PrimaryKey
             Index(value = ["isPermanent", "startedAt", "id"]),
         ],
 )
+@kotlinx.serialization.Serializable
 data class ReadingSessionEntity(
     @PrimaryKey val id: String,
     /** Stable comic source identity (not the shelf row id). */

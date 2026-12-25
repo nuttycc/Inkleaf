@@ -7,8 +7,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface OnlineComicGroupDao {
-    @Query("SELECT * FROM online_comic_groups")
-    fun observeAll(): Flow<List<OnlineComicGroupEntity>>
+    @Query("SELECT * FROM online_comic_groups") fun observeAll(): Flow<List<OnlineComicGroupEntity>>
+
+    @Query("SELECT * FROM online_comic_groups") suspend fun getAll(): List<OnlineComicGroupEntity>
 
     @Upsert suspend fun upsert(entity: OnlineComicGroupEntity)
 

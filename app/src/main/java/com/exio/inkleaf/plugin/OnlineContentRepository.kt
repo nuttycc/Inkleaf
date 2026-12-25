@@ -153,6 +153,82 @@ class OnlineContentRepository(
 
     fun list(): List<OnlineComicRecord> = synchronized(lock) { read().records }
 
+    /**
+     * Merge user data only. Never import requests, credentials, cached responses or storage paths.
+     */
+    internal fun restoreUserData(records: List<OnlineComicRecord>, snapshots: List<File>) =
+        synchronized(lock) {
+            val merged = read().records.associateByTo(linkedMapOf()) { it.key }
+            val files = snapshots.iterator()
+            val created = mutableListOf<File>()
+            try {
+                for (record in records) {
+                    val id = key(record.key.pluginId, record.key.sourceId)
+                    require(record.pageBookmarks.all { it.location.identity.chapter.content == id })
+                    require(record.readingSessions.all { it.content == id })
+                    val current = merged[id] ?: OnlineComicRecord(id)
+                    val favorites =
+                        current.pageFavorites.associateByTo(linkedMapOf()) { it.location.identity }
+                    for (favorite in record.pageFavorites) {
+                        val incoming = files.next()
+                        val identity = favorite.location.identity
+                        require(
+                            identity.chapter.content == id &&
+                                incoming.length() == favorite.snapshot.byteCount
+                        )
+                        if (identity in favorites) continue
+                        val target =
+                            pageFavoriteSnapshotFile(
+                                identity,
+                                favorite.snapshot.relativePath.substringAfterLast('.'),
+                            )
+                        check(incoming.renameTo(target)) { "无法还原收藏图片" }
+                        created += target
+                        favorites[identity] =
+                            favorite.copy(
+                                snapshot =
+                                    favorite.snapshot.copy(
+                                        relativePath = requireStoredSnapshot(target, identity)
+                                    )
+                            )
+                    }
+                    val position =
+                        listOfNotNull(current.position, record.position).maxByOrNull {
+                            it.updatedAtMs
+                        }
+                    require(
+                        position == null ||
+                            (position.pageIndex >= 0 && position.chapterId.isNotBlank())
+                    )
+                    merged[id] =
+                        current.copy(
+                            detail =
+                                current.detail
+                                    ?: record.detail?.let {
+                                        ComicDetail(id.sourceId, it.title, it.subtitle)
+                                    },
+                            position = position,
+                            references = current.references + record.references,
+                            lastSeenAtMs = maxOf(current.lastSeenAtMs, record.lastSeenAtMs),
+                            pageBookmarks =
+                                (current.pageBookmarks + record.pageBookmarks).distinctBy {
+                                    it.location.identity
+                                },
+                            pageFavorites = favorites.values.toList(),
+                            readingSessions =
+                                (current.readingSessions + record.readingSessions).distinctBy {
+                                    it.sessionId
+                                },
+                        )
+                }
+                check(!files.hasNext())
+                if (records.isNotEmpty()) write(OnlineContentState(merged.values.toList()))
+            } catch (e: Throwable) {
+                created.forEach { it.delete() }
+                throw e
+            }
+        }
+
     /** 用户标记了"追漫"的系列级记录 */
     fun listBookmarked(): List<OnlineComicRecord> =
         synchronized(lock) {

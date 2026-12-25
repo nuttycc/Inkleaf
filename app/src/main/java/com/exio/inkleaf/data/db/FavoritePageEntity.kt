@@ -13,6 +13,7 @@ import androidx.room.PrimaryKey
             Index(value = ["sourceComicId"]),
         ],
 )
+@kotlinx.serialization.Serializable
 data class FavoritePageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sourceComicId: Long,

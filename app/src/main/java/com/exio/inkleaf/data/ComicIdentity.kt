@@ -7,6 +7,10 @@ import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
 import com.exio.inkleaf.data.ComicIdentity.fileKey
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Stable identity for a comic file.
@@ -67,4 +71,19 @@ object ComicIdentity {
         val provider = treeUri.authority?.takeIf { it.isNotBlank() } ?: "unknown"
         return "saf-tree:$provider:$documentId"
     }
+}
+
+/** Owned files can outlive the original inode or the provider's temporary sharing URI. */
+internal suspend fun archiveKey(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    file.inputStream().use { input ->
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+        }
+    }
+    return "archive:${ReaderPageCacheKey.hex(digest.digest())}"
 }

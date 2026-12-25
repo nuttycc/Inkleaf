@@ -88,17 +88,13 @@ sealed interface AddSeriesFolderOutcome {
 
     data class Overlap(val comicTitle: String, val fileCount: Int) : AddSeriesFolderOutcome
 
-    data class Incomplete(
-        val discoveredPdfCount: Int,
-        val inaccessibleDirectoryCount: Int,
-    ) : AddSeriesFolderOutcome
+    data class Incomplete(val discoveredPdfCount: Int, val inaccessibleDirectoryCount: Int) :
+        AddSeriesFolderOutcome
 
     data object Duplicate : AddSeriesFolderOutcome
 
-    data class Empty(
-        val inaccessibleDirectoryCount: Int = 0,
-        val skippedVirtualPdfCount: Int = 0,
-    ) : AddSeriesFolderOutcome
+    data class Empty(val inaccessibleDirectoryCount: Int = 0, val skippedVirtualPdfCount: Int = 0) :
+        AddSeriesFolderOutcome
 }
 
 sealed interface GroupWriteOutcome {
@@ -125,10 +121,8 @@ class ComicRepository(context: Context) {
     private sealed interface SeriesFolderSyncOutcome {
         data class Success(val added: Int, val warning: String? = null) : SeriesFolderSyncOutcome
 
-        data class NeedsConfirmation(
-            val request: SeriesScanConfirmation,
-            val warning: String?,
-        ) : SeriesFolderSyncOutcome
+        data class NeedsConfirmation(val request: SeriesScanConfirmation, val warning: String?) :
+            SeriesFolderSyncOutcome
 
         data class Failed(val message: String?) : SeriesFolderSyncOutcome
     }
@@ -187,10 +181,7 @@ class ComicRepository(context: Context) {
         if (groupDao.getByName(normalized) != null) return GroupWriteOutcome.Duplicate
         val id =
             groupDao.insert(
-                ComicGroupEntity(
-                    name = normalized,
-                    createdAt = System.currentTimeMillis(),
-                )
+                ComicGroupEntity(name = normalized, createdAt = System.currentTimeMillis())
             )
         return if (id == -1L) {
             GroupWriteOutcome.Duplicate
@@ -234,18 +225,19 @@ class ComicRepository(context: Context) {
         pluginId: String,
         sourceId: String,
         groupId: Long?,
-    ): GroupWriteOutcome = db.withTransaction {
-        if (groupId != null && groupDao.getById(groupId) == null) {
-            GroupWriteOutcome.Missing
-        } else {
-            if (groupId == null) {
-                onlineGroupDao.delete(pluginId, sourceId)
+    ): GroupWriteOutcome =
+        db.withTransaction {
+            if (groupId != null && groupDao.getById(groupId) == null) {
+                GroupWriteOutcome.Missing
             } else {
-                onlineGroupDao.upsert(OnlineComicGroupEntity(pluginId, sourceId, groupId))
+                if (groupId == null) {
+                    onlineGroupDao.delete(pluginId, sourceId)
+                } else {
+                    onlineGroupDao.upsert(OnlineComicGroupEntity(pluginId, sourceId, groupId))
+                }
+                GroupWriteOutcome.Success(groupId)
             }
-            GroupWriteOutcome.Success(groupId)
         }
-    }
 
     /** Adds a durable SAF link; callers must provide a persistable document grant. */
     suspend fun addOrGetComic(uri: Uri): AddComicOutcome {
@@ -304,12 +296,14 @@ class ComicRepository(context: Context) {
         val title = guessTitle(uri)
         return syncMutex.withLock {
             val match = dao.getByFileKey(incomingKey) ?: dao.getByUri(uri.toString())
-            val existing = if (replaceId == null) match else {
-                val target = checkNotNull(dao.getById(replaceId)) { "漫画已移除" }
-                check(target.sourceType == BookSourceType.EXTERNAL_ARCHIVE) { "只能重新选择外部文件" }
-                check(match == null || match.id == target.id) { "所选文件已属于另一本漫画" }
-                target
-            }
+            val existing =
+                if (replaceId == null) match
+                else {
+                    val target = checkNotNull(dao.getById(replaceId)) { "漫画已移除" }
+                    check(target.sourceType == BookSourceType.EXTERNAL_ARCHIVE) { "只能重新选择外部文件" }
+                    check(match == null || match.id == target.id) { "所选文件已属于另一本漫画" }
+                    target
+                }
             val fileKey = existing?.fileKey ?: incomingKey
             if (
                 existing?.sourceType == BookSourceType.IMPORTED_ARCHIVE &&
@@ -324,44 +318,46 @@ class ComicRepository(context: Context) {
                 val book = ComicBook.openOwned(destination)
                 val pageCount = book.pageCount
                 book.close()
-                val outcome = withContext(NonCancellable) {
-                    db.withTransaction {
-                    exclusionDao.deleteByFileKey(fileKey)
-                    val current = dao.getByFileKey(fileKey)
-                    if (current != null) {
-                        if (replaceId == null) dao.setOnShelf(current.id, true)
-                        dao.updateImportedIdentity(
-                            id = current.id,
-                            uri = Uri.fromFile(destination).toString(),
-                            sourceType = BookSourceType.IMPORTED_ARCHIVE,
-                            pageCount = pageCount,
-                        )
-                        val updated = dao.getById(current.id)!!
-                        if (!current.onShelf && updated.onShelf) {
-                            AddComicOutcome.Added(updated)
-                        } else if (current.isMissing) {
-                            AddComicOutcome.Restored(updated)
-                        } else {
-                            AddComicOutcome.AlreadyInLibrary(updated)
-                        }
-                    } else {
-                        val now = System.currentTimeMillis()
-                        val id =
-                            dao.insert(
-                                ComicEntity(
-                                    uri = Uri.fromFile(destination).toString(),
-                                    fileKey = fileKey,
-                                    title = title,
-                                    pageCount = pageCount,
-                                    addedAt = now,
-                                    sourceType = BookSourceType.IMPORTED_ARCHIVE,
-                                )
-                            )
-                        check(id != -1L) { "漫画已存在，请重新选择" }
-                        AddComicOutcome.Added(dao.getById(id)!!)
+                val outcome =
+                    withContext(NonCancellable) {
+                        db.withTransaction {
+                                exclusionDao.deleteByFileKey(fileKey)
+                                val current = dao.getByFileKey(fileKey)
+                                if (current != null) {
+                                    if (replaceId == null) dao.setOnShelf(current.id, true)
+                                    dao.updateImportedIdentity(
+                                        id = current.id,
+                                        uri = Uri.fromFile(destination).toString(),
+                                        sourceType = BookSourceType.IMPORTED_ARCHIVE,
+                                        pageCount = pageCount,
+                                    )
+                                    val updated = dao.getById(current.id)!!
+                                    if (!current.onShelf && updated.onShelf) {
+                                        AddComicOutcome.Added(updated)
+                                    } else if (current.isMissing) {
+                                        AddComicOutcome.Restored(updated)
+                                    } else {
+                                        AddComicOutcome.AlreadyInLibrary(updated)
+                                    }
+                                } else {
+                                    val now = System.currentTimeMillis()
+                                    val id =
+                                        dao.insert(
+                                            ComicEntity(
+                                                uri = Uri.fromFile(destination).toString(),
+                                                fileKey = fileKey,
+                                                title = title,
+                                                pageCount = pageCount,
+                                                addedAt = now,
+                                                sourceType = BookSourceType.IMPORTED_ARCHIVE,
+                                            )
+                                        )
+                                    check(id != -1L) { "漫画已存在，请重新选择" }
+                                    AddComicOutcome.Added(dao.getById(id)!!)
+                                }
+                            }
+                            .also { committed = true }
                     }
-                    }.also { committed = true }
-                }
                 if (existing?.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
                     runCatching {
                         appContext.contentResolver.releasePersistableUriPermission(
@@ -413,12 +409,7 @@ class ComicRepository(context: Context) {
             }
         }
 
-    suspend fun saveProgress(
-        id: Long,
-        sourceType: BookSourceType,
-        chapterIndex: Int,
-        page: Int,
-    ) {
+    suspend fun saveProgress(id: Long, sourceType: BookSourceType, chapterIndex: Int, page: Int) {
         if (sourceType == BookSourceType.CREATED_ALBUM) {
             val pageId = db.albumPageDao().getIdByPosition(id, page)
             dao.updateAlbumProgress(id, page, pageId, System.currentTimeMillis())
@@ -552,28 +543,29 @@ class ComicRepository(context: Context) {
     suspend fun addFolder(
         treeUri: Uri,
         type: LibraryFolderType = LibraryFolderType.LIBRARY,
-    ): Boolean = syncMutex.withLock {
-        appContext.contentResolver.takePersistableUriPermission(
-            treeUri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-        )
-        val treeUriString = treeUri.toString()
-        if (folderDao.getByTreeUri(treeUriString) != null) return@withLock false
-
-        val name = DocumentFile.fromTreeUri(appContext, treeUri)?.name ?: "未命名目录"
-        db.withTransaction {
-            if (folderDao.getByTreeUri(treeUriString) != null) return@withTransaction false
-            folderDao.insert(
-                LibraryFolderEntity(
-                    treeUri = treeUriString,
-                    displayName = name,
-                    addedAt = System.currentTimeMillis(),
-                    type = type,
-                )
+    ): Boolean =
+        syncMutex.withLock {
+            appContext.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
-            true
+            val treeUriString = treeUri.toString()
+            if (folderDao.getByTreeUri(treeUriString) != null) return@withLock false
+
+            val name = DocumentFile.fromTreeUri(appContext, treeUri)?.name ?: "未命名目录"
+            db.withTransaction {
+                if (folderDao.getByTreeUri(treeUriString) != null) return@withTransaction false
+                folderDao.insert(
+                    LibraryFolderEntity(
+                        treeUri = treeUriString,
+                        displayName = name,
+                        addedAt = System.currentTimeMillis(),
+                        type = type,
+                    )
+                )
+                true
+            }
         }
-    }
 
     /** Keep the same comic IDs so that reauthorizing a tree reconnects bookmarks and history. */
     suspend fun removeFolder(folder: LibraryFolderEntity) {
@@ -669,45 +661,46 @@ class ComicRepository(context: Context) {
             return AddSeriesFolderOutcome.Overlap(overlap.first, overlap.second)
         }
 
-        val outcome = syncMutex.withLock {
-            if (folderDao.getByTreeUri(treeUri.toString()) != null) {
-                return@withLock AddSeriesFolderOutcome.Duplicate
-            }
-            // Persist only after the user has approved the final scan size and validation
-            // succeeded.
-            appContext.contentResolver.takePersistableUriPermission(
-                treeUri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-            db.withTransaction {
-                val metrics = scan.metrics.takeIf { approvedLargeScan }
-                val issue = seriesScanIssue(displayName, 0, scan.skippedVirtualPdfCount)
-                val folderId =
-                    folderDao.insert(
-                        LibraryFolderEntity(
-                            treeUri = treeUri.toString(),
-                            displayName = displayName,
-                            addedAt = System.currentTimeMillis(),
-                            type = LibraryFolderType.SERIES,
-                            approvedPdfCount = metrics?.pdfCount ?: 0,
-                            approvedDirectoryCount = metrics?.directoryCount ?: 0,
-                            approvedEntryCount = metrics?.entryCount ?: 0,
-                            scanIssueKey = issue?.first,
-                            scanIssue = issue?.second,
-                        )
-                    )
-                val folder = folderDao.getAll().first { it.id == folderId }
-                val comic = ensureSeriesComic(folder, treeUri)
-                val added = syncSeriesChapters(comic, scan.files, completeScan = true)
-                AddSeriesFolderOutcome.Added(
-                    comic = comic,
-                    chaptersAdded = added,
-                    duplicateNameCount = duplicateDisplayNameCount(scan.files),
-                    inaccessibleDirectoryCount = scan.inaccessibleDirectoryCount,
-                    skippedVirtualPdfCount = scan.skippedVirtualPdfCount,
+        val outcome =
+            syncMutex.withLock {
+                if (folderDao.getByTreeUri(treeUri.toString()) != null) {
+                    return@withLock AddSeriesFolderOutcome.Duplicate
+                }
+                // Persist only after the user has approved the final scan size and validation
+                // succeeded.
+                appContext.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
+                db.withTransaction {
+                    val metrics = scan.metrics.takeIf { approvedLargeScan }
+                    val issue = seriesScanIssue(displayName, 0, scan.skippedVirtualPdfCount)
+                    val folderId =
+                        folderDao.insert(
+                            LibraryFolderEntity(
+                                treeUri = treeUri.toString(),
+                                displayName = displayName,
+                                addedAt = System.currentTimeMillis(),
+                                type = LibraryFolderType.SERIES,
+                                approvedPdfCount = metrics?.pdfCount ?: 0,
+                                approvedDirectoryCount = metrics?.directoryCount ?: 0,
+                                approvedEntryCount = metrics?.entryCount ?: 0,
+                                scanIssueKey = issue?.first,
+                                scanIssue = issue?.second,
+                            )
+                        )
+                    val folder = folderDao.getAll().first { it.id == folderId }
+                    val comic = ensureSeriesComic(folder, treeUri)
+                    val added = syncSeriesChapters(comic, scan.files, completeScan = true)
+                    AddSeriesFolderOutcome.Added(
+                        comic = comic,
+                        chaptersAdded = added,
+                        duplicateNameCount = duplicateDisplayNameCount(scan.files),
+                        inaccessibleDirectoryCount = scan.inaccessibleDirectoryCount,
+                        skippedVirtualPdfCount = scan.skippedVirtualPdfCount,
+                    )
+                }
             }
-        }
         backfillSeriesCover(outcome)
         return outcome
     }
@@ -718,62 +711,65 @@ class ComicRepository(context: Context) {
      * 进程级锁串行化并发调用（Repository 随处构造，多个 ViewModel 可能 同时发起扫描）：两次扫描从同一快照各算一遍"新书"会重复插入； 排队的那次等到锁后跑的是无变化的空
      * diff，几乎零成本
      */
-    suspend fun syncAllFolders(): ScanResult = syncMutex.withLock {
-        var added = 0
-        var markedMissing = 0
-        var restored = 0
-        var alreadyInLibrary = 0
-        val failed = mutableListOf<String>()
-        val warnings = mutableListOf<String>()
-        val confirmations = mutableListOf<SeriesScanConfirmation>()
+    suspend fun syncAllFolders(): ScanResult =
+        syncMutex.withLock {
+            var added = 0
+            var markedMissing = 0
+            var restored = 0
+            var alreadyInLibrary = 0
+            val failed = mutableListOf<String>()
+            val warnings = mutableListOf<String>()
+            val confirmations = mutableListOf<SeriesScanConfirmation>()
 
-        for (folder in folderDao.getAll()) {
-            when (folder.type) {
-                LibraryFolderType.SERIES -> {
-                    when (val outcome = syncSeriesFolder(folder, approvedExpansion = false)) {
-                        is SeriesFolderSyncOutcome.Success -> outcome.warning?.let(warnings::add)
-                        is SeriesFolderSyncOutcome.NeedsConfirmation -> {
-                            confirmations.add(outcome.request)
-                            outcome.warning?.let(warnings::add)
+            for (folder in folderDao.getAll()) {
+                when (folder.type) {
+                    LibraryFolderType.SERIES -> {
+                        when (val outcome = syncSeriesFolder(folder, approvedExpansion = false)) {
+                            is SeriesFolderSyncOutcome.Success ->
+                                outcome.warning?.let(warnings::add)
+                            is SeriesFolderSyncOutcome.NeedsConfirmation -> {
+                                confirmations.add(outcome.request)
+                                outcome.warning?.let(warnings::add)
+                            }
+
+                            is SeriesFolderSyncOutcome.Failed -> outcome.message?.let(failed::add)
                         }
-
-                        is SeriesFolderSyncOutcome.Failed -> outcome.message?.let(failed::add)
+                    }
+                    LibraryFolderType.LIBRARY -> {
+                        val partial = syncLibraryFolder(folder)
+                        added += partial.added
+                        markedMissing += partial.markedMissing
+                        restored += partial.restored
+                        alreadyInLibrary += partial.alreadyInLibrary
+                        failed += partial.failedFolders
                     }
                 }
-                LibraryFolderType.LIBRARY -> {
-                    val partial = syncLibraryFolder(folder)
-                    added += partial.added
-                    markedMissing += partial.markedMissing
-                    restored += partial.restored
-                    alreadyInLibrary += partial.alreadyInLibrary
-                    failed += partial.failedFolders
-                }
             }
+            ScanResult(
+                added = added,
+                markedMissing = markedMissing,
+                restored = restored,
+                alreadyInLibrary = alreadyInLibrary,
+                failedFolders = failed,
+                warnings = warnings,
+                seriesConfirmations = confirmations,
+            )
         }
-        ScanResult(
-            added = added,
-            markedMissing = markedMissing,
-            restored = restored,
-            alreadyInLibrary = alreadyInLibrary,
-            failedFolders = failed,
-            warnings = warnings,
-            seriesConfirmations = confirmations,
-        )
-    }
 
-    suspend fun approveSeriesFolderExpansion(folderId: Long): ScanResult = syncMutex.withLock {
-        val folder =
-            folderDao.getAll().firstOrNull { it.id == folderId }
-                ?: return@withLock ScanResult(0, 0, 0, 0, listOf("目录不存在"))
-        val warnings = mutableListOf<String>()
-        val failed = mutableListOf<String>()
-        when (val outcome = syncSeriesFolder(folder, approvedExpansion = true)) {
-            is SeriesFolderSyncOutcome.Success -> outcome.warning?.let(warnings::add)
-            is SeriesFolderSyncOutcome.NeedsConfirmation -> outcome.warning?.let(warnings::add)
-            is SeriesFolderSyncOutcome.Failed -> outcome.message?.let(failed::add)
+    suspend fun approveSeriesFolderExpansion(folderId: Long): ScanResult =
+        syncMutex.withLock {
+            val folder =
+                folderDao.getAll().firstOrNull { it.id == folderId }
+                    ?: return@withLock ScanResult(0, 0, 0, 0, listOf("目录不存在"))
+            val warnings = mutableListOf<String>()
+            val failed = mutableListOf<String>()
+            when (val outcome = syncSeriesFolder(folder, approvedExpansion = true)) {
+                is SeriesFolderSyncOutcome.Success -> outcome.warning?.let(warnings::add)
+                is SeriesFolderSyncOutcome.NeedsConfirmation -> outcome.warning?.let(warnings::add)
+                is SeriesFolderSyncOutcome.Failed -> outcome.message?.let(failed::add)
+            }
+            ScanResult(0, 0, 0, 0, failed, warnings)
         }
-        ScanResult(0, 0, 0, 0, failed, warnings)
-    }
 
     /** 同步单个漫画库目录：每个文件是一本独立漫画。 返回该目录的 diff 计数，由 [syncAllFolders] 汇总。 */
     private suspend fun syncLibraryFolder(folder: LibraryFolderEntity): ScanResult {
@@ -786,7 +782,8 @@ class ComicRepository(context: Context) {
                 return ScanResult(0, 0, 0, 0, listOf(message))
             }
 
-        if (folder.scanIssue != null) folderDao.update(folder.copy(scanIssue = null, scanIssueKey = null))
+        if (folder.scanIssue != null)
+            folderDao.update(folder.copy(scanIssue = null, scanIssueKey = null))
 
         val existing = dao.getByFolderId(folder.id)
         val diff =
@@ -901,11 +898,7 @@ class ComicRepository(context: Context) {
             LibraryScanner.ScanStopReason.CONFIRMATION_REQUIRED -> {
                 val issue = "《${folder.displayName}》目录规模显著增加，需要确认后继续扫描"
                 val changed =
-                    updateFolderIssue(
-                        folder,
-                        "confirmation:${scan.limit}:${scan.metrics}",
-                        issue,
-                    )
+                    updateFolderIssue(folder, "confirmation:${scan.limit}:${scan.metrics}", issue)
                 return SeriesFolderSyncOutcome.NeedsConfirmation(
                     request =
                         SeriesScanConfirmation(
@@ -921,12 +914,7 @@ class ComicRepository(context: Context) {
 
             LibraryScanner.ScanStopReason.HARD_LIMIT_REACHED -> {
                 val issue = "《${folder.displayName}》超过安全扫描上限"
-                val changed =
-                    updateFolderIssue(
-                        folder,
-                        "hard-limit:${scan.limit}",
-                        issue,
-                    )
+                val changed = updateFolderIssue(folder, "hard-limit:${scan.limit}", issue)
                 return SeriesFolderSyncOutcome.Failed(issue.takeIf { changed })
             }
 
@@ -938,11 +926,7 @@ class ComicRepository(context: Context) {
             findSeriesOverlap(scan.files, excludeComicId = comic.id)?.let { overlap ->
                 val issue = "《${folder.displayName}》与《${overlap.first}》有 ${overlap.second} 个重复 PDF"
                 val changed =
-                    updateFolderIssue(
-                        folder,
-                        "overlap:${overlap.first}:${overlap.second}",
-                        issue,
-                    )
+                    updateFolderIssue(folder, "overlap:${overlap.first}:${overlap.second}", issue)
                 return@withTransaction SeriesFolderSyncOutcome.Failed(issue.takeIf { changed })
             }
 
@@ -1109,11 +1093,7 @@ class ComicRepository(context: Context) {
         return LibraryScanner.ScanThresholds(
             pdfCount = next(folder.approvedPdfCount, soft.pdfCount, hard.pdfCount),
             directoryCount =
-                next(
-                    folder.approvedDirectoryCount,
-                    soft.directoryCount,
-                    hard.directoryCount,
-                ),
+                next(folder.approvedDirectoryCount, soft.directoryCount, hard.directoryCount),
             entryCount = next(folder.approvedEntryCount, soft.entryCount, hard.entryCount),
         )
     }
@@ -1162,10 +1142,7 @@ class ComicRepository(context: Context) {
                         coverPage
                             ?.let {
                                 runCatching {
-                                        resolveAlbumPageFile(
-                                            appContext.filesDir,
-                                            it.relativePath,
-                                        )
+                                        resolveAlbumPageFile(appContext.filesDir, it.relativePath)
                                     }
                                     .getOrNull()
                             }
@@ -1217,12 +1194,7 @@ class ComicRepository(context: Context) {
 
     /** 自动生成的封面落库。updateCoverIfUnchanged 只在行内 coverPath 仍是 快照值时生效——期间用户手动换过封面则放弃并删掉刚生成的文件 */
     private suspend fun applyGeneratedCover(comic: ComicEntity, cover: File) {
-        val updated =
-            dao.updateCoverIfUnchanged(
-                comic.id,
-                comic.coverPath,
-                cover.absolutePath,
-            )
+        val updated = dao.updateCoverIfUnchanged(comic.id, comic.coverPath, cover.absolutePath)
         if (updated == 0) {
             cover.delete()
         }
@@ -1241,7 +1213,8 @@ class ComicRepository(context: Context) {
 
     private suspend fun existingComicOutcome(comic: ComicEntity): AddComicOutcome {
         if (!comic.onShelf) dao.setOnShelf(comic.id, true)
-        if (!comic.onShelf && !comic.isMissing) return AddComicOutcome.Added(comic.copy(onShelf = true))
+        if (!comic.onShelf && !comic.isMissing)
+            return AddComicOutcome.Added(comic.copy(onShelf = true))
         if (!comic.isMissing) return AddComicOutcome.AlreadyInLibrary(comic)
         dao.setMissing(listOf(comic.id), false)
         return AddComicOutcome.Restored(dao.getById(comic.id)!!)
@@ -1266,7 +1239,7 @@ class ComicRepository(context: Context) {
 
     companion object {
         /** Repository 实例随处构造（自身无状态），扫描锁必须放进程级单例处 */
-        private val syncMutex = Mutex()
+        internal val syncMutex = Mutex()
         private const val SQLITE_MAX_VARIABLES = 500
         private const val APPROVAL_GROWTH_FACTOR = 2L
     }
