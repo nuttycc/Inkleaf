@@ -23,6 +23,7 @@ import com.exio.inkleaf.plugin.PluginSessionStateRepository
 import com.exio.inkleaf.plugin.PluginSettingsRepository
 import com.exio.inkleaf.plugin.SourceActionRunner
 import com.exio.inkleaf.plugin.SourceSessionHint
+import com.exio.inkleaf.plugin.WebsiteFavorites
 import com.exio.inkleaf.plugin.asSessionStore
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -109,6 +110,9 @@ class InkleafApplication : Application(), ImageLoaderFactory {
     }
     val onlineContentRepository: OnlineContentRepository by lazy {
         OnlineContentRepository(File(filesDir, "online-content/state.json"))
+    }
+    internal val websiteFavorites by lazy {
+        WebsiteFavorites(this, pluginSessionStateRepository, pluginCatalog, sourceActionRunner, onlineContentRepository)
     }
     internal val onlinePageCache: OnlinePageCache by lazy {
         ReaderCache.onlinePageCache(this)

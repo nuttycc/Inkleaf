@@ -16,7 +16,11 @@ import kotlinx.coroutines.flow.map
 private val Context.pluginSessionDataStore by preferencesDataStore(name = "plugin_session")
 
 /** Whether the host believes a source has a live session, and the account it belongs to. */
-data class PluginSessionState(val signedIn: Boolean = false, val account: String? = null)
+data class PluginSessionState(
+    val signedIn: Boolean = false,
+    val account: String? = null,
+    val expired: Boolean = false,
+)
 
 /**
  * Host-side memory of a source's sign-in state.
@@ -37,6 +41,7 @@ class PluginSessionStateRepository(context: Context) {
                 PluginSessionState(
                     signedIn = prefs[signedInKey(pluginId)] == true,
                     account = prefs[accountKey(pluginId)]?.takeIf { it.isNotBlank() },
+                    expired = prefs[expiredKey(pluginId)] == true,
                 )
             }
 
@@ -45,14 +50,16 @@ class PluginSessionStateRepository(context: Context) {
     suspend fun signedIn(pluginId: String, account: String?) {
         dataStore.edit { prefs ->
             prefs[signedInKey(pluginId)] = true
+            prefs.remove(expiredKey(pluginId))
             val trimmed = account?.trim()
             if (trimmed.isNullOrEmpty()) prefs.remove(accountKey(pluginId))
             else prefs[accountKey(pluginId)] = trimmed
         }
     }
 
-    suspend fun signedOut(pluginId: String) {
+    suspend fun signedOut(pluginId: String, expired: Boolean = false) {
         dataStore.edit { prefs ->
+            if (expired) prefs[expiredKey(pluginId)] = true else prefs.remove(expiredKey(pluginId))
             prefs.remove(signedInKey(pluginId))
             prefs.remove(accountKey(pluginId))
         }
@@ -66,4 +73,6 @@ class PluginSessionStateRepository(context: Context) {
     private fun signedInKey(pluginId: String) = booleanPreferencesKey("$pluginId\nsignedIn")
 
     private fun accountKey(pluginId: String) = stringPreferencesKey("$pluginId\naccount")
+
+    private fun expiredKey(pluginId: String) = booleanPreferencesKey("$pluginId\nexpired")
 }

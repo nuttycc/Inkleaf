@@ -159,6 +159,36 @@ class OnlineContentRepository(
             read().records.filter { OnlineUserReference.BOOKMARK in it.references }
         }
 
+    /** Save summaries in one snapshot. Importing a website folder never writes back to the site. */
+    internal fun addToShelf(pluginId: String, comics: Collection<ComicSummary>): Int =
+        synchronized(lock) {
+            val records = read().records.associateByTo(linkedMapOf()) { it.key }
+            var added = 0
+            for (comic in comics) {
+                val id = key(pluginId, comic.sourceId)
+                val current = records[id] ?: OnlineComicRecord(id)
+                if (OnlineUserReference.BOOKMARK in current.references) continue
+                records[id] =
+                    current.copy(
+                        detail =
+                            current.detail
+                                ?: ComicDetail(
+                                    comic.sourceId,
+                                    comic.title,
+                                    comic.subtitle,
+                                    cover = comic.cover,
+                                    tags = comic.tags,
+                                    opaqueContext = comic.opaqueContext,
+                                ),
+                        references = current.references + OnlineUserReference.BOOKMARK,
+                        lastSeenAtMs = clockMs(),
+                    )
+                added++
+            }
+            if (added > 0) write(OnlineContentState(records.values.toList()))
+            added
+        }
+
     fun listPageBookmarks(): List<OnlinePageBookmark> =
         synchronized(lock) {
             read().records.flatMap { it.pageBookmarks }.sortedByDescending { it.addedAtMs }

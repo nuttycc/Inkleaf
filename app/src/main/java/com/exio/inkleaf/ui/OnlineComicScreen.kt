@@ -1,7 +1,7 @@
 package com.exio.inkleaf.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +41,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -108,24 +110,31 @@ fun OnlineComicScreen(
     val chapters = state.chapters
     val comicActions = state.comicActions
     val favoriteActions =
-        remember(comicActions) { comicActions.filter { it.kind == PluginActionKind.FAVORITE } }
-    val otherComicActions =
         remember(comicActions) {
-            comicActions.filterNot { it.kind == PluginActionKind.FAVORITE }
+            comicActions.filter { it.kind == PluginActionKind.FAVORITE && it.enabled }
         }
+    val otherComicActions =
+        remember(comicActions) { comicActions.filterNot { it.kind == PluginActionKind.FAVORITE } }
     var isDescriptionExpanded by remember { mutableStateOf(false) }
     var isAscending by remember { mutableStateOf(true) }
     var isActionsMenuExpanded by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val displayChapters =
-        remember(chapters, isAscending) {
-            if (isAscending) chapters else chapters.reversed()
-        }
+        remember(chapters, isAscending) { if (isAscending) chapters else chapters.reversed() }
 
     LaunchedEffect(actionFeedback) {
         val feedback = actionFeedback ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(feedback.message)
+        val result =
+            snackbarHostState.showSnackbar(
+                feedback.message,
+                actionLabel =
+                    if (feedback.offerFavorite) {
+                        if (feedback.isError) "重试" else "网站收藏"
+                    } else null,
+                duration = SnackbarDuration.Short,
+            )
         viewModel.consumeActionFeedback()
+        if (result == SnackbarResult.ActionPerformed) viewModel.openFavoriteSheet()
     }
 
     Scaffold(
@@ -146,7 +155,15 @@ fun OnlineComicScreen(
                     }
                 },
                 actions = {
-                    if (favoriteActions.isNotEmpty() || otherComicActions.isNotEmpty()) {
+                    if (favoriteActions.isNotEmpty()) {
+                        TextButton(
+                            onClick = viewModel::openFavoriteSheet,
+                            enabled = !state.isComicActionRunning,
+                        ) {
+                            Text("网站收藏")
+                        }
+                    }
+                    if (otherComicActions.isNotEmpty()) {
                         Box {
                             IconButton(
                                 onClick = { isActionsMenuExpanded = true },
@@ -158,16 +175,6 @@ fun OnlineComicScreen(
                                 expanded = isActionsMenuExpanded && !state.isComicActionRunning,
                                 onDismissRequest = { isActionsMenuExpanded = false },
                             ) {
-                                if (favoriteActions.isNotEmpty()) {
-                                    DropdownMenuItem(
-                                        text = { Text("账户收藏") },
-                                        enabled = !state.isComicActionRunning,
-                                        onClick = {
-                                            isActionsMenuExpanded = false
-                                            viewModel.openFavoriteSheet()
-                                        },
-                                    )
-                                }
                                 otherComicActions.forEach { action ->
                                     DropdownMenuItem(
                                         text = {
@@ -227,26 +234,21 @@ fun OnlineComicScreen(
                                 comic.cover?.let { cover ->
                                     val request =
                                         remember(cover) {
-                                            cover.toImageRequest(
-                                                application,
-                                                crossfadeMillis = 150,
-                                            )
+                                            cover.toImageRequest(application, crossfadeMillis = 150)
                                         }
                                     AsyncImage(
                                         model = request,
                                         contentDescription = comic.title,
                                         contentScale = ContentScale.Crop,
                                         modifier =
-                                            Modifier
-                                                .width(90.dp)
+                                            Modifier.width(90.dp)
                                                 .height(120.dp)
                                                 .clip(RoundedCornerShape(4.dp)),
                                     )
                                 }
                                     ?: Box(
                                         modifier =
-                                            Modifier
-                                                .width(90.dp)
+                                            Modifier.width(90.dp)
                                                 .height(120.dp)
                                                 .clip(RoundedCornerShape(4.dp)),
                                         contentAlignment = Alignment.Center,
@@ -282,7 +284,8 @@ fun OnlineComicScreen(
                                                 Text(
                                                     text = author,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    color =
+                                                        MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -370,23 +373,21 @@ fun OnlineComicScreen(
                     }
 
                     // 阅读入口：有进度则继续阅读，否则从第一章开始
-                    when (
-                        val readingEntry = onlineComicReadingEntry(state.position, chapters)
-                    ) {
+                    when (val readingEntry = onlineComicReadingEntry(state.position, chapters)) {
                         is OnlineComicReadingEntry.Continue -> {
                             val continueReading = onContinueReading
                             if (continueReading != null) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     val position = readingEntry.position
                                     val chapterTitle =
-                                        chapters.firstOrNull { it.chapterId == position.chapterId }
+                                        chapters
+                                            .firstOrNull { it.chapterId == position.chapterId }
                                             ?.title
-                                    val label =
-                                        buildString {
-                                            append("继续阅读")
-                                            if (chapterTitle != null) append(" · $chapterTitle")
-                                            append(" · 第 ${position.pageIndex + 1} 页")
-                                        }
+                                    val label = buildString {
+                                        append("继续阅读")
+                                        if (chapterTitle != null) append(" · $chapterTitle")
+                                        append(" · 第 ${position.pageIndex + 1} 页")
+                                    }
                                     Button(
                                         onClick = { continueReading(position) },
                                         modifier = Modifier.fillMaxWidth(),
@@ -412,14 +413,25 @@ fun OnlineComicScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(10.dp),
                                 ) {
-                                    Text(
-                                        text = "立即阅读",
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
+                                    Text(text = "立即阅读", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         null -> Unit
                     }
+
+                    chapters
+                        .firstOrNull { it.available && it.chapterId in state.newChapterIds }
+                        ?.let { chapter ->
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onOpenChapter(chapter, viewModel.chapterContext(chapter))
+                                    }
+                                ) {
+                                    Text("阅读更新 · ${chapter.title}")
+                                }
+                            }
+                        }
 
                     // Metadata Tag Chips
                     val validTags = comic.tags.filter { it.isNotBlank() }
@@ -443,17 +455,14 @@ fun OnlineComicScreen(
                                                         modifier =
                                                             Modifier.size(
                                                                 AssistChipDefaults.IconSize
-                                                             ),
+                                                            ),
                                                     )
                                                 },
                                             )
                                         }
                                     }
                                 items(validTags) { tag ->
-                                    SuggestionChip(
-                                        onClick = {},
-                                        label = { Text(tag) },
-                                    )
+                                    SuggestionChip(onClick = {}, label = { Text(tag) })
                                 }
                             }
                         }
@@ -532,11 +541,7 @@ fun OnlineComicScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.weight(1f),
                                 )
-                                FilledTonalButton(
-                                    onClick = viewModel::retry,
-                                ) {
-                                    Text("重试")
-                                }
+                                FilledTonalButton(onClick = viewModel::retry) { Text("重试") }
                             }
                         }
                     }
@@ -569,12 +574,7 @@ fun OnlineComicScreen(
 
                     items(displayChapters, key = { chapter -> chapter.chapterId }) { chapter ->
                         OutlinedButton(
-                            onClick = {
-                                onOpenChapter(
-                                    chapter,
-                                    viewModel.chapterContext(chapter),
-                                )
-                            },
+                            onClick = { onOpenChapter(chapter, viewModel.chapterContext(chapter)) },
                             enabled = chapter.available,
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
@@ -616,6 +616,8 @@ fun OnlineComicScreen(
             sourceName = state.sourceName,
             comicTitle = detail?.title,
             onSelectOption = viewModel::selectFavoriteOption,
+            onRemember = viewModel::rememberChoice,
+            onKeepLocal = viewModel::keepLocal,
             onAdd = viewModel::addAccountFavorite,
             onRemove = viewModel::removeAccountFavorite,
             onRetry = viewModel::retryFavoriteOptions,
@@ -633,9 +635,7 @@ private fun OnlineComicHeaderSkeleton() {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors =
-            CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            ),
+            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

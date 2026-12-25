@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,8 +34,8 @@ import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlin
 
 /**
  * Account favorites for one online comic: choose a folder and add, or remove the existing entry.
- * The folder list comes from the source at open time, because it belongs to the account rather
- * than to the comic.
+ * The folder list comes from the source at open time, because it belongs to the account rather than
+ * to the comic.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,6 +44,8 @@ internal fun AccountFavoriteSheet(
     sourceName: String,
     comicTitle: String?,
     onSelectOption: (String) -> Unit,
+    onRemember: (Boolean) -> Unit,
+    onKeepLocal: () -> Unit,
     onAdd: () -> Unit,
     onRemove: () -> Unit,
     onRetry: () -> Unit,
@@ -55,11 +58,12 @@ internal fun AccountFavoriteSheet(
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         SheetColumn(scrollable = true, selectable = state.needsOptions) {
-            StandardSheetTitle("账户收藏")
+            StandardSheetTitle(if (state.fromShelf) "已加入书架，同时收藏到网站？" else "网站收藏")
             Text(
                 text =
                     listOfNotNull(
                             sourceName.takeIf { it.isNotBlank() },
+                            state.session.account,
                             comicTitle?.takeIf { it.isNotBlank() },
                         )
                         .joinToString(" · "),
@@ -71,11 +75,19 @@ internal fun AccountFavoriteSheet(
             )
 
             val error = state.errorMessage
+            if (state.fromShelf && state.session.account != null) {
+                InkleafInfoListItem(
+                    "对此账号记住选择",
+                    supporting = "可在设置的「漫画源账号」中修改",
+                    trailingContent = {
+                        Switch(state.rememberChoice, if (state.isRunning) null else onRemember)
+                    },
+                )
+            }
             val optionsUnavailable =
                 state.needsOptions && state.options.isEmpty() && !state.isLoading
             when {
-                state.authRequired ->
-                    AccountFavoriteSignIn(message = error, onSignIn = onSignIn)
+                state.authRequired -> AccountFavoriteSignIn(message = error, onSignIn = onSignIn)
                 state.isLoading -> AccountFavoriteLoading()
                 state.favorited -> AccountFavoriteApplied(state = state, onRemove = onRemove)
                 optionsUnavailable && error != null ->
@@ -91,6 +103,14 @@ internal fun AccountFavoriteSheet(
                         onAdd = onAdd,
                     )
             }
+            if (state.fromShelf)
+                TextButton(
+                    onClick = onKeepLocal,
+                    enabled = !state.isRunning,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("仅保留在书架")
+                }
         }
     }
 }
@@ -154,7 +174,7 @@ private fun AccountFavoriteContent(
                     Spacer(Modifier.width(8.dp))
                     Text("正在加入…")
                 } else {
-                    Text("加入收藏")
+                    Text(if (state.fromShelf) "同时收藏到网站" else "收藏到网站")
                 }
             }
         }
@@ -163,10 +183,7 @@ private fun AccountFavoriteContent(
 
 /** The comic is already on the account, so only its removal is offered. */
 @Composable
-private fun AccountFavoriteApplied(
-    state: OnlineFavoriteSheetState,
-    onRemove: () -> Unit,
-) {
+private fun AccountFavoriteApplied(state: OnlineFavoriteSheetState, onRemove: () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
@@ -176,14 +193,13 @@ private fun AccountFavoriteApplied(
             Icon(
                 painter =
                     painterResource(
-                        MaterialSymbolsOutlinedR.drawable
-                            .materialsymbols_ic_bookmark_heart_outlined
+                        MaterialSymbolsOutlinedR.drawable.materialsymbols_ic_bookmark_heart_outlined
                     ),
                 contentDescription = null,
                 modifier = Modifier.size(20.dp),
                 tint = MaterialTheme.colorScheme.primary,
             )
-            Text("已加入账户收藏", style = MaterialTheme.typography.bodyMedium)
+            Text("网站已收藏，取消收藏不会移出书架", style = MaterialTheme.typography.bodyMedium)
         }
 
         state.errorMessage?.let { message ->
@@ -199,39 +215,40 @@ private fun AccountFavoriteApplied(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             color = MaterialTheme.colorScheme.outlineVariant,
         )
-        Row(modifier = Modifier.fillMaxWidth()) {
-            TextButton(
-                onClick = onRemove,
-                enabled = !state.isRunning,
-                colors =
-                    ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    ),
-                modifier = Modifier.padding(start = 8.dp),
-            ) {
-                if (state.runningAction == FavoriteSheetAction.REMOVE) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = LocalContentColor.current,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("正在移出…")
-                } else {
-                    Icon(
-                        painter =
-                            painterResource(
-                                MaterialSymbolsOutlinedR.drawable
-                                    .materialsymbols_ic_bookmark_remove_outlined
-                            ),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(state.removeAction?.title ?: "移出账户收藏")
+        if (state.removeAction != null)
+            Row(modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    onClick = onRemove,
+                    enabled = !state.isRunning,
+                    colors =
+                        ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                    modifier = Modifier.padding(start = 8.dp),
+                ) {
+                    if (state.runningAction == FavoriteSheetAction.REMOVE) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = LocalContentColor.current,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在移出…")
+                    } else {
+                        Icon(
+                            painter =
+                                painterResource(
+                                    MaterialSymbolsOutlinedR.drawable
+                                        .materialsymbols_ic_bookmark_remove_outlined
+                                ),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(state.removeAction?.title ?: "移出账户收藏")
+                    }
                 }
             }
-        }
     }
 }
 
@@ -262,10 +279,7 @@ private fun AccountFavoriteSignIn(message: String?, onSignIn: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        FilledTonalButton(
-            onClick = onSignIn,
-            modifier = Modifier.padding(top = 8.dp),
-        ) {
+        FilledTonalButton(onClick = onSignIn, modifier = Modifier.padding(top = 8.dp)) {
             Text("前往登录")
         }
     }
@@ -289,11 +303,7 @@ private fun AccountFavoriteLoading() {
 }
 
 @Composable
-private fun AccountFavoriteOptionsError(
-    message: String,
-    canRetry: Boolean,
-    onRetry: () -> Unit,
-) {
+private fun AccountFavoriteOptionsError(message: String, canRetry: Boolean, onRetry: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

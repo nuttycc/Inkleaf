@@ -17,7 +17,7 @@ internal interface SourceSessionStore {
 
     suspend fun signedIn(pluginId: String, account: String?)
 
-    suspend fun signedOut(pluginId: String)
+    suspend fun signedOut(pluginId: String, expired: Boolean)
 
     suspend fun clear(pluginId: String)
 }
@@ -31,7 +31,8 @@ internal fun PluginSessionStateRepository.asSessionStore(): SourceSessionStore =
         override suspend fun signedIn(pluginId: String, account: String?) =
             this@asSessionStore.signedIn(pluginId, account)
 
-        override suspend fun signedOut(pluginId: String) = this@asSessionStore.signedOut(pluginId)
+        override suspend fun signedOut(pluginId: String, expired: Boolean) =
+            this@asSessionStore.signedOut(pluginId, expired)
 
         override suspend fun clear(pluginId: String) = this@asSessionStore.clear(pluginId)
     }
@@ -51,8 +52,16 @@ internal class SourceSessionHint(
 
     fun observe(pluginId: String): Flow<PluginSessionState> = store.observe(pluginId)
 
+    suspend fun requireCurrent(pluginId: String, expected: PluginSessionState) {
+        check(store.read(pluginId) == expected) { "网站账号已变更，请重新打开收藏" }
+    }
+
     /** Records what a login or sign-out action did to the hint. */
-    suspend fun applyOutcome(pluginId: String, action: PluginActionDescriptor, result: JsonElement) {
+    suspend fun applyOutcome(
+        pluginId: String,
+        action: PluginActionDescriptor,
+        result: JsonElement,
+    ) {
         writeLock.withLock {
             val current = store.read(pluginId)
             persist(pluginId, current, sessionStateAfterAction(current, action, result))
@@ -62,7 +71,8 @@ internal class SourceSessionHint(
     /** The source answered that it needs a sign-in, so a recorded session is no longer live. */
     suspend fun authRequired(pluginId: String) {
         writeLock.withLock {
-            persist(pluginId, store.read(pluginId), PluginSessionState())
+            val current = store.read(pluginId)
+            if (current.signedIn) persist(pluginId, current, PluginSessionState(expired = true))
         }
     }
 
@@ -83,13 +93,14 @@ internal class SourceSessionHint(
             }
         writeLock.withLock {
             val current = store.read(pluginId)
-            // A login or sign-out may have landed while the check was in flight; its result is newer.
+            // A login or sign-out may have landed while the check was in flight; its result is
+            // newer.
             if (current != before) return
             val next =
                 if (check.signedIn) {
                     PluginSessionState(signedIn = true, account = check.account ?: current.account)
                 } else {
-                    PluginSessionState()
+                    PluginSessionState(expired = current.signedIn || current.expired)
                 }
             persist(pluginId, current, next)
         }
@@ -106,7 +117,8 @@ internal class SourceSessionHint(
         next: PluginSessionState,
     ) {
         if (next == current) return
-        if (next.signedIn) store.signedIn(pluginId, next.account) else store.signedOut(pluginId)
+        if (next.signedIn) store.signedIn(pluginId, next.account)
+        else store.signedOut(pluginId, next.expired)
     }
 }
 
@@ -122,13 +134,13 @@ internal fun sessionStateAfterAction(
 ): PluginSessionState =
     when (action.kind) {
         in PluginActionKind.signInKinds ->
-            PluginSessionState(signedIn = true, account = actionResultAccount(result) ?: current.account)
+            PluginSessionState(signedIn = true, account = actionResultAccount(result))
         in PluginActionKind.signOutKinds -> PluginSessionState()
         else -> current
     }
 
 /** The account a login action reports at the top level, when it reports one. */
 private fun actionResultAccount(result: JsonElement): String? =
-    ((result as? JsonObject)?.get("account") as? JsonPrimitive)
-        ?.contentOrNull
-        ?.takeIf { it.isNotBlank() }
+    ((result as? JsonObject)?.get("account") as? JsonPrimitive)?.contentOrNull?.takeIf {
+        it.isNotBlank()
+    }

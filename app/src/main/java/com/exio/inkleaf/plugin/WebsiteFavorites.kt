@@ -1,0 +1,173 @@
+package com.exio.inkleaf.plugin
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+internal data class FavoritePreferences(
+    // null asks once when the user next saves a comic. Anonymous sessions never persist a choice.
+    val linked: Boolean? = null,
+    val defaultFolder: PluginFilterOption? = null,
+    val subscriptions: Map<String, Set<String>> = emptyMap(),
+    val lastCheck: Long = 0,
+)
+
+internal class WebsiteFavorites(
+    context: Context,
+    private val sessions: PluginSessionStateRepository,
+    private val catalog: PluginCatalog,
+    private val actions: SourceActionRunner,
+    private val library: OnlineContentRepository,
+) {
+    private val prefs = context.getSharedPreferences("website_favorites", Context.MODE_PRIVATE)
+    private val changes = Mutex()
+
+    private fun key(id: String, account: String) = "$id\n$account"
+
+    suspend fun preferences(id: String, session: PluginSessionState) =
+        withContext(Dispatchers.IO) {
+            val account =
+                session.account?.takeIf { session.signedIn }
+                    ?: return@withContext FavoritePreferences()
+            prefs.getString(key(id, account), null)?.let {
+                Json.decodeFromString<FavoritePreferences>(it)
+            } ?: FavoritePreferences()
+        }
+
+    suspend fun edit(
+        id: String,
+        session: PluginSessionState,
+        transform: (FavoritePreferences) -> FavoritePreferences,
+    ) =
+        withContext(Dispatchers.IO) {
+            changes.withLock {
+                requireAccount(id, session)
+                val account = checkNotNull(session.account) { "网站未提供账号名称，无法记住偏好" }
+                val next = transform(preferences(id, session))
+                check(
+                    prefs.edit().putString(key(id, account), Json.encodeToString(next)).commit()
+                ) {
+                    "无法保存收藏偏好"
+                }
+            }
+        }
+
+    suspend fun requireAccount(id: String, session: PluginSessionState) {
+        check(session.signedIn && sessions.state(id) == session) { "登录已变更，请重新打开网站收藏" }
+    }
+
+    /** The favorites feed supports a dynamic folder filter; use fresh pages, never browse cache. */
+    suspend fun page(
+        id: String,
+        session: PluginSessionState,
+        folder: String,
+        cursor: String?,
+    ): PluginSearchPage {
+        requireAccount(id, session)
+        val filters = if (folder.isEmpty()) emptyMap() else mapOf("folder" to folder)
+        return actions.withAccount(id, session) {
+            catalog.browse(id, PluginBrowseRequest("favorites", cursor, filters = filters))
+        }
+    }
+
+    suspend fun wholeFolder(
+        id: String,
+        session: PluginSessionState,
+        folder: String,
+    ): List<ComicSummary> {
+        val items = linkedMapOf<String, ComicSummary>()
+        val cursors = mutableSetOf<String?>()
+        var cursor: String? = null
+        do {
+            check(cursors.size < 500 && cursors.add(cursor)) { "收藏列表分页异常或过长，请分批选择" }
+            val page = page(id, session, folder, cursor)
+            if (folder.isNotEmpty() && cursor == null) {
+                check(page.folders.any { it.id == folder }) { "收藏夹已变更，请重新选择" }
+            }
+            page.items.forEach { items[it.sourceId] = it }
+            cursor = page.nextCursor
+        } while (cursor != null)
+        return items.values.toList()
+    }
+
+    suspend fun addToShelf(
+        id: String,
+        session: PluginSessionState,
+        items: Collection<ComicSummary>,
+    ): Int =
+        withContext(Dispatchers.IO) {
+            requireAccount(id, session)
+            library.addToShelf(id, items)
+        }
+
+    suspend fun subscribe(
+        id: String,
+        session: PluginSessionState,
+        folder: String,
+        enabled: Boolean,
+    ) {
+        val baseline =
+            if (enabled) wholeFolder(id, session, folder).mapTo(mutableSetOf()) { it.sourceId }
+            else emptySet()
+        edit(id, session) { current ->
+            current.copy(
+                subscriptions =
+                    if (enabled) current.subscriptions + (folder to baseline)
+                    else current.subscriptions - folder
+            )
+        }
+    }
+
+    suspend fun sync(id: String, session: PluginSessionState, manual: Boolean): Int =
+        withContext(Dispatchers.IO) {
+            val prefs = preferences(id, session)
+            if (
+                prefs.subscriptions.isEmpty() ||
+                    (!manual && System.currentTimeMillis() - prefs.lastCheck < 6 * 60 * 60_000L)
+            )
+                return@withContext 0
+            var added = 0
+            for ((folder, baseline) in prefs.subscriptions) {
+                val incoming =
+                    wholeFolder(id, session, folder).filterNot { it.sourceId in baseline }
+                if (incoming.isEmpty()) continue
+                // Only advance a complete snapshot after a successful local write. Never mirror
+                // removals.
+                edit(id, session) { current ->
+                    if (current.subscriptions[folder] != baseline) return@edit current
+                    added += library.addToShelf(id, incoming)
+                    current.copy(
+                        subscriptions =
+                            current.subscriptions +
+                                (folder to (baseline + incoming.map { it.sourceId }))
+                    )
+                }
+            }
+            edit(id, session) { it.copy(lastCheck = System.currentTimeMillis()) }
+            added
+        }
+
+    suspend fun syncSubscribed(plugins: List<InstalledPlugin>) {
+        for (plugin in plugins.filter { it.isUsable }) {
+            val id = plugin.state.pluginId
+            try {
+                val session = sessions.state(id)
+                if (session.signedIn && session.account != null) sync(id, session, manual = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                /* Keep the baseline and retry on the next foreground refresh. */
+            }
+        }
+    }
+}
+
+internal val PluginSearchPage.folders: List<PluginFilterOption>
+    get() = filters.firstOrNull { it.id == "folder" }?.options.orEmpty()

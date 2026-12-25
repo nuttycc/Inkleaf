@@ -216,6 +216,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
     val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
 
     private var scanJob: Job? = null
+    private var subscriptionJob: Job? = null
     private var coverJob: Job? = null
     private var albumExportJob: Job? = null
 
@@ -243,6 +244,19 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
     /** App 回到前台（含冷启动）：自动同步书架。 不做冷却节流：扫描是每目录一次 IPC 的轻量遍历且全程静默， 而"刚去文件管理器改完文件切回来"恰恰是最该扫的时刻 */
     override fun onStart(owner: LifecycleOwner) {
         refresh()
+        if (subscriptionJob?.isActive != true) {
+            subscriptionJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    val app = getApplication<InkleafApplication>()
+                    try {
+                        app.websiteFavorites.syncSubscribed(app.pluginManager.installed())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        /* A failed source listing must not interrupt local reading. */
+                    }
+                }
+        }
         if (
             autoCheck.value &&
                 System.currentTimeMillis() - preferences.getLong("last", 0L) >= 6 * 60 * 60_000L
