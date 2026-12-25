@@ -205,7 +205,7 @@ fun ShelfScreen(
     fun openChapter(chapter: ChapterEntity) {
         directoryId = null
         pendingAction = null
-        onOpenComic(chapter.comicId, BookmarkPageIdentity.pdf(chapter.fileKey, 0))
+        onOpenComic(chapter.comicId, BookmarkPageIdentity.pdf(chapter, 0))
     }
     var pendingGroupAssignment by remember { mutableStateOf<ComicEntity?>(null) }
     var pendingGroupDelete by remember { mutableStateOf<GroupWithCount?>(null) }

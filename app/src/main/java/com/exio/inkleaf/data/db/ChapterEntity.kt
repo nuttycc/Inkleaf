@@ -49,4 +49,6 @@ data class ChapterEntity(
     /** 文件缺失标记，与 ComicEntity.isMissing 语义一致 */
     val isMissing: Boolean = false,
     @ColumnInfo(defaultValue = "0") val isNew: Boolean = false,
+    /** Original page identity after relocation. Unmoved chapters derive it from fileKey. */
+    val pageToken: String? = null,
 )

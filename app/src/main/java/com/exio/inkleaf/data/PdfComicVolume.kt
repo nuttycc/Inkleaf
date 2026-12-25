@@ -198,13 +198,13 @@ class PdfComicVolume(
     override fun pageIdentity(globalPage: Int): String? {
         val location = globalToChapterPage(globalPage)
         val chapter = chapters.getOrNull(location.chapterIndex) ?: return null
-        return BookmarkPageIdentity.pdf(chapter.fileKey, location.pageIndex)
+        return BookmarkPageIdentity.pdf(chapter, location.pageIndex)
     }
 
     override fun findPageByIdentity(pageIdentity: String): Int? {
         val pageIndex = BookmarkPageIdentity.pdfLocalPage(pageIdentity) ?: return null
         val chapterIndex = chapters.indexOfFirst { chapter ->
-            BookmarkPageIdentity.pdf(chapter.fileKey, pageIndex) == pageIdentity
+            BookmarkPageIdentity.pdf(chapter, pageIndex) == pageIdentity
         }
         if (chapterIndex < 0 || pageIndex !in 0 until chapterPageCount(chapterIndex)) return null
         return chapterPageToGlobal(chapterIndex, pageIndex)

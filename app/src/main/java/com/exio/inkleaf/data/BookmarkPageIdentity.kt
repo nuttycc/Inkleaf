@@ -1,5 +1,6 @@
 package com.exio.inkleaf.data
 
+import com.exio.inkleaf.data.db.ChapterEntity
 import java.util.zip.ZipEntry
 
 /** Source-specific page identity tokens used by bookmarks and reader caches. */
@@ -12,9 +13,18 @@ internal object BookmarkPageIdentity {
     fun findZipPage(entries: List<ZipEntry>, identity: String): Int? =
         entries.indexOfFirst { zip(it) == identity }.takeIf { it >= 0 }
 
-    fun pdf(chapterFileKey: String, pageIndex: Int): String {
+    private fun pdfToken(fileKey: String): String =
+        ReaderPageCacheKey.sourceRevision(listOf("pdf-chapter", fileKey))
+
+    fun pdfToken(chapter: ChapterEntity): String = chapter.pageToken ?: pdfToken(chapter.fileKey)
+
+    fun pdf(chapter: ChapterEntity, pageIndex: Int): String = pdfPage(pdfToken(chapter), pageIndex)
+
+    fun pdf(chapterFileKey: String, pageIndex: Int): String =
+        pdfPage(pdfToken(chapterFileKey), pageIndex)
+
+    private fun pdfPage(chapterToken: String, pageIndex: Int): String {
         require(pageIndex >= 0)
-        val chapterToken = ReaderPageCacheKey.sourceRevision(listOf("pdf-chapter", chapterFileKey))
         return "pdf-v1:$pageIndex:$chapterToken"
     }
 
