@@ -37,9 +37,6 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
     var files by mutableStateOf(emptyList<Uri>())
         private set
 
-    var shared by mutableStateOf(false)
-        private set
-
     var link by mutableStateOf(false)
         private set
 
@@ -64,15 +61,14 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
     var pendingOpenId by mutableStateOf<Long?>(null)
         private set
 
-    fun offer(uris: List<Uri>, shared: Boolean) {
+    fun offer(uris: List<Uri>, canLink: Boolean) {
         if (uris.isEmpty()) return
         if (files.isNotEmpty()) {
-            waiting.addLast(uris to shared)
+            waiting.addLast(uris to canLink)
             return
         }
-        this.shared = shared
-        linkUnavailable = false
-        link = !shared && prefs.getBoolean("link", false)
+        linkUnavailable = !canLink
+        link = canLink && prefs.getBoolean("link", false)
         select(uris.distinct())
     }
 
@@ -131,7 +127,7 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
     fun save() {
         if (progress != null || result != null || files.isEmpty()) return
         val uris = files
-        val useOriginal = link && !shared
+        val useOriginal = link && !linkUnavailable
         progress = 0
         viewModelScope.launch {
             var succeeded = 0
@@ -163,15 +159,15 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 progress = index + 1
             }
-            if (!shared && !linkUnavailable && succeeded > 0)
+            if (!linkUnavailable && succeeded > 0)
                 prefs.edit().putBoolean("link", useOriginal).apply()
             progress = null
             if (succeeded == 1 && uris.size == 1) {
                 pendingOpenId = lastId
                 close()
             } else {
-                if (denied > 0 && denied == failed.size) {
-                    linkUnavailable = true
+                if (denied > 0) {
+                    linkUnavailable = denied == failed.size
                     link = false
                 }
                 failedFiles = failed
@@ -206,7 +202,7 @@ internal fun ComicImportDialog(model: ComicImportViewModel) {
                     }
                     else -> {
                         Text(model.description)
-                        if (!model.shared && !model.linkUnavailable) {
+                        if (!model.linkUnavailable) {
                             if (model.choosingMethod) {
                                 InkleafChoiceListItem(
                                     "保存独立副本",
@@ -226,7 +222,7 @@ internal fun ComicImportDialog(model: ComicImportViewModel) {
                                 )
                             }
                         } else {
-                            Text(if (model.linkUnavailable) "无法长期访问原文件，可改存独立副本。" else "将保存独立副本。")
+                            Text("原文件仅供临时访问，将保存独立副本。")
                         }
                         Text(
                             if (model.link) "移动或清理原文件会影响阅读。下次选择文件时沿用此方式。"

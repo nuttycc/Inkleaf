@@ -459,7 +459,7 @@ class MainActivity : AppCompatActivity() {
                             ComicPreviewRoute(request.uris.single().toString(), -request.id)
                         )
                     } else {
-                        imports.offer(request.uris, shared = true)
+                        imports.offer(request.uris, canLink = false)
                     }
                     externalOpenRequests = externalOpenRequests.drop(1)
                 }
@@ -534,7 +534,7 @@ class MainActivity : AppCompatActivity() {
                                 ) {
                                     composable<ShelfRoute> {
                                         ShelfScreen(
-                                            onPickFiles = { imports.offer(it, shared = false) },
+                                            onPickFiles = imports::offer,
                                             onOpenComic = { id, identity ->
                                                 outerNavController.navigate(
                                                     ReaderRoute(id, initialPageIdentity = identity)

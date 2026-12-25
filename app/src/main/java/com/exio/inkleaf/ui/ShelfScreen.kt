@@ -2,6 +2,7 @@ package com.exio.inkleaf.ui
 
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
@@ -149,7 +150,7 @@ internal fun buildFolderPickerInitialUri(lastPickedFolder: String?): Uri? {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShelfScreen(
-    onPickFiles: (List<Uri>) -> Unit,
+    onPickFiles: (List<Uri>, Boolean) -> Unit,
     onOpenComic: (Long, String?) -> Unit,
     onOpenOnlineComic: (OnlineComicRecord) -> Unit,
     onReadOnline: (OnlineReaderTarget) -> Unit,
@@ -235,13 +236,17 @@ fun ShelfScreen(
         }
     }
 
-    // OpenMultipleDocuments：系统多文件选择器。取消返回空列表而非 null，
-    // 所以用 isNotEmpty() 判空——照搬旧的单选判空会触发空批量调用
+    // Keep the grant flags alongside the URIs. Temporary access cannot support a lasting link.
+    val documents = remember { ActivityResultContracts.OpenMultipleDocuments() }
     val picker =
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenMultipleDocuments()
-        ) { uris ->
-            if (uris.isNotEmpty()) onPickFiles(uris)
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result
+            ->
+            val uris = documents.parseResult(result.resultCode, result.data)
+            val required =
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            if (uris.isNotEmpty())
+                onPickFiles(uris, ((result.data?.flags ?: 0) and required) == required)
         }
 
     // OpenDocumentTree：系统目录选择器。launcher 挂屏幕层级而非菜单内容里：
@@ -589,7 +594,9 @@ fun ShelfScreen(
                 },
                 onAddFile = {
                     showAddSheet = false
-                    picker.launch(LibraryScanner.COMIC_PICKER_MIME_TYPES)
+                    picker.launch(
+                        documents.createIntent(context, LibraryScanner.COMIC_PICKER_MIME_TYPES)
+                    )
                 },
             )
         }
