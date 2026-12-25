@@ -49,7 +49,10 @@ internal class SourceSessionHint(
     private val store: SourceSessionStore,
     private val checkSession: suspend (String) -> PluginSessionCheck,
 ) {
-    private val writeLock = Mutex()
+    private val writeLocks = ConcurrentHashMap<String, Mutex>()
+
+    private fun writeLock(pluginId: String) = writeLocks.computeIfAbsent(pluginId) { Mutex() }
+
     // A request may outlive logout and even a new login with the same display name.
     private val revisions = ConcurrentHashMap<String, Long>()
 
@@ -65,6 +68,17 @@ internal class SourceSessionHint(
         check(store.read(pluginId) == expected) { "网站账号已变更，请重新打开收藏" }
     }
 
+    /** Keep reconciliation and expiry out of the local commit. Never run a plugin call here. */
+    suspend fun <T> commitIfCurrent(
+        pluginId: String,
+        expected: PluginSessionState,
+        commit: () -> T,
+    ): T =
+        writeLock(pluginId).withLock {
+            requireCurrent(pluginId, expected)
+            commit()
+        }
+
     /** Records what a login or sign-out action did to the hint. */
     suspend fun applyOutcome(
         pluginId: String,
@@ -76,19 +90,20 @@ internal class SourceSessionHint(
                 action.kind !in PluginActionKind.signOutKinds
         )
             return
-        writeLock.withLock {
+        writeLock(pluginId).withLock {
             val current = store.read(pluginId)
-            persist(pluginId, current, sessionStateAfterAction(current, action, result))
+            // A successful explicit login always starts a new session, even with the same name.
+            persist(pluginId, sessionStateAfterAction(current, action, result))
             advance(pluginId)
         }
     }
 
     /** The source answered that it needs a sign-in, so a recorded session is no longer live. */
     suspend fun authRequired(pluginId: String, requestRevision: Long) {
-        writeLock.withLock {
+        writeLock(pluginId).withLock {
             if (revision(pluginId) != requestRevision) return
             val current = store.read(pluginId)
-            if (current.signedIn) persist(pluginId, current, PluginSessionState(expired = true))
+            if (current.signedIn) persist(pluginId, PluginSessionState(expired = true))
             advance(pluginId)
         }
     }
@@ -108,34 +123,35 @@ internal class SourceSessionHint(
             } catch (_: Throwable) {
                 return
             }
-        writeLock.withLock {
+        writeLock(pluginId).withLock {
             if (revision(pluginId) != before) return
             val current = store.read(pluginId)
             val next =
                 if (check.signedIn) {
-                    PluginSessionState(signedIn = true, account = check.account ?: current.account)
+                    current.copy(
+                        signedIn = true,
+                        account = check.account?.trim()?.ifEmpty { null } ?: current.account,
+                        expired = false,
+                    )
                 } else {
                     PluginSessionState(expired = current.signedIn || current.expired)
                 }
-            persist(pluginId, current, next)
-            if (next != current) advance(pluginId)
+            if (next != current) {
+                persist(pluginId, next)
+                advance(pluginId)
+            }
         }
     }
 
     /** Clears the stored session as part of the source uninstall and reset contract. */
     suspend fun clear(pluginId: String) {
-        writeLock.withLock {
+        writeLock(pluginId).withLock {
             store.clear(pluginId)
             advance(pluginId)
         }
     }
 
-    private suspend fun persist(
-        pluginId: String,
-        current: PluginSessionState,
-        next: PluginSessionState,
-    ) {
-        if (next == current) return
+    private suspend fun persist(pluginId: String, next: PluginSessionState) {
         if (next.signedIn) store.signedIn(pluginId, next.account)
         else store.signedOut(pluginId, next.expired)
     }

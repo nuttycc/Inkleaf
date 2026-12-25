@@ -25,19 +25,29 @@ internal class SourceActionRunner(
     // A login, logout and favorite write on the same site must never race one another.
     private val actionLocks = ConcurrentHashMap<String, Mutex>()
 
+    private fun actionLock(pluginId: String) = actionLocks.computeIfAbsent(pluginId) { Mutex() }
+
+    suspend fun <T> commitForAccount(
+        pluginId: String,
+        session: PluginSessionState,
+        commit: () -> T,
+    ): T =
+        actionLock(pluginId).withLock {
+            check(session.signedIn) { "请先登录网站" }
+            sessionHint.commitIfCurrent(pluginId, session, commit)
+        }
+
     suspend fun <T> withAccount(
         pluginId: String,
         session: PluginSessionState,
         read: suspend () -> T,
     ): T =
-        actionLocks
-            .computeIfAbsent(pluginId) { Mutex() }
-            .withLock {
-                sessionHint.requireCurrent(pluginId, session)
-                val result = read()
-                sessionHint.requireCurrent(pluginId, session)
-                result
-            }
+        actionLock(pluginId).withLock {
+            sessionHint.requireCurrent(pluginId, session)
+            val result = read()
+            sessionHint.requireCurrent(pluginId, session)
+            result
+        }
 
     /**
      * Runs [action], against the comic [sourceId] when it is comic-scoped, with the chosen
@@ -50,20 +60,20 @@ internal class SourceActionRunner(
         optionId: String? = null,
         expectedSession: PluginSessionState? = null,
     ): String =
-        actionLocks
-            .computeIfAbsent(pluginId) { Mutex() }
-            .withLock {
-                check(action.enabled) { "此操作暂时不可用" }
-                if (action.kind == PluginActionKind.FAVORITE)
-                    check(expectedSession?.signedIn == true) { "请先登录网站" }
-                expectedSession?.let { sessionHint.requireCurrent(pluginId, it) }
-                val result = invoke(pluginId, request(action, sourceId, optionId))
-                sessionHint.applyOutcome(pluginId, action, result)
-                invalidateDerivedData(pluginId)
-                // Only a top-level message has a defined UI representation.
-                ((result as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull
-                    ?: "${action.title}：操作完成"
-            }
+        actionLock(pluginId).withLock {
+            check(action.enabled) { "此操作暂时不可用" }
+            if (action.kind == PluginActionKind.FAVORITE)
+                check(expectedSession?.signedIn == true) { "请先登录网站" }
+            expectedSession?.let { sessionHint.requireCurrent(pluginId, it) }
+            val result = invoke(pluginId, request(action, sourceId, optionId))
+            sessionHint.applyOutcome(pluginId, action, result)
+            invalidateDerivedData(pluginId)
+            if (action.kind == PluginActionKind.FAVORITE)
+                sessionHint.requireCurrent(pluginId, checkNotNull(expectedSession))
+            // Only a top-level message has a defined UI representation.
+            ((result as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull
+                ?: "${action.title}：操作完成"
+        }
 
     /** The runtime choices [action] offers for [sourceId], such as an account's folders. */
     suspend fun options(

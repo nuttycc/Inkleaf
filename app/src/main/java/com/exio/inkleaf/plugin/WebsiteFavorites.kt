@@ -3,8 +3,6 @@ package com.exio.inkleaf.plugin
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -32,18 +30,20 @@ internal class WebsiteFavorites(
     private val library: OnlineContentRepository,
 ) {
     private val prefs = context.getSharedPreferences("website_favorites", Context.MODE_PRIVATE)
-    private val changes = Mutex()
 
     private fun key(id: String, account: String) = "$id\n$account"
+
+    private fun readPreferences(id: String, account: String): FavoritePreferences =
+        prefs.getString(key(id, account), null)?.let {
+            Json.decodeFromString<FavoritePreferences>(it)
+        } ?: FavoritePreferences()
 
     suspend fun preferences(id: String, session: PluginSessionState) =
         withContext(Dispatchers.IO) {
             val account =
                 session.account?.takeIf { session.signedIn }
                     ?: return@withContext FavoritePreferences()
-            prefs.getString(key(id, account), null)?.let {
-                Json.decodeFromString<FavoritePreferences>(it)
-            } ?: FavoritePreferences()
+            readPreferences(id, account)
         }
 
     suspend fun edit(
@@ -52,10 +52,11 @@ internal class WebsiteFavorites(
         transform: (FavoritePreferences) -> FavoritePreferences,
     ) =
         withContext(Dispatchers.IO) {
-            changes.withLock {
-                requireAccount(id, session)
+            actions.commitForAccount(id, session) {
                 val account = checkNotNull(session.account) { "网站未提供账号名称，无法记住偏好" }
-                val next = transform(preferences(id, session))
+                val current = readPreferences(id, account)
+                val next = transform(current)
+                if (next == current) return@commitForAccount
                 check(
                     prefs.edit().putString(key(id, account), Json.encodeToString(next)).commit()
                 ) {
@@ -75,7 +76,7 @@ internal class WebsiteFavorites(
         folder: String,
         cursor: String?,
     ): PluginSearchPage {
-        requireAccount(id, session)
+        check(session.signedIn) { "请先登录网站" }
         val filters = if (folder.isEmpty()) emptyMap() else mapOf("folder" to folder)
         return actions.withAccount(id, session) {
             catalog.browse(id, PluginBrowseRequest("favorites", cursor, filters = filters))
@@ -108,8 +109,7 @@ internal class WebsiteFavorites(
         items: Collection<ComicSummary>,
     ): Int =
         withContext(Dispatchers.IO) {
-            requireAccount(id, session)
-            library.addToShelf(id, items)
+            actions.commitForAccount(id, session) { library.addToShelf(id, items) }
         }
 
     suspend fun subscribe(
