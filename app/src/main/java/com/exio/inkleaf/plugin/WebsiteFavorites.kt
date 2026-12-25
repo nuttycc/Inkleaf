@@ -19,6 +19,11 @@ internal data class FavoritePreferences(
     val lastCheck: Long = 0,
 )
 
+internal data class FavoriteSyncResult(
+    val added: Int = 0,
+    val failedFolders: Set<String> = emptySet(),
+)
+
 internal class WebsiteFavorites(
     context: Context,
     private val sessions: PluginSessionStateRepository,
@@ -59,7 +64,7 @@ internal class WebsiteFavorites(
             }
         }
 
-    suspend fun requireAccount(id: String, session: PluginSessionState) {
+    private suspend fun requireAccount(id: String, session: PluginSessionState) {
         check(session.signedIn && sessions.state(id) == session) { "登录已变更，请重新打开网站收藏" }
     }
 
@@ -88,7 +93,7 @@ internal class WebsiteFavorites(
         do {
             check(cursors.size < 500 && cursors.add(cursor)) { "收藏列表分页异常或过长，请分批选择" }
             val page = page(id, session, folder, cursor)
-            if (folder.isNotEmpty() && cursor == null) {
+            if (folder.isNotEmpty() && (cursor == null || page.folders.isNotEmpty())) {
                 check(page.folders.any { it.id == folder }) { "收藏夹已变更，请重新选择" }
             }
             page.items.forEach { items[it.sourceId] = it }
@@ -125,18 +130,33 @@ internal class WebsiteFavorites(
         }
     }
 
-    suspend fun sync(id: String, session: PluginSessionState, manual: Boolean): Int =
+    suspend fun sync(id: String, session: PluginSessionState, manual: Boolean): FavoriteSyncResult =
         withContext(Dispatchers.IO) {
             val prefs = preferences(id, session)
             if (
                 prefs.subscriptions.isEmpty() ||
                     (!manual && System.currentTimeMillis() - prefs.lastCheck < 6 * 60 * 60_000L)
             )
-                return@withContext 0
+                return@withContext FavoriteSyncResult()
             var added = 0
+            val failed = mutableSetOf<String>()
             for ((folder, baseline) in prefs.subscriptions) {
                 val incoming =
-                    wholeFolder(id, session, folder).filterNot { it.sourceId in baseline }
+                    try {
+                        wholeFolder(id, session, folder).filterNot { it.sourceId in baseline }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A broken folder must not block its siblings. A changed login stops all
+                        // work.
+                        if (
+                            e is PluginRpcException && e.error.code == PluginErrorCode.AUTH_REQUIRED
+                        )
+                            throw e
+                        requireAccount(id, session)
+                        failed += folder
+                        continue
+                    }
                 if (incoming.isEmpty()) continue
                 // Only advance a complete snapshot after a successful local write. Never mirror
                 // removals.
@@ -150,8 +170,12 @@ internal class WebsiteFavorites(
                     )
                 }
             }
-            edit(id, session) { it.copy(lastCheck = System.currentTimeMillis()) }
-            added
+            // Throttle completed passes even when one subscription is permanently unavailable.
+            // No failed folder advances its baseline; a manual retry bypasses the cooldown.
+            if (failed.size < prefs.subscriptions.size) {
+                edit(id, session) { it.copy(lastCheck = System.currentTimeMillis()) }
+            }
+            FavoriteSyncResult(added, failed)
         }
 
     suspend fun syncSubscribed(plugins: List<InstalledPlugin>) {

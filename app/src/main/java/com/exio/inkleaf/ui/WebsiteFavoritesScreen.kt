@@ -49,6 +49,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private val allFavorites = PluginFilterOption("", "全部")
+
 private class WebsiteFavoritesModel(private val app: InkleafApplication, private val id: String) :
     ViewModel() {
     private val repository = app.websiteFavorites
@@ -57,7 +59,8 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
     var account by mutableStateOf<PluginSessionState?>(null)
     var preferences by mutableStateOf(FavoritePreferences())
     var folders by mutableStateOf(emptyList<PluginFilterOption>())
-    var folder by mutableStateOf(PluginFilterOption("", "全部"))
+    var folder by mutableStateOf(allFavorites)
+    var folderReady by mutableStateOf(false)
     var comics by mutableStateOf(emptyList<ComicSummary>())
     var onShelf by mutableStateOf(emptySet<String>())
     var selection by mutableStateOf(emptySet<String>())
@@ -65,6 +68,7 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
     var canChooseDefault by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
     var error by mutableStateOf<String?>(null)
+    var syncWarning by mutableStateOf<String?>(null)
     val hasMore
         get() = cursor != null
 
@@ -75,13 +79,17 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                 account = next
                 preferences = FavoritePreferences()
                 folders = emptyList()
+                folder = allFavorites
+                folderReady = false
+                canChooseDefault = false
                 comics = emptyList()
                 selection = emptySet()
                 message = null
                 error = null
+                syncWarning = null
                 busy = false
                 cursor = null
-                if (next.signedIn) load(PluginFilterOption("", "全部"))
+                if (next.signedIn) load(allFavorites)
             }
         }
         viewModelScope.launch {
@@ -122,6 +130,7 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
     fun load(target: PluginFilterOption, append: Boolean = false) = perform { session ->
         if (!append) {
             folder = target
+            folderReady = false
             cursor = null
             comics = emptyList()
             selection = emptySet()
@@ -137,8 +146,17 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
         val page = repository.page(id, session, target.id, cursor)
         if (!append) {
             // The source's aggregate folder is a browse filter, never a write target.
-            folders = listOf(PluginFilterOption("", "全部")) + page.folders.filterNot { it.id == "0" }
-            check(folders.any { it.id == target.id }) { "收藏夹已变更，请重新选择" }
+            folders =
+                listOf(allFavorites) + page.folders.filterNot { it.id == "0" || it.id.isEmpty() }
+            val current = folders.firstOrNull { it.id == target.id }
+            if (current == null) {
+                folder = allFavorites
+                error("收藏夹已失效，请刷新全部收藏或选择其他收藏夹")
+            }
+            folder = current
+            folderReady = true
+        } else if (target.id.isNotEmpty() && page.folders.isNotEmpty()) {
+            check(page.folders.any { it.id == target.id }) { "收藏夹已变更，请刷新" }
         }
         check(cursor == null || page.nextCursor != cursor) { "网站没有返回下一页" }
         cursor = page.nextCursor
@@ -154,13 +172,23 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
     fun subscribe(folderId: String, enabled: Boolean) = perform { session ->
         repository.subscribe(id, session, folderId, enabled)
         preferences = repository.preferences(id, session)
+        syncWarning = null
         message = if (enabled) "已记录现有收藏，仅自动加入之后新增的漫画" else "已停止自动导入，书架不变"
     }
 
     fun sync() = perform { session ->
-        val added = repository.sync(id, session, manual = true)
+        syncWarning = null
+        val result = repository.sync(id, session, manual = true)
         preferences = repository.preferences(id, session)
-        message = "已检查订阅，新增 $added 本"
+        if (result.failedFolders.isEmpty()) {
+            message = "已检查订阅，新增 ${result.added} 本"
+        } else {
+            val failed = result.failedFolders
+            val first = folders.firstOrNull { it.id == failed.first() }
+            val label =
+                if (failed.size == 1 && first != null) "「${first.title}」" else "${failed.size} 个收藏夹"
+            syncWarning = "已新增 ${result.added} 本，${label}未能检查。可重试或停止订阅失效的收藏夹。"
+        }
     }
 
     fun add(all: Boolean) = perform { session ->
@@ -247,7 +275,7 @@ internal fun WebsiteFavoritesScreen(
                     }
                 }
             if (session.account != null) {
-                if (model.folder.id.isNotEmpty() && model.canChooseDefault)
+                if (model.folderReady && model.folder.id.isNotEmpty() && model.canChooseDefault)
                     item {
                         val chosen = model.preferences.defaultFolder?.id == model.folder.id
                         TextButton(
@@ -258,19 +286,21 @@ internal fun WebsiteFavoritesScreen(
                             Text(if (chosen) "默认收藏夹" else "设为默认收藏夹")
                         }
                     }
-                item {
-                    InkleafInfoListItem(
-                        "自动加入「${model.folder.title}」的新增漫画",
-                        supporting = "回到书架时每 6 小时检查一次。已有收藏和网站删除操作不会影响书架。",
-                        trailingContent = {
-                            Switch(
-                                checked = model.folder.id in model.preferences.subscriptions,
-                                enabled = !model.busy && model.folders.isNotEmpty(),
-                                onCheckedChange = { model.subscribe(model.folder.id, it) },
-                            )
-                        },
-                    )
-                }
+                if (model.folderReady)
+                    item {
+                        InkleafInfoListItem(
+                            "自动加入「${model.folder.title}」的新增漫画",
+                            supporting = "回到应用时检查，间隔 6 小时。已有收藏和网站删除操作不会影响书架。",
+                            trailingContent = {
+                                Switch(
+                                    checked = model.folder.id in model.preferences.subscriptions,
+                                    enabled = !model.busy,
+                                    onCheckedChange = { model.subscribe(model.folder.id, it) },
+                                )
+                            },
+                        )
+                    }
+                model.syncWarning?.let { warning -> item { InkleafInfoListItem(warning) } }
                 if (model.preferences.subscriptions.isNotEmpty())
                     item {
                         TextButton(
@@ -278,7 +308,7 @@ internal fun WebsiteFavoritesScreen(
                             enabled = !model.busy,
                             modifier = Modifier.padding(horizontal = 8.dp),
                         ) {
-                            Text("立即检查新增收藏")
+                            Text(if (model.syncWarning == null) "立即检查新增收藏" else "重新检查订阅")
                         }
                     }
                 if (model.folders.isNotEmpty())
