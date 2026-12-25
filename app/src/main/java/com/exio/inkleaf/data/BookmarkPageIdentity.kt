@@ -3,6 +3,12 @@ package com.exio.inkleaf.data
 import com.exio.inkleaf.data.db.ChapterEntity
 import java.util.zip.ZipEntry
 
+/**
+ * Restored chapters are all inaccessible until linked. Keep the original availability on re-export.
+ */
+internal val ChapterEntity.wasMissingBeforeRestore: Boolean
+    get() = isMissing && !fileKey.startsWith("restore:pdf:")
+
 /** Source-specific page identity tokens used by bookmarks and reader caches. */
 internal object BookmarkPageIdentity {
     fun zip(entryName: String, crc: Long, size: Long): String =
@@ -13,7 +19,7 @@ internal object BookmarkPageIdentity {
     fun findZipPage(entries: List<ZipEntry>, identity: String): Int? =
         entries.indexOfFirst { zip(it) == identity }.takeIf { it >= 0 }
 
-    private fun pdfToken(fileKey: String): String =
+    fun pdfToken(fileKey: String): String =
         ReaderPageCacheKey.sourceRevision(listOf("pdf-chapter", fileKey))
 
     fun pdfToken(chapter: ChapterEntity): String = chapter.pageToken ?: pdfToken(chapter.fileKey)

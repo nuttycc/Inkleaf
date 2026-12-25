@@ -9,6 +9,7 @@ import com.exio.inkleaf.data.db.AlbumPageEntity
 import com.exio.inkleaf.data.db.AppDatabase
 import com.exio.inkleaf.data.db.BookSourceType
 import com.exio.inkleaf.data.db.BookmarkEntity
+import com.exio.inkleaf.data.db.ChapterEntity
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.ComicGroupEntity
 import com.exio.inkleaf.data.db.FavoritePageEntity
@@ -37,6 +38,40 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
+private data class PdfChapterSnapshot(
+    val comicId: Long,
+    val chapterIndex: Int,
+    val pageToken: String,
+    val title: String,
+    val relativePath: String,
+    val mimeType: String? = null,
+    val size: Long? = null,
+    val lastModified: Long? = null,
+    val pageCount: Int,
+    val isMissing: Boolean,
+    val isNew: Boolean,
+) {
+    fun pendingChapter(localId: Long): ChapterEntity {
+        val key = if (isMissing) "restore:missing" else "restore:pdf"
+        return ChapterEntity(
+            comicId = localId,
+            chapterIndex = chapterIndex,
+            uri = "inkleaf://restore/pdf/$localId/$pageToken",
+            fileKey = "$key:$localId:$pageToken",
+            title = title,
+            relativePath = relativePath,
+            mimeType = mimeType,
+            size = size,
+            lastModified = lastModified,
+            pageCount = pageCount,
+            isMissing = true,
+            isNew = isNew,
+            pageToken = pageToken,
+        )
+    }
+}
+
+@Serializable
 private data class LibrarySnapshot(
     val version: Int,
     val groups: List<ComicGroupEntity>,
@@ -48,6 +83,8 @@ private data class LibrarySnapshot(
     val online: List<OnlineComicRecord>,
     val onlineGroups: List<OnlineComicGroupEntity>,
     val archiveTimes: Map<Long, Long>,
+    /** PDF files are intentionally not payloads; this is the reconnectable chapter manifest. */
+    val chapters: List<PdfChapterSnapshot> = emptyList(),
 ) {
     val archives
         get() = comics.filter { it.sourceType == BookSourceType.IMPORTED_ARCHIVE }
@@ -76,6 +113,30 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 .mapTo(mutableSetOf()) { it.id }
         val pages = db.albumPageDao().getAll().filter { it.comicId in albumIds }
         check(pages.map { it.comicId }.toSet() == albumIds) { "部分图册缺少页面，无法创建完整备份" }
+        val seriesIds =
+            comics
+                .filter { it.sourceType == BookSourceType.PDF_SERIES }
+                .mapTo(mutableSetOf()) { it.id }
+        val chapters =
+            db.chapterDao()
+                .observeAll()
+                .first()
+                .filter { it.comicId in seriesIds }
+                .map { chapter ->
+                    PdfChapterSnapshot(
+                        comicId = chapter.comicId,
+                        chapterIndex = chapter.chapterIndex,
+                        pageToken = BookmarkPageIdentity.pdfToken(chapter),
+                        title = chapter.title,
+                        relativePath = chapter.relativePath,
+                        mimeType = chapter.mimeType,
+                        size = chapter.size,
+                        lastModified = chapter.lastModified,
+                        pageCount = chapter.pageCount,
+                        isMissing = chapter.wasMissingBeforeRestore,
+                        isNew = chapter.isNew,
+                    )
+                }
         val favorites = db.favoriteDao().observeAll().first()
         val records =
             online.list().filter {
@@ -111,7 +172,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 }
         val snapshot =
             LibrarySnapshot(
-                version = 1,
+                version = 2,
                 groups = db.comicGroupDao().observeGroupsWithCount().first().map { it.group },
                 comics = comics.map { it.copy(uri = "", coverPath = null, folderId = null) },
                 pages = pages.map { it.copy(relativePath = "") },
@@ -149,6 +210,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                     },
                 onlineGroups = db.onlineComicGroupDao().getAll(),
                 archiveTimes = times,
+                chapters = chapters,
             )
         return snapshot to
             (copies + files.map { file -> Payload(file.length(), null) { file.inputStream() } })
@@ -215,7 +277,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         copyBounded(zip, metadata, MAX_METADATA.toLong())
                         val data =
                             Json.decodeFromString<LibrarySnapshot>(metadata.toString("UTF-8"))
-                        require(data.version == 1 && data.fileCount in 0..MAX_FILES)
+                        require(data.version in 1..2 && data.fileCount in 0..MAX_FILES)
                         var left =
                             minOf(
                                 MAX_PAYLOAD,
@@ -305,6 +367,28 @@ internal class LibraryBackup(private val app: InkleafApplication) {
     ): String {
         require(snapshot.comics.distinctBy { it.id }.size == snapshot.comics.size)
         require(snapshot.comics.distinctBy { it.fileKey }.size == snapshot.comics.size)
+        val chapters = snapshot.chapters.groupBy { it.comicId }
+        val seriesIds =
+            snapshot.comics
+                .filter { it.sourceType == BookSourceType.PDF_SERIES }
+                .mapTo(mutableSetOf()) { it.id }
+        require(snapshot.version >= 2 || chapters.isEmpty())
+        require(seriesIds.containsAll(chapters.keys)) { "PDF 章节缺少所属漫画" }
+        for (rows in chapters.values) {
+            require(
+                rows.all {
+                    it.chapterIndex >= 0 &&
+                        it.pageCount >= 0 &&
+                        it.relativePath.isNotBlank() &&
+                        pdfToken.matches(it.pageToken)
+                }
+            )
+            require(rows.distinctBy { it.pageToken }.size == rows.size) { "备份中有重复的 PDF 章节" }
+            val readable = rows.filterNot { it.isMissing }
+            require(readable.distinctBy { it.chapterIndex }.size == readable.size) {
+                "备份中的 PDF 章节顺序有冲突"
+            }
+        }
         val created = mutableListOf<File>()
         fun publish(source: File, target: File) {
             target.parentFile?.mkdirs()
@@ -381,6 +465,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         }
 
         var linked = 0
+        var skippedProgress = 0
         try {
             db.withTransaction {
                 val groups =
@@ -403,6 +488,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                             comic.lastReadChapterIndex >= 0
                     )
                     val album = comic.sourceType == BookSourceType.CREATED_ALBUM
+                    val series = comic.id in seriesIds
                     val content = pages[comic.id].orEmpty().sortedBy { it.first.position }
                     require(content.indices.all { content[it].first.position == it })
                     val group = groups[comic.groupId]
@@ -433,7 +519,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                 dao.updateGroup(existing.id, group)
                             if (album) {
                                 mergeAlbum(existing, comic, content)
-                            } else if (comic.lastReadAt > existing.lastReadAt) {
+                            } else if (!series && comic.lastReadAt > existing.lastReadAt) {
                                 dao.updateProgress(
                                     existing.id,
                                     comic.lastReadChapterIndex,
@@ -486,6 +572,9 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                             }
                             checkNotNull(dao.getById(id))
                         }
+                    if (series && !mergePdfChapters(saved, comic, chapters[comic.id].orEmpty())) {
+                        skippedProgress++
+                    }
                     local[original.fileKey] = saved
                     ids[comic.id] = saved.id
                 }
@@ -573,7 +662,47 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         } catch (e: Exception) {
             throw IllegalStateException("本地数据已恢复，在线记录恢复失败，可重新导入备份", e)
         }
-        return if (linked > 0) "已恢复，$linked 本外部漫画需重新选择文件或关联原文件夹" else "已合并书架和阅读记录，在线漫画需安装对应漫画源"
+        return buildString {
+            if (linked > 0) append("已恢复，$linked 本外部漫画需重新选择文件或关联原文件夹")
+            else append("已合并书架和阅读记录，在线漫画需安装对应漫画源")
+            if (skippedProgress > 0) append("；$skippedProgress 本 PDF 无法核对章节，已保留本机进度")
+        }
+    }
+
+    /**
+     * The local directory owns its order. Never inject stale placeholder rows into a live series.
+     */
+    private suspend fun mergePdfChapters(
+        local: ComicEntity,
+        incoming: ComicEntity,
+        rows: List<PdfChapterSnapshot>,
+    ): Boolean {
+        val chapterDao = db.chapterDao()
+        val existing = chapterDao.getByComicId(local.id)
+        val chapters =
+            if (
+                existing.isEmpty() && local.isMissing && local.folderId == null && rows.isNotEmpty()
+            ) {
+                rows.map { it.pendingChapter(local.id) }.also { chapterDao.insertAll(it) }
+            } else existing
+        if (incoming.lastReadAt <= local.lastReadAt) return true
+        val index =
+            if (rows.isEmpty() && chapters.isEmpty()) {
+                incoming.lastReadChapterIndex
+            } else {
+                val source =
+                    rows.singleOrNull {
+                        !it.isMissing && it.chapterIndex == incoming.lastReadChapterIndex
+                    } ?: return false
+                chapters
+                    .singleOrNull {
+                        !it.wasMissingBeforeRestore &&
+                            BookmarkPageIdentity.pdfToken(it) == source.pageToken
+                    }
+                    ?.chapterIndex ?: return false
+            }
+        db.comicDao().updateProgress(local.id, index, incoming.lastReadPage, incoming.lastReadAt)
+        return true
     }
 
     private suspend fun copyBounded(
@@ -601,5 +730,6 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         const val MAX_FILES = 100_000
         const val MAX_PAYLOAD = 64L * 1024 * 1024 * 1024
         val extension = Regex("[a-z0-9]{1,8}")
+        val pdfToken = Regex("[a-f0-9]{64}")
     }
 }

@@ -35,8 +35,8 @@ abstract class ChapterDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun insert(chapter: ChapterEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    abstract suspend fun insertAll(chapters: List<ChapterEntity>): List<Long>
+    // A partial series would shift reader positions. Abort the surrounding transaction on conflict.
+    @Insert abstract suspend fun insertAll(chapters: List<ChapterEntity>)
 
     @Query("UPDATE chapters SET pageCount = :pageCount WHERE id = :id")
     abstract suspend fun updatePageCount(id: Long, pageCount: Int)
