@@ -99,9 +99,20 @@ object ReaderCache {
 
     fun booksDir(context: Context): File = File(context.cacheDir, BOOKS_DIR).apply { mkdirs() }
 
-    /** 某本书的 zip 副本文件。文件名内嵌原文件的"大小+修改时间"作为 校验键：原文件被替换后键变化，旧副本自然失配（由 wipeBook 清走）， 不需要额外的元数据文件 */
-    fun cachedZipFile(context: Context, comicId: Long, sourceSize: Long, sourceMtime: Long): File =
-        File(booksDir(context), "$comicId-$sourceSize-$sourceMtime.zip")
+    /** Never reuse an unverified link cache for a converted copy with identical size and mtime. */
+    fun cachedZipFile(
+        context: Context,
+        comicId: Long,
+        sourceSize: Long,
+        sourceMtime: Long,
+        expectedContentKey: String? = null,
+    ): File {
+        val tag =
+            expectedContentKey
+                ?.let { "-${ReaderPageCacheKey.sourceRevision(listOf(it))}" }
+                .orEmpty()
+        return File(booksDir(context), "$comicId-$sourceSize-$sourceMtime$tag.zip")
+    }
 
     fun thumbsDir(context: Context, comicId: Long): File =
         File(File(context.cacheDir, THUMBS_DIR), comicId.toString())

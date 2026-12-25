@@ -214,7 +214,8 @@ class ComicRepository(context: Context) {
                 },
             )
         } else {
-            val book = ComicBook.open(appContext, comic.uri.toUri(), comic.id)
+            val book =
+                ComicBook.open(appContext, comic.uri.toUri(), comic.id, comic.archiveContentKey)
             ZipComicVolume(book, comic.title)
         }
     }
@@ -1269,7 +1270,7 @@ class ComicRepository(context: Context) {
                 book.sourceType != BookSourceType.EXTERNAL_ARCHIVE
         )
             return
-        if (archiveReadable(book)) return
+        // A digest check can read the entire document. Only check the current URI once.
         syncMutex.withLock {
             val current = dao.getById(book.id) ?: return@withLock
             if (current.uri == book.uri && !current.isMissing && !archiveReadable(current))

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
@@ -80,7 +81,12 @@ private constructor(
          *
          * 副本按书持久化（文件名内嵌原文件"大小+修改时间"作为校验键）： 键命中直接复用、整个复制阶段被跳过，重开同一本书近乎瞬时； 原文件被替换则键失配，作废旧副本和缩略图后重新复制。
          */
-        suspend fun open(context: Context, uri: Uri, comicId: Long): ComicBook =
+        suspend fun open(
+            context: Context,
+            uri: Uri,
+            comicId: Long,
+            expectedContentKey: String? = null,
+        ): ComicBook =
             withContext(Dispatchers.IO) {
                 try {
                     // 查不到元数据（个别 provider）时 size=0，视为不可校验，
@@ -89,11 +95,17 @@ private constructor(
                     val sourceSize = doc?.length() ?: 0L
                     val sourceMtime = doc?.lastModified() ?: 0L
                     val cacheFile =
-                        ReaderCache.cachedZipFile(context, comicId, sourceSize, sourceMtime)
+                        ReaderCache.cachedZipFile(
+                            context,
+                            comicId,
+                            sourceSize,
+                            sourceMtime,
+                            expectedContentKey,
+                        )
                     val reused = comicId > 0 && sourceSize > 0 && cacheFile.exists()
                     if (!reused) {
                         ReaderCache.wipeBook(context, comicId)
-                        copyToCache(context, uri, cacheFile)
+                        copyToCache(context, uri, cacheFile, expectedContentKey)
                     }
 
                     cacheFile.setLastModified(System.currentTimeMillis())
@@ -104,7 +116,7 @@ private constructor(
                         } catch (e: ZipException) {
                             if (!reused) throw ComicOpenException("不是有效的漫画压缩包", e)
                             ReaderCache.wipeBook(context, comicId)
-                            copyToCache(context, uri, cacheFile)
+                            copyToCache(context, uri, cacheFile, expectedContentKey)
                             try {
                                 ZipFile(cacheFile)
                             } catch (e2: ZipException) {
@@ -170,22 +182,32 @@ private constructor(
             }
 
         /** 复制到"同目录 .tmp 再原子改名"：进程在复制中途被杀也不会留下 一个貌似完整、实则截断的副本被下次误复用 */
-        private suspend fun copyToCache(context: Context, uri: Uri, dest: File) {
+        private suspend fun copyToCache(
+            context: Context,
+            uri: Uri,
+            dest: File,
+            expectedContentKey: String?,
+        ) {
             dest.parentFile?.mkdirs()
-            val tmp = File(dest.parentFile, dest.name + ".tmp")
+            // Concurrent opens must never publish a different writer's partial copy.
+            val tmp = File(dest.parentFile, "${dest.name}.${UUID.randomUUID()}.tmp")
             try {
                 val source =
                     context.contentResolver.openInputStream(uri)
                         ?: throw ComicOpenException("无法读取所选文件")
                 source.use { input ->
                     tmp.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            // 用户在复制大文件期间退出阅读界面时，从这里响应协程取消
-                            currentCoroutineContext().ensureActive()
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
+                        if (expectedContentKey != null) {
+                            if (archiveKey(input, output) != expectedContentKey)
+                                throw ComicOpenException("副本内容已变化，已保留原阅读记录")
+                        } else {
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                            }
                         }
                     }
                 }
