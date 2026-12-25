@@ -145,6 +145,7 @@ internal fun buildFolderPickerInitialUri(lastPickedFolder: String?): Uri? {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShelfScreen(
+    onPickFiles: (List<Uri>) -> Unit,
     onOpenComic: (Long) -> Unit,
     onOpenOnlineComic: (OnlineComicRecord) -> Unit,
     onCreateAlbum: () -> Unit,
@@ -191,7 +192,7 @@ fun ShelfScreen(
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenMultipleDocuments()
         ) { uris ->
-            if (uris.isNotEmpty()) viewModel.addComics(uris)
+            if (uris.isNotEmpty()) onPickFiles(uris)
         }
 
     // OpenDocumentTree：系统目录选择器。launcher 挂屏幕层级而非菜单内容里：
@@ -1190,9 +1191,39 @@ private fun AddSheetContent(
     modifier: Modifier = Modifier,
 ) {
     SheetColumn(modifier = modifier, scrollable = true) {
-        StandardSheetTitle("添加内容")
+        var choosingFolder by rememberSaveable { mutableStateOf(false) }
+        StandardSheetTitle(if (choosingFolder) "关联漫画文件夹" else "添加漫画")
+        if (choosingFolder) {
+            InkleafActionListItem("每个压缩包是一本漫画", onAddFolder, supporting = "同步 ZIP 和 CBZ 文件到本地书库")
+            InkleafActionListItem("每个 PDF 是一章", onAddSeriesFolder, supporting = "合并为一本漫画，包含子文件夹")
+            return@SheetColumn
+        }
         InkleafActionListItem(
-            headline = "从图片创建图册",
+            headline = "打开漫画文件",
+            supporting = "从最近使用、下载内容或其他应用中选择 ZIP、CBZ，可多选",
+            onClick = onAddFile,
+            leadingContent = {
+                Icon(
+                    painterResource(R.drawable.ic_file),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+        )
+        InkleafActionListItem(
+            headline = "关联漫画文件夹",
+            supporting = "在本地书库中同步原文件，不额外保存副本",
+            onClick = { choosingFolder = true },
+            leadingContent = {
+                Icon(
+                    painterResource(R.drawable.ic_folder),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+        )
+        InkleafActionListItem(
+            headline = "制作图册",
             supporting = "选择图片、调整顺序并制作成可分享的 CBZ",
             onClick = onCreateAlbum,
             leadingContent = {
@@ -1203,41 +1234,9 @@ private fun AddSheetContent(
                 )
             },
         )
-        InkleafActionListItem(
-            headline = "添加漫画目录",
-            supporting = "选择文件夹建立漫画库，内容变化自动同步",
-            onClick = onAddFolder,
-            leadingContent = {
-                Icon(
-                    painterResource(R.drawable.ic_folder),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            },
-        )
-        InkleafActionListItem(
-            headline = "添加 PDF 章节目录",
-            supporting = "把文件夹内多个 PDF 作为一本书的章节导入",
-            onClick = onAddSeriesFolder,
-            leadingContent = {
-                Icon(
-                    painterResource(R.drawable.ic_folder),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            },
-        )
-        InkleafActionListItem(
-            headline = "添加漫画文件",
-            supporting = "可多选，导入一个或多个文件到书架",
-            onClick = onAddFile,
-            leadingContent = {
-                Icon(
-                    painterResource(R.drawable.ic_file),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            },
+        InkleafInfoListItem(
+            headline = "找不到刚下载的漫画？",
+            supporting = "回到下载它的应用，点「分享」或「打开方式」，再选 Inkleaf。",
         )
     }
 }

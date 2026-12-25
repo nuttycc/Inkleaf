@@ -216,6 +216,16 @@ fun ReaderScreen(
             favoritePages = viewModel.favoritePages.keys.toSet(),
         )
     val isPreview = viewModel.isPreview
+    var confirmImport by remember { mutableStateOf(false) }
+    if (confirmImport) {
+        ConfirmDialog(
+            title = "保存到书架",
+            text = "保存独立副本，清理原文件后仍可阅读。卸载应用会清除副本，请提前导出。",
+            confirmLabel = "保存并继续阅读",
+            onConfirm = { confirmImport = false; viewModel.importPreview() },
+            onDismiss = { confirmImport = false },
+        )
+    }
     val actions =
         ReaderPresentationActions(
             onNeedThumbnail = viewModel::requestThumbnail,
@@ -234,7 +244,7 @@ fun ReaderScreen(
             onToggleFavorite = if (isPreview) null else viewModel::toggleFavorite,
             onSetCover = if (isPreview) null else viewModel::setCurrentPageAsCover,
             onSaveToGallery = viewModel::saveCurrentPageToGallery,
-            onImport = if (isPreview) viewModel::importPreview else null,
+            onImport = if (isPreview) { { confirmImport = true } } else null,
             isImporting = viewModel.isImporting,
             onPageChanged = { _, page -> viewModel.saveProgress(page) },
             onPageDirectionChanged = settingsViewModel::setPageDirection,
@@ -1095,7 +1105,7 @@ private fun ReaderTopBar(
             )
             if (onImport != null) {
                 TextButton(onClick = onImport, enabled = !isImporting) {
-                    Text(text = if (isImporting) "导入中…" else "导入到书架", color = Color.White)
+                    Text(text = if (isImporting) "保存中…" else "保存到书架", color = Color.White)
                 }
             }
             if (isZoomed) {

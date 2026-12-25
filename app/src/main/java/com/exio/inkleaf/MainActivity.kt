@@ -48,6 +48,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.exio.inkleaf.ui.ComicImportDialog
+import com.exio.inkleaf.ui.ComicImportViewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
@@ -95,7 +98,7 @@ import timber.log.Timber
 
 @Serializable data class ReaderRoute(val comicId: Long, val initialPage: Int? = null)
 
-@Serializable data class ComicPreviewRoute(val uri: String)
+@Serializable data class ComicPreviewRoute(val uri: String, val previewId: Long = 0)
 
 @Serializable data class AlbumEditorRoute(val comicId: Long? = null)
 
@@ -165,7 +168,7 @@ private enum class TopLevelDestination {
     DISCOVER,
 }
 
-private data class ExternalOpenRequest(val id: Long, val uri: Uri)
+private data class ExternalOpenRequest(val id: Long, val uris: List<Uri>)
 
 /** M3 emphasized 缓动：起步快、减速段长，比默认 FastOutSlowIn 的收尾 更舒展——同样时长下动画"可见的部分"更多，不会显得一闪而过 */
 private val NavEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -356,13 +359,12 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
 
         externalOpenSequence = savedInstanceState?.getLong(STATE_EXTERNAL_OPEN_SEQUENCE) ?: 0L
-        val restoredExternalUri =
-            savedInstanceState?.getString(STATE_EXTERNAL_OPEN_URI)?.let(Uri::parse)
-        if (restoredExternalUri != null) {
+        val restoredUris = savedInstanceState?.getStringArrayList(STATE_EXTERNAL_OPEN_URI)
+        if (!restoredUris.isNullOrEmpty()) {
             externalOpenRequest =
                 ExternalOpenRequest(
-                    id = savedInstanceState.getLong(STATE_EXTERNAL_OPEN_ID),
-                    uri = restoredExternalUri,
+                    id = externalOpenSequence,
+                    uris = restoredUris.map(Uri::parse),
                 )
         } else if (savedInstanceState == null) {
             queueExternalOpen(intent)
@@ -425,12 +427,16 @@ class MainActivity : AppCompatActivity() {
             InkleafTheme(settings = themeSettings) {
                 // 外层：壳 ↔ 二级；内层 Tab NavController 建在 Shell 目的地里
                 val outerNavController = rememberNavController()
+                val imports: ComicImportViewModel = viewModel()
+                ComicImportDialog(imports) { id -> outerNavController.navigate(ReaderRoute(id)) }
                 val pendingExternalOpen = externalOpenRequest
                 LaunchedEffect(pendingExternalOpen) {
                     val request = pendingExternalOpen ?: return@LaunchedEffect
                     if (!consumeExternalOpenRequest(request)) return@LaunchedEffect
-                    outerNavController.navigate(ComicPreviewRoute(request.uri.toString())) {
-                        launchSingleTop = true
+                    if (request.uris.size == 1) {
+                        outerNavController.navigate(ComicPreviewRoute(request.uris.single().toString(), -request.id))
+                    } else {
+                        imports.offer(request.uris, shared = true)
                     }
                 }
 
@@ -504,6 +510,7 @@ class MainActivity : AppCompatActivity() {
                                 ) {
                                     composable<ShelfRoute> {
                                         ShelfScreen(
+                                            onPickFiles = { imports.offer(it, shared = false) },
                                             onOpenComic = { id ->
                                                 outerNavController.navigate(ReaderRoute(id))
                                             },
@@ -606,7 +613,7 @@ class MainActivity : AppCompatActivity() {
                         composable<ComicPreviewRoute> { entry ->
                             val route = entry.toRoute<ComicPreviewRoute>()
                             ReaderScreen(
-                                comicId = 0,
+                                comicId = route.previewId,
                                 previewUri = Uri.parse(route.uri),
                                 onBack = { outerNavController.popBackStack() },
                                 onImported = { comicId, page ->
@@ -795,15 +802,31 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putLong(STATE_EXTERNAL_OPEN_SEQUENCE, externalOpenSequence)
         externalOpenRequest?.let { request ->
-            outState.putLong(STATE_EXTERNAL_OPEN_ID, request.id)
-            outState.putString(STATE_EXTERNAL_OPEN_URI, request.uri.toString())
+            outState.putStringArrayList(STATE_EXTERNAL_OPEN_URI, ArrayList(request.uris.map(Uri::toString)))
         }
         super.onSaveInstanceState(outState)
     }
 
+    @Suppress("DEPRECATION")
     private fun queueExternalOpen(intent: Intent?) {
-        val uri = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return
-        externalOpenRequest = ExternalOpenRequest(++externalOpenSequence, uri)
+        if (intent == null) return
+        val uris = runCatching {
+            when (intent.action) {
+                Intent.ACTION_VIEW -> listOfNotNull(intent.data).filter { it.scheme == "content" || it.scheme == "file" }
+                Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> buildList<Uri> {
+                    intent.clipData?.let { clip ->
+                        repeat(clip.itemCount) { clip.getItemAt(it).uri?.let(::add) }
+                    }
+                    if (intent.action == Intent.ACTION_SEND) {
+                        intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(::add)
+                    } else {
+                        intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let(::addAll)
+                    }
+                }.filter { it.scheme == "content" }
+                else -> emptyList()
+            }.distinct()
+        }.getOrDefault(emptyList())
+        if (uris.isNotEmpty()) externalOpenRequest = ExternalOpenRequest(++externalOpenSequence, uris)
     }
 
     private fun consumeExternalOpenRequest(request: ExternalOpenRequest): Boolean =
@@ -818,7 +841,6 @@ class MainActivity : AppCompatActivity() {
         const val THEME_LOAD_TIMEOUT_MS = 5_000L
         const val SHELF_WARMUP_TIMEOUT_MS = 3_000L
         const val STATE_EXTERNAL_OPEN_SEQUENCE = "external_open_sequence"
-        const val STATE_EXTERNAL_OPEN_ID = "external_open_id"
         const val STATE_EXTERNAL_OPEN_URI = "external_open_uri"
         const val READER_PROGRESS_ROUTE_STATE_KEY = "reader_progress_route_state_initialized"
     }

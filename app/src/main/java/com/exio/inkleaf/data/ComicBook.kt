@@ -87,7 +87,7 @@ private constructor(
                     val sourceMtime = doc?.lastModified() ?: 0L
                     val cacheFile =
                         ReaderCache.cachedZipFile(context, comicId, sourceSize, sourceMtime)
-                    val reused = sourceSize > 0 && cacheFile.exists()
+                    val reused = comicId > 0 && sourceSize > 0 && cacheFile.exists()
                     if (!reused) {
                         ReaderCache.wipeBook(context, comicId)
                         copyToCache(context, uri, cacheFile)

@@ -154,7 +154,7 @@ class ReaderViewModel(
             state =
                 try {
                     val comic =
-                        previewUri?.let { repo.previewComic(it) }
+                        previewUri?.let { repo.previewComic(it).copy(id = comicId) }
                             ?: repo.getComic(comicId)
                             ?: throw ComicOpenException("书架记录不存在")
                     this@ReaderViewModel.comic = comic

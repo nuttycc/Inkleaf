@@ -339,6 +339,7 @@ class LibraryScanner(context: Context) {
         val COMIC_PICKER_MIME_TYPES =
             arrayOf(
                 "application/zip",
+                "application/x-zip-compressed",
                 "application/x-cbz",
                 "application/vnd.comicbook+zip",
                 "application/octet-stream",
