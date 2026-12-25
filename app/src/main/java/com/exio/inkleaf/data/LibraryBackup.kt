@@ -287,6 +287,8 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         val data =
                             Json.decodeFromString<LibrarySnapshot>(metadata.toString("UTF-8"))
                         require(data.version in 1..2 && data.fileCount in 0..MAX_FILES)
+                        require(data.comics.distinctBy { it.id }.size == data.comics.size)
+                        require(data.comics.distinctBy { it.fileKey }.size == data.comics.size)
                         var left =
                             minOf(
                                 MAX_PAYLOAD,
@@ -332,11 +334,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 progress("正在合并书架和阅读数据")
                 ComicRepository.syncMutex.withLock {
                     albumFileMutex.withLock {
-                        val resolved =
-                            snapshot.archives.associate { comic ->
-                                comic.id to
-                                    resolveArchiveKey(comic.fileKey, archiveKeys.getValue(comic.id))
-                            }
+                        val resolved = resolveArchives(snapshot, archiveKeys)
                         currentCoroutineContext().ensureActive()
                         withContext(NonCancellable) { merge(snapshot, files, resolved) }
                     }
@@ -346,37 +344,55 @@ internal class LibraryBackup(private val app: InkleafApplication) {
             }
         }
 
-    // A converted link may keep its original document key. That key alone cannot identify
-    // the same book on another device. Only reuse it when the two copies agree byte for byte.
     private data class ArchiveTarget(
         val key: String,
         val contentKey: String,
         val recoverPrivately: Boolean = false,
     )
 
-    private suspend fun resolveArchiveKey(original: String, content: String): ArchiveTarget {
-        if (original != content) {
-            val legacy = db.comicDao().getByFileKey(original)
-            if (legacy?.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
-                if (
-                    (legacy.archiveContentKey == null || legacy.archiveContentKey == content) &&
-                        storage.contentKey(legacy) == content
-                )
-                    return ArchiveTarget(original, content)
+    /** Resolve all files before the transaction, without borrowing another book's history. */
+    private suspend fun resolveArchives(
+        snapshot: LibrarySnapshot,
+        keys: Map<Long, String>,
+    ): Map<Long, ArchiveTarget> {
+        val counts = keys.values.groupingBy { it }.eachCount()
+        val reserved =
+            snapshot.comics.filterNot { it.id in keys }.mapTo(mutableSetOf()) { it.fileKey }
+        val dao = db.comicDao()
+        return snapshot.archives.associate { comic ->
+            val content = keys.getValue(comic.id)
+            val original = comic.fileKey
+            val unique = counts[content] == 1
+            // Distinct conversions of identical bytes still have distinct progress and bookmarks.
+            // A portable key lets a second restore find each one without claiming a local SAF ID.
+            val fallback =
+                when {
+                    unique || original == content -> content
+                    original.startsWith("restore:copy:") -> original
+                    else ->
+                        "restore:copy:${ReaderPageCacheKey.sourceRevision(listOf(content, original))}"
+                }
+            val match =
+                storage
+                    .findCopy(content, dao.getByFileKey(original), allowContentMatch = unique)
+                    ?.takeUnless { it.comic.fileKey in reserved }
+                    ?: dao.getByFileKey(fallback)?.let {
+                        checkNotNull(storage.findCopy(content, it, allowContentMatch = false)) {
+                            "备份与本机的副本内容冲突，已保留原文件"
+                        }
+                    }
+            val local = match?.comic
+            val key = local?.fileKey ?: fallback
+            check(reserved.add(key)) { "备份中的多本漫画指向了同一条记录，已停止恢复" }
+            if (match?.available != true) {
+                val owned = storage.privateFile(key)
+                check(!owned.exists() || (owned.isFile && archiveKey(owned) == content)) {
+                    "已有副本与备份内容不一致，已保留原文件"
+                }
             }
+            val repair = match != null && !match.available && match.comic.inUserFolder
+            comic.id to ArchiveTarget(key, content, recoverPrivately = repair)
         }
-        val local = db.comicDao().getByFileKey(content)
-        if (local?.inUserFolder == true) {
-            val actual = storage.contentKey(local)
-            if (actual == content) return ArchiveTarget(content, content)
-            check(actual == null) { "自选文件夹中的《${local.title}》与备份内容不一致，已保留原文件" }
-        }
-        val owned = storage.privateFile(content)
-        check(!owned.exists() || (owned.isFile && archiveKey(owned) == content)) {
-            "已有副本与备份内容不一致，已保留原文件"
-        }
-        // The content key matches the verified payload. Never write to an inaccessible tree.
-        return ArchiveTarget(content, content, recoverPrivately = local?.inUserFolder == true)
     }
 
     private suspend fun merge(
@@ -384,8 +400,6 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         files: List<File>,
         resolved: Map<Long, ArchiveTarget>,
     ): String {
-        require(snapshot.comics.distinctBy { it.id }.size == snapshot.comics.size)
-        require(snapshot.comics.distinctBy { it.fileKey }.size == snapshot.comics.size)
         val chapters = snapshot.chapters.groupBy { it.comicId }
         val seriesIds =
             snapshot.comics
@@ -532,6 +546,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                 "备份与本机的漫画类型冲突"
                             }
                             if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
+                                val digest = checkNotNull(comic.archiveContentKey)
                                 val file = storage.privateFile(existing.fileKey)
                                 val repair =
                                     existing.inUserFolder && target?.recoverPrivately == true
@@ -542,12 +557,20 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                     dao.updateImportedIdentity(
                                         existing.id,
                                         Uri.fromFile(file).toString(),
-                                        checkNotNull(comic.archiveContentKey),
+                                        digest,
                                         existing.pageCount,
                                     )
                                     recovered += existing
-                                } else if (existing.isMissing)
-                                    dao.setMissing(listOf(existing.id), false)
+                                } else {
+                                    if (existing.archiveContentKey == null)
+                                        dao.rememberArchiveContentKey(
+                                            existing.id,
+                                            existing.uri,
+                                            digest,
+                                        )
+                                    if (existing.isMissing)
+                                        dao.setMissing(listOf(existing.id), false)
+                                }
                             }
                             if (comic.onShelf) dao.setOnShelf(existing.id, true)
                             if (existing.groupId == null && group != null)

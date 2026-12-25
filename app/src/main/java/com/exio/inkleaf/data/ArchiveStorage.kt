@@ -115,6 +115,37 @@ internal class ArchiveStorage(private val context: Context) {
             null
         }
 
+    data class CopyMatch(val comic: ComicEntity, val available: Boolean)
+
+    /** Called under syncMutex. A provider's document ID alone is never proof of ownership. */
+    suspend fun findCopy(
+        digest: String,
+        preferred: ComicEntity?,
+        allowContentMatch: Boolean = true,
+    ): CopyMatch? {
+        if (preferred?.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
+            if (preferred.archiveContentKey == digest) return verifyCopy(preferred, digest)
+            // Pre-v22 conversions can only be identified while the original copy is readable.
+            if (preferred.archiveContentKey == null && contentKey(preferred) == digest)
+                return CopyMatch(preferred, available = true)
+        }
+        if (!allowContentMatch) return null
+        val existing =
+            dao.getByFileKey(digest) ?: dao.findArchiveCopies(digest).singleOrNull() ?: return null
+        return verifyCopy(existing, digest)
+    }
+
+    private suspend fun verifyCopy(comic: ComicEntity, digest: String): CopyMatch {
+        check(
+            comic.sourceType == BookSourceType.IMPORTED_ARCHIVE && comic.archiveContentKey == digest
+        ) {
+            "相同内容的漫画身份与现有记录冲突"
+        }
+        val actual = contentKey(comic)
+        check(actual == null || actual == digest) { "《${comic.title}》的副本内容已变化，已保留原文件" }
+        return CopyMatch(comic, available = actual != null)
+    }
+
     /** Only files allocated by this operation may be removed if its database write fails. */
     class Published(val uri: String, val rollback: () -> Unit)
 

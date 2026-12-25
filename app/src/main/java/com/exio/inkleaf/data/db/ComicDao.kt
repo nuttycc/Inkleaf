@@ -34,6 +34,10 @@ interface ComicDao {
     @Query("SELECT * FROM comics WHERE fileKey = :fileKey")
     suspend fun getByFileKey(fileKey: String): ComicEntity?
 
+    // Two hits are enough to establish that the digest alone is ambiguous.
+    @Query("SELECT * FROM comics WHERE archiveContentKey = :contentKey LIMIT 2")
+    suspend fun findArchiveCopies(contentKey: String): List<ComicEntity>
+
     @Query("SELECT * FROM comics WHERE fileKey IN (:fileKeys)")
     suspend fun getByFileKeys(fileKeys: List<String>): List<ComicEntity>
 

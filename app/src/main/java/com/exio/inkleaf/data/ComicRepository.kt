@@ -556,30 +556,18 @@ class ComicRepository(context: Context) {
                 try {
                     val key = copyImportedComic(source.uri.toUri(), staged, preview)
                     val pageCount = validateAndCloseArchive(ComicBook.openOwned(staged), target)
-                    if (target == null && match?.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
-                        // Providers may reuse a document URI for different downloads.
-                        if (
-                            (match.archiveContentKey == null || match.archiveContentKey == key) &&
-                                archives.contentKey(match) == key
-                        ) {
-                            if (match.archiveContentKey == null)
-                                dao.rememberArchiveContentKey(match.id, match.uri, key)
-                            return@withLock db.withTransaction { existingComicOutcome(match) }
+                    // Converting a link preserves its own history even if another copy exists.
+                    val copy = if (target == null) archives.findCopy(key, match) else null
+                    if (copy != null && copy.available) {
+                        return@withLock db.withTransaction {
+                            val current = checkNotNull(dao.getById(copy.comic.id))
+                            if (current.archiveContentKey == null)
+                                dao.rememberArchiveContentKey(current.id, current.uri, key)
+                            existingComicOutcome(current.copy(archiveContentKey = key))
                         }
                     }
-                    // Preserve the original identity of a converted link for history and favorites.
-                    val fileKey = target?.fileKey ?: key
-                    val existing = target ?: dao.getByFileKey(fileKey)
-                    if (target == null && existing != null) {
-                        check(existing.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
-                            "相同内容的漫画身份与现有记录冲突"
-                        }
-                        val actual = archives.contentKey(existing)
-                        check(actual == null || actual == key) { "已有副本与所选文件内容不一致" }
-                        if (actual == key) {
-                            return@withLock db.withTransaction { existingComicOutcome(existing) }
-                        }
-                    }
+                    val previous = target ?: copy?.comic
+                    val fileKey = previous?.fileKey ?: key
                     currentCoroutineContext().ensureActive()
                     val saved = archives.publish(staged, source.title, fileKey, key)
                     withContext(NonCancellable) {
@@ -597,10 +585,11 @@ class ComicRepository(context: Context) {
                                 saved.rollback()
                                 throw error
                             }
-                        if (target != null) {
-                            ReaderCache.wipeBook(appContext, target.id)
-                            if (target.folderId == null) releaseDocument(target.uri.toUri())
-                        }
+                        if (previous != null) ReaderCache.wipeBook(appContext, previous.id)
+                        if (target != null && target.folderId == null)
+                            releaseDocument(target.uri.toUri())
+                        if (previous?.inUserFolder == true)
+                            archives.releaseIfUnused(previous.uri.toUri().archiveTree())
                         outcome
                     }
                 } finally {
@@ -635,6 +624,7 @@ class ComicRepository(context: Context) {
                 check(id > 0) { "漫画已存在，请重新选择" }
                 return@withTransaction AddComicOutcome.Added(checkNotNull(dao.getById(id)))
             }
+            archives.excludeRetainedFile(current)
             if (shelve) dao.setOnShelf(current.id, true)
             dao.updateImportedIdentity(current.id, uri, contentKey, pageCount)
             val updated = checkNotNull(dao.getById(current.id))
