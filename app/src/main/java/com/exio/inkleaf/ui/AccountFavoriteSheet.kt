@@ -75,7 +75,7 @@ internal fun AccountFavoriteSheet(
             )
 
             val error = state.errorMessage
-            if (state.fromShelf && state.session.account != null) {
+            if (state.fromShelf && state.session.account != null && !state.authRequired) {
                 InkleafInfoListItem(
                     "对此账号记住选择",
                     supporting = "可在设置的「漫画源账号」中修改",
@@ -91,11 +91,7 @@ internal fun AccountFavoriteSheet(
                 state.isLoading -> AccountFavoriteLoading()
                 state.favorited -> AccountFavoriteApplied(state = state, onRemove = onRemove)
                 optionsUnavailable && error != null ->
-                    AccountFavoriteOptionsError(
-                        message = error,
-                        canRetry = state.canRetryOptions,
-                        onRetry = onRetry,
-                    )
+                    AccountFavoriteOptionsError(message = error, onRetry = onRetry)
                 else ->
                     AccountFavoriteContent(
                         state = state,
@@ -124,6 +120,13 @@ private fun AccountFavoriteContent(
     Column(modifier = Modifier.fillMaxWidth()) {
         if (state.needsOptions) {
             SheetSectionLabel(state.addAction?.optionTitle ?: "收藏夹")
+            if (state.missingFolder) {
+                Text(
+                    "之前选择的收藏夹已失效，请重新选择。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             state.options.forEach { option ->
                 InkleafChoiceListItem(
                     headline = option.title,
@@ -303,7 +306,7 @@ private fun AccountFavoriteLoading() {
 }
 
 @Composable
-private fun AccountFavoriteOptionsError(message: String, canRetry: Boolean, onRetry: () -> Unit) {
+private fun AccountFavoriteOptionsError(message: String, onRetry: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -314,8 +317,6 @@ private fun AccountFavoriteOptionsError(message: String, canRetry: Boolean, onRe
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
         )
-        if (canRetry) {
-            TextButton(onClick = onRetry) { Text("重试") }
-        }
+        TextButton(onClick = onRetry) { Text("重新读取收藏夹") }
     }
 }

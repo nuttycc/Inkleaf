@@ -15,6 +15,7 @@ import com.exio.inkleaf.plugin.OnlineReadingPosition
 import com.exio.inkleaf.plugin.OnlineUserReference
 import com.exio.inkleaf.plugin.PluginActionDescriptor
 import com.exio.inkleaf.plugin.PluginActionKind
+import com.exio.inkleaf.plugin.PluginActionOptions
 import com.exio.inkleaf.plugin.PluginActionScope
 import com.exio.inkleaf.plugin.PluginChapterRequest
 import com.exio.inkleaf.plugin.PluginContentCodec
@@ -106,7 +107,7 @@ internal data class OnlineFavoriteSheetState(
     val runningAction: FavoriteSheetAction? = null,
     val errorMessage: String? = null,
     val authRequired: Boolean = false,
-    val canRetryOptions: Boolean = false,
+    val missingFolder: Boolean = false,
 ) {
     val needsOptions: Boolean
         get() = addAction?.optionTitle != null
@@ -169,6 +170,27 @@ internal class OnlineComicViewModel(
     val favoriteSheet: StateFlow<OnlineFavoriteSheetState?> = _favoriteSheet.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            session.collect { current ->
+                val sheet = _favoriteSheet.value ?: return@collect
+                if (sheet.session == current) return@collect
+                favoriteJob?.cancel()
+                favoriteJob = null
+                // Never carry the previous account's folder choices or removal action across login.
+                if (current.signedIn) {
+                    _favoriteSheet.value = null
+                    _actionFeedback.value = OnlineComicActionFeedback("账号已变更，请重新打开网站收藏", false)
+                } else {
+                    _favoriteSheet.value =
+                        OnlineFavoriteSheetState(
+                            session = current,
+                            fromShelf = sheet.fromShelf,
+                            authRequired = true,
+                            errorMessage = if (current.expired) "登录已过期，请重新登录。本机书架不受影响。" else null,
+                        )
+                }
+            }
+        }
         viewModelScope.launch {
             observeOnlineComicPosition(
                 repository = application.onlineContentRepository,
@@ -244,8 +266,9 @@ internal class OnlineComicViewModel(
         expected: PluginSessionState,
         fromShelf: Boolean,
         prefs: FavoritePreferences,
+        options: PluginActionOptions? = null,
     ) {
-        if (_favoriteSheet.value != null) return
+        if (_favoriteSheet.value != null || session.value != expected) return
         val favoriteActions =
             _state.value.comicActions.filter { it.kind == PluginActionKind.FAVORITE && it.enabled }
         val addAction = favoriteActions.firstOrNull { !it.destructive }
@@ -263,7 +286,8 @@ internal class OnlineComicViewModel(
                 favorited = addAction == null,
                 isLoading = expected.signedIn && addAction?.optionTitle != null,
             )
-        if (expected.signedIn && addAction?.optionTitle != null) loadFavoriteOptions(addAction)
+        if (options != null) publishFavoriteOptions(options)
+        else if (expected.signedIn && addAction?.optionTitle != null) loadFavoriteOptions(addAction)
     }
 
     fun rememberChoice(value: Boolean) {
@@ -318,22 +342,31 @@ internal class OnlineComicViewModel(
                 if (add.optionTitle != null) {
                     val options =
                         application.sourceActionRunner.options(pluginId, add, sourceId, expected)
+                    if (version != bookmarkMutationVersion || expected != session.value) return
                     if (options.applied) {
                         _actionFeedback.value = OnlineComicActionFeedback("已加入书架，网站已收藏", false)
                         return
                     }
                     // Never silently substitute a different folder after the original disappears.
                     options.options.firstOrNull { it.id == prefs.defaultFolder?.id }
-                        ?: return showFavoriteSheet(expected, true, prefs)
+                        ?: return showFavoriteSheet(expected, true, prefs, options)
                 } else null
-            if (version != bookmarkMutationVersion) return
+            if (version != bookmarkMutationVersion || expected != session.value) return
             application.sourceActionRunner.run(pluginId, add, sourceId, folder?.id, expected)
+            if (version != bookmarkMutationVersion || expected != session.value) return
             _actionFeedback.value = OnlineComicActionFeedback("已加入书架并收藏到网站", false)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            if (version != bookmarkMutationVersion) return
+            val current = session.value
             _actionFeedback.value =
-                OnlineComicActionFeedback("已加入书架，网站收藏失败", true, offerFavorite = true)
+                when {
+                    current.expired ->
+                        OnlineComicActionFeedback("已加入书架，网站登录已过期", true, offerFavorite = true)
+                    current != expected -> OnlineComicActionFeedback("已加入书架，网站账号已变更", false)
+                    else -> OnlineComicActionFeedback("已加入书架，网站收藏失败", true, offerFavorite = true)
+                }
         }
     }
 
@@ -346,100 +379,87 @@ internal class OnlineComicViewModel(
 
     fun selectFavoriteOption(optionId: String) {
         val sheet = _favoriteSheet.value ?: return
-        if (sheet.options.none { it.id == optionId }) return
-        _favoriteSheet.value = sheet.copy(selectedOptionId = optionId)
+        if (sheet.isRunning || sheet.options.none { it.id == optionId }) return
+        _favoriteSheet.value = sheet.copy(selectedOptionId = optionId, missingFolder = false)
     }
 
     fun retryFavoriteOptions() {
-        val action = _favoriteSheet.value?.addAction ?: return
+        val sheet = _favoriteSheet.value ?: return
+        if (
+            sheet.isLoading ||
+                sheet.isRunning ||
+                sheet.authRequired ||
+                session.value != sheet.session
+        )
+            return
+        val action = sheet.addAction ?: return
         if (action.optionTitle == null) return
         loadFavoriteOptions(action)
     }
 
-    fun addAccountFavorite() {
+    fun addAccountFavorite() = runFavoriteAction(FavoriteSheetAction.ADD)
+
+    fun removeAccountFavorite() = runFavoriteAction(FavoriteSheetAction.REMOVE)
+
+    private fun runFavoriteAction(operation: FavoriteSheetAction) {
         val sheet = _favoriteSheet.value ?: return
-        val action = sheet.addAction ?: return
-        if (sheet.isRunning) return
-        val optionId = sheet.selectedOptionId
+        if (
+            sheet.isRunning ||
+                sheet.isLoading ||
+                sheet.authRequired ||
+                session.value != sheet.session
+        )
+            return
+        val adding = operation == FavoriteSheetAction.ADD
+        if (adding == sheet.favorited) return
+        val action = (if (adding) sheet.addAction else sheet.removeAction) ?: return
+        val folder =
+            if (adding && sheet.needsOptions) {
+                sheet.options.firstOrNull { it.id == sheet.selectedOptionId } ?: return
+            } else null
         favoriteJob?.cancel()
+        _favoriteSheet.value = sheet.copy(runningAction = operation, errorMessage = null)
         favoriteJob =
             viewModelScope.launch {
-                _favoriteSheet.value =
-                    _favoriteSheet.value?.copy(
-                        runningAction = FavoriteSheetAction.ADD,
-                        errorMessage = null,
-                    )
                 try {
                     val message =
                         application.sourceActionRunner.run(
                             pluginId,
                             action,
                             sourceId,
-                            optionId,
+                            folder?.id,
                             sheet.session,
                         )
-                    val folderTitle = sheet.options.firstOrNull { it.id == optionId }?.title
+                    if (sheet.session != session.value) return@launch
                     _favoriteSheet.value = null
-                    _actionFeedback.value =
-                        OnlineComicActionFeedback(
-                            message =
-                                (if (sheet.fromShelf) "已加入书架，" else "") +
-                                    (folderTitle?.let { "网站已收藏到「$it」" } ?: message),
-                            isError = false,
-                        )
-                    if (sheet.rememberChoice) saveChoice(sheet, true)
+                    val feedback =
+                        if (adding) {
+                            (if (sheet.fromShelf) "已加入书架，" else "") +
+                                (folder?.let { "网站已收藏到「${it.title}」" } ?: message)
+                        } else "$message，书架不变"
+                    _actionFeedback.value = OnlineComicActionFeedback(feedback, isError = false)
+                    if (adding && sheet.rememberChoice) saveChoice(sheet, true)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    publishFavoriteFailure(error)
-                }
-            }
-    }
-
-    fun removeAccountFavorite() {
-        val sheet = _favoriteSheet.value ?: return
-        val action = sheet.removeAction ?: return
-        if (sheet.isRunning) return
-        favoriteJob?.cancel()
-        favoriteJob =
-            viewModelScope.launch {
-                _favoriteSheet.value =
-                    _favoriteSheet.value?.copy(
-                        runningAction = FavoriteSheetAction.REMOVE,
-                        errorMessage = null,
-                    )
-                try {
-                    val message =
-                        application.sourceActionRunner.run(
-                            pluginId,
-                            action,
-                            sourceId,
-                            expectedSession = sheet.session,
-                        )
-                    _favoriteSheet.value = null
-                    _actionFeedback.value =
-                        OnlineComicActionFeedback("$message，书架不变", isError = false)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    publishFavoriteFailure(error)
+                    if (sheet.session == session.value) publishFavoriteFailure(error)
                 }
             }
     }
 
     private fun loadFavoriteOptions(action: PluginActionDescriptor) {
+        val sheet = _favoriteSheet.value ?: return
         favoriteJob?.cancel()
+        _favoriteSheet.value =
+            sheet.copy(
+                isLoading = true,
+                errorMessage = null,
+                options = emptyList(),
+                selectedOptionId = null,
+            )
         favoriteJob =
             viewModelScope.launch {
-                _favoriteSheet.value =
-                    _favoriteSheet.value?.copy(
-                        isLoading = true,
-                        errorMessage = null,
-                        authRequired = false,
-                        canRetryOptions = false,
-                    )
                 try {
-                    val sheet = _favoriteSheet.value ?: return@launch
                     val result =
                         application.sourceActionRunner.options(
                             pluginId,
@@ -447,48 +467,53 @@ internal class OnlineComicViewModel(
                             sourceId,
                             sheet.session,
                         )
-                    if (sheet.fromShelf && result.applied) {
-                        _favoriteSheet.value = null
-                        _actionFeedback.value = OnlineComicActionFeedback("已加入书架，网站已收藏", false)
-                        return@launch
-                    }
-                    _favoriteSheet.value =
-                        _favoriteSheet.value?.copy(
-                            options = result.options,
-                            selectedOptionId =
-                                result.options.find { it.id == sheet.preferred?.id }?.id
-                                    ?: result.options.find { it.id == result.selected }?.id
-                                    ?: result.options.firstOrNull()?.id,
-                            favorited = result.applied,
-                            isLoading = false,
-                        )
+                    if (sheet.session == session.value) publishFavoriteOptions(result)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    val authRequired =
-                        (error as? PluginRpcException)?.error?.code == PluginErrorCode.AUTH_REQUIRED
-                    _favoriteSheet.value =
-                        _favoriteSheet.value?.copy(
-                            isLoading = false,
-                            errorMessage = favoriteErrorMessage(error, authRequired),
-                            authRequired = authRequired,
-                            canRetryOptions = !authRequired,
-                            favorited = false,
-                        )
+                    if (sheet.session == session.value) publishFavoriteFailure(error)
                 }
             }
     }
 
+    private fun publishFavoriteOptions(result: PluginActionOptions) {
+        val sheet = _favoriteSheet.value ?: return
+        if (sheet.fromShelf && result.applied) {
+            _favoriteSheet.value = null
+            _actionFeedback.value = OnlineComicActionFeedback("已加入书架，网站已收藏", false)
+            return
+        }
+        val preferred = sheet.preferred
+        val selected =
+            if (preferred != null) {
+                result.options.find { it.id == preferred.id }?.id
+            } else result.selected ?: result.options.firstOrNull()?.id
+        _favoriteSheet.value =
+            sheet.copy(
+                options = result.options,
+                selectedOptionId = selected,
+                missingFolder = preferred != null && selected == null,
+                favorited = result.applied,
+                isLoading = false,
+                errorMessage =
+                    if (!result.applied && result.options.isEmpty()) "网站没有返回可用的收藏夹，请稍后重试。" else null,
+            )
+    }
+
     private fun publishFavoriteFailure(error: Exception) {
+        val sheet = _favoriteSheet.value ?: return
         val authRequired =
             (error as? PluginRpcException)?.error?.code == PluginErrorCode.AUTH_REQUIRED
         _favoriteSheet.value =
-            _favoriteSheet.value?.copy(
+            sheet.copy(
                 runningAction = null,
                 isLoading = false,
                 errorMessage = favoriteErrorMessage(error, authRequired),
                 authRequired = authRequired,
-                canRetryOptions = false,
+                preferred =
+                    sheet.options.find { it.id == sheet.selectedOptionId } ?: sheet.preferred,
+                options = emptyList(),
+                selectedOptionId = null,
             )
     }
 
