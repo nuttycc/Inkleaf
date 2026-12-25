@@ -245,7 +245,15 @@ class ReaderViewModel(
                         is SecurityException -> "没有权限读取该文件，可能已失效"
                         else -> e.message?.let { "打开漫画失败：$it" } ?: "打开漫画失败"
                     }
-                    ReaderUiState.Error(plainContentLoadError(message).recordFailure("Open local comic", e))
+                    val hint =
+                        if (
+                            !isPreview &&
+                                volume == null &&
+                                comic?.sourceType == BookSourceType.EXTERNAL_ARCHIVE
+                        ) {
+                            "$message。可在本地书库长按漫画，选择「重新选择原文件」。"
+                        } else message
+                    ReaderUiState.Error(plainContentLoadError(hint).recordFailure("Open local comic", e))
                 }
         }
     }

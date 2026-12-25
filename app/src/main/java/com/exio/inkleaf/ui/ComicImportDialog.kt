@@ -20,7 +20,6 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.exio.inkleaf.data.ComicRepository
-import com.exio.inkleaf.data.ReaderCache
 import com.exio.inkleaf.data.db.BookSourceType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +29,9 @@ import kotlinx.coroutines.withContext
 /** Activity-scoped so a second share or a configuration change cannot interrupt a running copy. */
 internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = ComicRepository(app)
-    val importHint get() = repo.archives.importHint
+    val importHint
+        get() = repo.archives.importHint
+
     private val prefs = app.getSharedPreferences("comic_import", Context.MODE_PRIVATE)
     private val waiting = ArrayDeque<Pair<List<Uri>, Boolean>>()
     var files by mutableStateOf(emptyList<Uri>())
@@ -141,18 +142,8 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
             for ((index, uri) in uris.withIndex()) {
                 try {
                     val comic =
-                        withContext(Dispatchers.IO) {
-                            if (useOriginal) {
-                                try {
-                                    repo
-                                        .openBook(repo.previewComic(uri).copy(id = Long.MIN_VALUE))
-                                        .close()
-                                } finally {
-                                    ReaderCache.wipeBook(getApplication(), Long.MIN_VALUE)
-                                }
-                                repo.addOrGetComic(uri).comic
-                            } else repo.importComic(uri).comic
-                        }
+                        if (useOriginal) repo.addOrGetComic(uri).comic
+                        else repo.importComic(uri).comic
                     lastId = comic.id
                     if (!useOriginal && comic.sourceType != BookSourceType.IMPORTED_ARCHIVE)
                         error("无法保存独立副本")

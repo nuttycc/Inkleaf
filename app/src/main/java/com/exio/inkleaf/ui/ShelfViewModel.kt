@@ -511,6 +511,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         "已保存独立副本，阅读记录和书签已保留"
     }
 
+    fun reconnectArchive(id: Long, uri: Uri) = manage {
+        try {
+            repo.addOrGetComic(uri, reconnectId = id)
+            "已重新关联原文件，阅读记录和书签已保留"
+        } catch (_: SecurityException) {
+            "无法长期访问所选文件，请先将它保存到可访问的文件夹"
+        }
+    }
+
     private suspend fun writeCopy(comic: ComicEntity, uri: Uri) {
         if (comic.sourceType == BookSourceType.CREATED_ALBUM)
             return albumExporter.exportToUri(comic.id, uri)

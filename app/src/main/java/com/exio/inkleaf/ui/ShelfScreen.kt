@@ -179,7 +179,7 @@ fun ShelfScreen(
     var reconnectId by rememberSaveable { mutableStateOf<Long?>(null) }
     val replacement =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            replaceId?.let { if (uri != null) viewModel.copyArchive(it, uri) }
+            replaceId?.let { if (uri != null) viewModel.reconnectArchive(it, uri) }
             replaceId = null
         }
     val exportTree =
@@ -1262,7 +1262,7 @@ private fun ComicActionSheetContent(
         if (comic.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
             if (!comic.isMissing)
                 InkleafActionListItem("转为独立副本", onCopy, supporting = "保存到设置中指定的位置，停止跟随原文件更新")
-            InkleafActionListItem("重新选择原文件", onReplace, supporting = "请选择同一本漫画。保存独立副本，保留进度和书签")
+            InkleafActionListItem("重新选择原文件", onReplace, supporting = "选择同一本漫画，继续使用原文件，保留进度和书签")
         } else if (comic.sourceType == BookSourceType.PDF_SERIES) {
             InkleafActionListItem(
                 "重新关联 PDF 文件夹",

@@ -22,6 +22,10 @@ interface ComicDao {
 
     @Query("SELECT * FROM comics WHERE uri = :uri") suspend fun getByUri(uri: String): ComicEntity?
 
+    // A relocated link or an owned document can have a stable fileKey unrelated to its current URI.
+    @Query("SELECT uri FROM comics WHERE folderId IS NULL AND uri LIKE 'content://%'")
+    suspend fun getStandaloneDocumentUris(): List<String>
+
     @Query("SELECT * FROM comics WHERE fileKey = :fileKey")
     suspend fun getByFileKey(fileKey: String): ComicEntity?
 
@@ -75,7 +79,9 @@ interface ComicDao {
     @Query("UPDATE comics SET onShelf = :value WHERE id = :id")
     suspend fun setOnShelf(id: Long, value: Boolean)
 
-    @Query("UPDATE comics SET onShelf = 1 WHERE folderId = :folderId AND isMissing = 0 AND onShelf = 0")
+    @Query(
+        "UPDATE comics SET onShelf = 1 WHERE folderId = :folderId AND isMissing = 0 AND onShelf = 0"
+    )
     suspend fun shelveFolder(folderId: Long): Int
 
     @Query("UPDATE comics SET updatedAt = :now WHERE id = :id")
