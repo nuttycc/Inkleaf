@@ -80,9 +80,12 @@ class InkleafApplication : Application(), ImageLoaderFactory {
         )
     }
     val pluginCatalog: PluginCatalog by lazy {
-        PluginCatalog(pluginRuntimeManager, pluginDescribeCache) { pluginId ->
-            sourceSessionHint.authRequired(pluginId)
-        }
+        PluginCatalog(
+            pluginRuntimeManager,
+            pluginDescribeCache,
+            sessionRevision = { sourceSessionHint.revision(it) },
+            onAuthRequired = { id, revision -> sourceSessionHint.authRequired(id, revision) },
+        )
     }
     val pluginBrowseRepository: PluginBrowseRepository by lazy {
         PluginBrowseRepository(File(cacheDir, "plugin-browse"), pluginCatalog::browse)

@@ -622,16 +622,17 @@ object PluginContentLimits {
 class PluginCatalog(
     private val runtimeManager: PluginRuntimeManager,
     private val describeCache: PluginDescribeCache? = null,
-    /** Told whenever a source answers that it needs a sign-in. */
-    private val onAuthRequired: suspend (pluginId: String) -> Unit = {},
+    private val sessionRevision: (pluginId: String) -> Long = { 0L },
+    private val onAuthRequired: suspend (pluginId: String, revision: Long) -> Unit = { _, _ -> },
 ) {
-    private suspend fun call(pluginId: String, method: String, params: JsonElement): JsonElement =
-        try {
+    private suspend fun call(pluginId: String, method: String, params: JsonElement): JsonElement {
+        val revision = sessionRevision(pluginId)
+        return try {
             runtimeManager.invoke(pluginId, method, params)
         } catch (error: PluginRpcException) {
             if (error.error.code == PluginErrorCode.AUTH_REQUIRED) {
                 try {
-                    onAuthRequired(pluginId)
+                    onAuthRequired(pluginId, revision)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (secondary: Exception) {
@@ -640,6 +641,7 @@ class PluginCatalog(
             }
             throw error
         }
+    }
 
     suspend fun describe(pluginId: String): PluginDescribeResponse {
         val result = runtimeManager.describe(pluginId)

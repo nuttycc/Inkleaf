@@ -1,5 +1,6 @@
 package com.exio.inkleaf.plugin
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +50,14 @@ internal class SourceSessionHint(
     private val checkSession: suspend (String) -> PluginSessionCheck,
 ) {
     private val writeLock = Mutex()
+    // A request may outlive logout and even a new login with the same display name.
+    private val revisions = ConcurrentHashMap<String, Long>()
+
+    fun revision(pluginId: String): Long = revisions[pluginId] ?: 0L
+
+    private fun advance(pluginId: String) {
+        revisions[pluginId] = revision(pluginId) + 1
+    }
 
     fun observe(pluginId: String): Flow<PluginSessionState> = store.observe(pluginId)
 
@@ -62,17 +71,25 @@ internal class SourceSessionHint(
         action: PluginActionDescriptor,
         result: JsonElement,
     ) {
+        if (
+            action.kind !in PluginActionKind.signInKinds &&
+                action.kind !in PluginActionKind.signOutKinds
+        )
+            return
         writeLock.withLock {
             val current = store.read(pluginId)
             persist(pluginId, current, sessionStateAfterAction(current, action, result))
+            advance(pluginId)
         }
     }
 
     /** The source answered that it needs a sign-in, so a recorded session is no longer live. */
-    suspend fun authRequired(pluginId: String) {
+    suspend fun authRequired(pluginId: String, requestRevision: Long) {
         writeLock.withLock {
+            if (revision(pluginId) != requestRevision) return
             val current = store.read(pluginId)
             if (current.signedIn) persist(pluginId, current, PluginSessionState(expired = true))
+            advance(pluginId)
         }
     }
 
@@ -82,7 +99,7 @@ internal class SourceSessionHint(
      * network failure proves nothing, so the hint stays untouched.
      */
     suspend fun reconcile(pluginId: String) {
-        val before = store.read(pluginId)
+        val before = revision(pluginId)
         val check =
             try {
                 checkSession(pluginId)
@@ -92,10 +109,8 @@ internal class SourceSessionHint(
                 return
             }
         writeLock.withLock {
+            if (revision(pluginId) != before) return
             val current = store.read(pluginId)
-            // A login or sign-out may have landed while the check was in flight; its result is
-            // newer.
-            if (current != before) return
             val next =
                 if (check.signedIn) {
                     PluginSessionState(signedIn = true, account = check.account ?: current.account)
@@ -103,12 +118,16 @@ internal class SourceSessionHint(
                     PluginSessionState(expired = current.signedIn || current.expired)
                 }
             persist(pluginId, current, next)
+            if (next != current) advance(pluginId)
         }
     }
 
     /** Clears the stored session as part of the source uninstall and reset contract. */
     suspend fun clear(pluginId: String) {
-        writeLock.withLock { store.clear(pluginId) }
+        writeLock.withLock {
+            store.clear(pluginId)
+            advance(pluginId)
+        }
     }
 
     private suspend fun persist(
