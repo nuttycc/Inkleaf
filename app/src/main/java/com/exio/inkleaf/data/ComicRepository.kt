@@ -318,6 +318,16 @@ class ComicRepository(context: Context) {
                     existing?.inUserFolder == true &&
                         ComicIdentity.safKey(existing.uri.toUri()) == fileKey
                 ) {
+                    // A grant for the picked URI does not restore access to the saved tree URI.
+                    val actual =
+                        checkNotNull(archives.contentKey(existing)) { "无法访问原副本，请重新授权文件夹或选择恢复独立副本" }
+                    check(
+                        existing.archiveContentKey == null || existing.archiveContentKey == actual
+                    ) {
+                        "所选文件与原副本不一致，已保留原记录"
+                    }
+                    if (existing.archiveContentKey == null)
+                        dao.rememberArchiveContentKey(existing.id, existing.uri, actual)
                     return@withLock db.withTransaction { existingComicOutcome(existing) }
                 }
                 check(existing == null || existing.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
@@ -493,10 +503,9 @@ class ComicRepository(context: Context) {
                 try {
                     val key = copyImportedComic(uri, staged, null)
                     val count = validateAndCloseArchive(ComicBook.openOwned(staged), book)
-                    // Converted links retain their document key. Also require their original page
-                    // count.
+                    // A pre-v22 conversion may be unavailable before its first digest is recorded.
                     check(
-                        if (book.fileKey.startsWith("archive:")) key == book.fileKey
+                        if (book.archiveContentKey != null) key == book.archiveContentKey
                         else count == book.pageCount
                     ) {
                         "所选文件与原副本不一致，已保留原记录"
@@ -507,7 +516,7 @@ class ComicRepository(context: Context) {
                         try {
                             db.withTransaction {
                                 archives.excludeRetainedFile(book)
-                                dao.updateImportedIdentity(id, saved.uri, book.sourceType, count)
+                                dao.updateImportedIdentity(id, saved.uri, key, count)
                             }
                         } catch (error: Throwable) {
                             saved.rollback()
@@ -549,7 +558,12 @@ class ComicRepository(context: Context) {
                     val pageCount = validateAndCloseArchive(ComicBook.openOwned(staged), target)
                     if (target == null && match?.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
                         // Providers may reuse a document URI for different downloads.
-                        if (archives.contentKey(match) == key) {
+                        if (
+                            (match.archiveContentKey == null || match.archiveContentKey == key) &&
+                                archives.contentKey(match) == key
+                        ) {
+                            if (match.archiveContentKey == null)
+                                dao.rememberArchiveContentKey(match.id, match.uri, key)
                             return@withLock db.withTransaction { existingComicOutcome(match) }
                         }
                     }
@@ -573,6 +587,7 @@ class ComicRepository(context: Context) {
                             try {
                                 saveImportedComic(
                                     fileKey,
+                                    key,
                                     saved.uri,
                                     source.title,
                                     pageCount,
@@ -596,6 +611,7 @@ class ComicRepository(context: Context) {
 
     private suspend fun saveImportedComic(
         fileKey: String,
+        contentKey: String,
         uri: String,
         title: String,
         pageCount: Int,
@@ -613,13 +629,14 @@ class ComicRepository(context: Context) {
                             pageCount = pageCount,
                             addedAt = System.currentTimeMillis(),
                             sourceType = BookSourceType.IMPORTED_ARCHIVE,
+                            archiveContentKey = contentKey,
                         )
                     )
                 check(id > 0) { "漫画已存在，请重新选择" }
                 return@withTransaction AddComicOutcome.Added(checkNotNull(dao.getById(id)))
             }
             if (shelve) dao.setOnShelf(current.id, true)
-            dao.updateImportedIdentity(current.id, uri, BookSourceType.IMPORTED_ARCHIVE, pageCount)
+            dao.updateImportedIdentity(current.id, uri, contentKey, pageCount)
             val updated = checkNotNull(dao.getById(current.id))
             when {
                 !current.onShelf && updated.onShelf -> AddComicOutcome.Added(updated)
@@ -663,6 +680,20 @@ class ComicRepository(context: Context) {
 
     /** 首次成功打开后回填真实页数和封面；Room Flow 会自动刷新书架 */
     suspend fun backfillMetadata(comic: ComicEntity, volume: ComicVolume) {
+        if (
+            comic.sourceType == BookSourceType.IMPORTED_ARCHIVE &&
+                comic.archiveContentKey == null &&
+                volume is ZipComicVolume
+        ) {
+            // Use the opened bytes once for pre-v22 converted links. Eviction can race this read.
+            val key =
+                try {
+                    archiveKey(volume.archiveFile)
+                } catch (_: IOException) {
+                    null
+                }
+            if (key != null) dao.rememberArchiveContentKey(comic.id, comic.uri, key)
+        }
         val needCover = comic.coverPath == null || !File(comic.coverPath).exists()
         val cover =
             if (needCover) {
@@ -1097,7 +1128,7 @@ class ComicRepository(context: Context) {
                     it.uri.startsWith("content://") && !it.uri.contains("/tree/")
                 }
             for (book in copies + links) {
-                val missing = !archiveReadable(book)
+                val missing = !archiveReadable(book, verifyContent = book.isMissing)
                 if (missing != book.isMissing) {
                     dao.setMissing(listOf(book.id), missing)
                     if (missing) markedMissing++ else restored++
@@ -1231,11 +1262,15 @@ class ComicRepository(context: Context) {
             candidates.filterTo(linkedSetOf()) { id -> !isReadable(uris[id].orEmpty()) }
         }
 
-    private suspend fun archiveReadable(book: ComicEntity) =
+    private suspend fun archiveReadable(book: ComicEntity, verifyContent: Boolean = true) =
         withContext(Dispatchers.IO) {
-            if (book.sourceType == BookSourceType.IMPORTED_ARCHIVE && !book.inUserFolder)
-                archives.privateFile(book.fileKey).isFile
-            else isReadable(book.uri)
+            when {
+                book.sourceType != BookSourceType.IMPORTED_ARCHIVE -> isReadable(book.uri)
+                verifyContent && book.archiveContentKey != null ->
+                    archives.contentKey(book) == book.archiveContentKey
+                book.inUserFolder -> isReadable(book.uri)
+                else -> archives.privateFile(book.fileKey).isFile
+            }
         }
 
     internal suspend fun checkFailedOpen(book: ComicEntity) {

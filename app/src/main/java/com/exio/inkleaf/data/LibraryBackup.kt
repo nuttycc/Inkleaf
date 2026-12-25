@@ -103,7 +103,11 @@ internal class LibraryBackup(private val app: InkleafApplication) {
 
     private val storage = ArchiveStorage(app)
 
-    private data class Payload(val length: Long?, val key: String?, val open: () -> InputStream)
+    private data class Payload(
+        val length: Long?,
+        val archive: ComicEntity?,
+        val open: () -> InputStream,
+    )
 
     private suspend fun capture(): Pair<LibrarySnapshot, List<Payload>> {
         val comics = db.comicDao().observeAll().first()
@@ -160,9 +164,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         times[comic.id] = file.lastModified()
                         file.length()
                     }
-                Payload(length, comic.fileKey.takeIf { it.startsWith("archive:") }) {
-                    storage.read(comic)
-                }
+                Payload(length, comic) { storage.read(comic) }
             }
         val files =
             pages.map { resolveAlbumPageFile(app.filesDir, it.relativePath) } +
@@ -240,17 +242,24 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         files.forEachIndexed { index, file ->
                             progress("正在备份文件 ${index + 1} / ${files.size}")
                             zip.putNextEntry(ZipEntry("data/$index"))
-                            val digest = file.key?.let { MessageDigest.getInstance("SHA-256") }
+                            val archive = file.archive
+                            val digest = archive?.let { MessageDigest.getInstance("SHA-256") }
                             val bytes = file.open().use { copyBounded(it, zip, remaining, digest) }
                             check(bytes > 0 && (file.length == null || bytes == file.length)) {
                                 "备份时文件发生变化，请丢弃未完成的备份并重试"
                             }
-                            if (digest != null)
+                            if (archive != null && digest != null) {
+                                val key = "archive:${ReaderPageCacheKey.hex(digest.digest())}"
                                 check(
-                                    "archive:${ReaderPageCacheKey.hex(digest.digest())}" == file.key
+                                    archive.archiveContentKey == null ||
+                                        archive.archiveContentKey == key
                                 ) {
                                     "独立副本的内容已变化，请检查文件并丢弃未完成的备份"
                                 }
+                                if (archive.archiveContentKey == null)
+                                    db.comicDao()
+                                        .rememberArchiveContentKey(archive.id, archive.uri, key)
+                            }
                             remaining -= bytes
                             zip.closeEntry()
                         }
@@ -339,19 +348,27 @@ internal class LibraryBackup(private val app: InkleafApplication) {
 
     // A converted link may keep its original document key. That key alone cannot identify
     // the same book on another device. Only reuse it when the two copies agree byte for byte.
-    private data class ArchiveTarget(val key: String, val recoverPrivately: Boolean = false)
+    private data class ArchiveTarget(
+        val key: String,
+        val contentKey: String,
+        val recoverPrivately: Boolean = false,
+    )
 
     private suspend fun resolveArchiveKey(original: String, content: String): ArchiveTarget {
         if (original != content) {
             val legacy = db.comicDao().getByFileKey(original)
             if (legacy?.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
-                if (storage.contentKey(legacy) == content) return ArchiveTarget(original)
+                if (
+                    (legacy.archiveContentKey == null || legacy.archiveContentKey == content) &&
+                        storage.contentKey(legacy) == content
+                )
+                    return ArchiveTarget(original, content)
             }
         }
         val local = db.comicDao().getByFileKey(content)
         if (local?.inUserFolder == true) {
             val actual = storage.contentKey(local)
-            if (actual == content) return ArchiveTarget(content)
+            if (actual == content) return ArchiveTarget(content, content)
             check(actual == null) { "自选文件夹中的《${local.title}》与备份内容不一致，已保留原文件" }
         }
         val owned = storage.privateFile(content)
@@ -359,7 +376,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
             "已有副本与备份内容不一致，已保留原文件"
         }
         // The content key matches the verified payload. Never write to an inaccessible tree.
-        return ArchiveTarget(content, recoverPrivately = local?.inUserFolder == true)
+        return ArchiveTarget(content, content, recoverPrivately = local?.inUserFolder == true)
     }
 
     private suspend fun merge(
@@ -482,7 +499,10 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                     }
                 for (original in snapshot.comics) {
                     val target = resolved[original.id]
-                    val comic = target?.let { original.copy(fileKey = it.key) } ?: original
+                    val comic =
+                        target?.let {
+                            original.copy(fileKey = it.key, archiveContentKey = it.contentKey)
+                        } ?: original
                     require(
                         comic.id > 0 &&
                             comic.fileKey.isNotBlank() &&
@@ -522,7 +542,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                     dao.updateImportedIdentity(
                                         existing.id,
                                         Uri.fromFile(file).toString(),
-                                        existing.sourceType,
+                                        checkNotNull(comic.archiveContentKey),
                                         existing.pageCount,
                                     )
                                     recovered += existing

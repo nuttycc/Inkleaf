@@ -186,7 +186,9 @@ internal class ArchiveStorage(private val context: Context) {
                                     staged.outputStream().use { archiveKey(input, it) }
                                 }
                             } else archiveKey(source)
-                        check(!comic.fileKey.startsWith("archive:") || comic.fileKey == digest) {
+                        check(
+                            comic.archiveContentKey == null || comic.archiveContentKey == digest
+                        ) {
                             "副本内容已变化"
                         }
                         ComicBook.openOwned(source).close()
@@ -198,7 +200,7 @@ internal class ArchiveStorage(private val context: Context) {
                                     dao.updateImportedIdentity(
                                         comic.id,
                                         saved.uri,
-                                        comic.sourceType,
+                                        digest,
                                         comic.pageCount,
                                     )
                                 }

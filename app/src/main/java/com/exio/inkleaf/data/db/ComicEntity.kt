@@ -14,6 +14,8 @@ import androidx.room.PrimaryKey
             Index(value = ["fileKey"], unique = true),
             Index(value = ["uri"], unique = true),
             Index(value = ["groupId"]),
+            // Two independently linked books can be converted from identical files.
+            Index(value = ["archiveContentKey"]),
         ],
 )
 @kotlinx.serialization.Serializable
@@ -40,4 +42,6 @@ data class ComicEntity(
     val isDraft: Boolean = false,
     @ColumnInfo(defaultValue = "1") val onShelf: Boolean = true,
     @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0,
+    /** Local digest of the owned bytes. Backups recompute this from the payload on restore. */
+    @kotlinx.serialization.Transient val archiveContentKey: String? = null,
 )

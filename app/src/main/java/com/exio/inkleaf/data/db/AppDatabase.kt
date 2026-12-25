@@ -28,7 +28,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // v19: preserve every existing shelf entry. Only future discoveries start off the shelf.
     // v20 tracks unread additions by PDF file, independently of the book's last read time.
     // v21 preserves PDF bookmark and history identities when a series changes document providers.
-    version = 21,
+    // v22 keeps the digest of converted archives separate from their original library identity.
+    version = 22,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -72,6 +73,7 @@ abstract class AppDatabase : RoomDatabase() {
                                 MIGRATION_18_19,
                                 MIGRATION_19_20,
                                 MIGRATION_20_21,
+                                MIGRATION_21_22,
                             )
                             .fallbackToDestructiveMigrationFrom(
                                 dropAllTables = true,
@@ -80,6 +82,21 @@ abstract class AppDatabase : RoomDatabase() {
                             .build()
                             .also { instance = it }
                 }
+
+        private val MIGRATION_21_22 =
+            object : Migration(21, 22) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE comics ADD COLUMN archiveContentKey TEXT")
+                    // No file or provider I/O during upgrade. Converted links are pinned lazily.
+                    db.execSQL(
+                        "UPDATE comics SET archiveContentKey = fileKey " +
+                            "WHERE sourceType = 'IMPORTED_ARCHIVE' AND fileKey GLOB 'archive:*'"
+                    )
+                    db.execSQL(
+                        "CREATE INDEX index_comics_archiveContentKey ON comics (archiveContentKey)"
+                    )
+                }
+            }
 
         private val MIGRATION_20_21 =
             object : Migration(20, 21) {

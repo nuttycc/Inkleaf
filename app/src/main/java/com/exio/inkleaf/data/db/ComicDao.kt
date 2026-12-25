@@ -103,14 +103,17 @@ interface ComicDao {
     suspend fun updateIdentity(id: Long, uri: String, fileKey: String)
 
     @Query(
-        "UPDATE comics SET uri = :uri, sourceType = :sourceType, folderId = NULL, isMissing = 0, pageCount = :pageCount WHERE id = :id"
+        """UPDATE comics SET uri = :uri, sourceType = 'IMPORTED_ARCHIVE', archiveContentKey = :contentKey,
+               folderId = NULL, isMissing = 0, pageCount = :pageCount WHERE id = :id"""
     )
-    suspend fun updateImportedIdentity(
-        id: Long,
-        uri: String,
-        sourceType: BookSourceType,
-        pageCount: Int,
+    suspend fun updateImportedIdentity(id: Long, uri: String, contentKey: String, pageCount: Int)
+
+    @Query(
+        """UPDATE comics SET archiveContentKey = :contentKey
+           WHERE id = :id AND uri = :uri AND sourceType = 'IMPORTED_ARCHIVE'
+           AND archiveContentKey IS NULL"""
     )
+    suspend fun rememberArchiveContentKey(id: Long, uri: String, contentKey: String)
 
     @Query(
         """UPDATE comics SET
