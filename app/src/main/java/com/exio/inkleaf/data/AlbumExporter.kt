@@ -29,17 +29,19 @@ class AlbumExporter(context: Context) {
     private val comicDao = database.comicDao()
     private val albumPageDao = database.albumPageDao()
 
-    suspend fun exportToUri(comicId: Long, uri: Uri) = albumFileMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val album = loadAlbum(comicId)
-            try {
-                appContext.contentResolver.openOutputStream(uri)?.use { output ->
-                    writeCbz(output, album.title, album.coverPageId, album.pages, ::openPage)
-                } ?: throw IOException("无法打开导出文件")
-            } catch (error: Throwable) {
-                runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, uri) }
-                throw error
+    suspend fun exportToUri(comicId: Long, uri: Uri) {
+        try {
+            albumFileMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    val album = loadAlbum(comicId)
+                    appContext.contentResolver.openOutputStream(uri)?.use { output ->
+                        writeCbz(output, album.title, album.coverPageId, album.pages, ::openPage)
+                    } ?: throw IOException("无法打开导出文件")
+                }
             }
+        } catch (error: Throwable) {
+            runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, uri) }
+            throw error
         }
     }
 

@@ -527,30 +527,29 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
     private suspend fun writeCopy(comic: ComicEntity, uri: Uri) {
         if (comic.sourceType == BookSourceType.CREATED_ALBUM)
             return albumExporter.exportToUri(comic.id, uri)
-        check(comic.sourceType == BookSourceType.IMPORTED_ARCHIVE)
-        val resolver = getApplication<Application>().contentResolver
-        repo.archives.read(comic).use { input ->
-            checkNotNull(resolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
-        }
+        repo.archives.exportCopy(comic, uri)
     }
 
     fun exportCopies(tree: Uri) = manage {
         val directory = checkNotNull(DocumentFile.fromTreeUri(getApplication(), tree))
         val list = shelfState.value?.library.orEmpty().map { it.comic }.filter { it.appOwned }
         var count = 0
+        var firstFailure: String? = null
         for (comic in list) {
-            val file =
-                directory.createFile(AlbumExporter.CBZ_MIME_TYPE, fileNameForTitle(comic.title))
-                    ?: continue
             try {
+                val file =
+                    directory.createFile(AlbumExporter.CBZ_MIME_TYPE, fileNameForTitle(comic.title))
+                        ?: error("无法创建导出文件")
                 writeCopy(comic, file.uri)
                 count++
-            } catch (e: Exception) {
-                file.delete()
-                if (e is CancellationException) throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (firstFailure == null) firstFailure = comic.title
             }
         }
-        "已导出 $count / ${list.size} 本漫画"
+        val summary = "已导出 $count / ${list.size} 本漫画"
+        if (firstFailure == null) summary else "$summary，请检查《$firstFailure》的副本和导出位置"
     }
 
     fun removeOnlineComic(record: OnlineComicRecord) {
@@ -600,6 +599,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
                         writeCopy(checkNotNull(repo.getComic(comicId)), uri)
                     }
                     showMessage("已保存《$title》")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     showMessage(e.message?.let { "保存失败：$it" } ?: "保存失败")
                 }

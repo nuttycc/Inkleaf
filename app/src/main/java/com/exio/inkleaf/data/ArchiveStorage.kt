@@ -115,6 +115,38 @@ internal class ArchiveStorage(private val context: Context) {
             null
         }
 
+    /** Both export actions supply a newly created document. */
+    suspend fun exportCopy(source: ComicEntity, destination: Uri) {
+        if (source.inUserFolder) {
+            check(ComicIdentity.safKey(source.uri.toUri()) != ComicIdentity.safKey(destination)) {
+                "导出位置与原副本相同，请选择其他位置"
+            }
+        }
+        try {
+            ComicRepository.syncMutex.withLock {
+                val comic = checkNotNull(dao.getById(source.id)) { "副本已移除，请返回书库重试" }
+                check(
+                    comic.sourceType == BookSourceType.IMPORTED_ARCHIVE && comic.uri == source.uri
+                ) {
+                    "副本位置已变化，请返回书库重试"
+                }
+                val key =
+                    read(comic).use { input ->
+                        checkNotNull(resolver.openOutputStream(destination, "wt")) { "无法写入所选位置" }
+                            .use { archiveKey(input, it) }
+                    }
+                check(comic.archiveContentKey == null || comic.archiveContentKey == key) {
+                    "《${comic.title}》的副本内容已变化，请检查原文件"
+                }
+                if (comic.archiveContentKey == null)
+                    dao.rememberArchiveContentKey(comic.id, comic.uri, key)
+            }
+        } catch (error: Throwable) {
+            runCatching { DocumentsContract.deleteDocument(resolver, destination) }
+            throw error
+        }
+    }
+
     data class CopyMatch(val comic: ComicEntity, val available: Boolean)
 
     /** Called under syncMutex. A provider's document ID alone is never proof of ownership. */
