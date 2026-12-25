@@ -118,8 +118,13 @@ internal class ArchiveStorage(private val context: Context) {
     /** Only files allocated by this operation may be removed if its database write fails. */
     class Published(val uri: String, val rollback: () -> Unit)
 
-    suspend fun publish(staged: File, title: String, fileKey: String, digest: String): Published {
-        val root = tree
+    suspend fun publish(
+        staged: File,
+        title: String,
+        fileKey: String,
+        digest: String,
+        root: Uri? = tree,
+    ): Published {
         if (root == null) {
             val target = privateFile(fileKey)
             val uri = Uri.fromFile(target).toString()

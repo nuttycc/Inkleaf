@@ -275,7 +275,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         scanJob =
             viewModelScope.launch {
                 _scanState.value = ScanState(isScanning = true, isManual = manual)
-                val result = repo.syncAllFolders()
+                val result = repo.syncAllFolders(checkStandalone = manual)
                 val problems = result.failedFolders + result.warnings
                 _scanState.value =
                     ScanState(
@@ -511,7 +511,11 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         "已保存独立副本，阅读记录和书签已保留"
     }
 
-    fun reconnectArchive(id: Long, uri: Uri) = manage {
+    fun reconnectArchive(id: Long, uri: Uri, restoreCopy: Boolean) = manage {
+        if (restoreCopy) {
+            repo.restoreCopy(id, uri)
+            return@manage "已在应用内恢复副本，阅读记录和书签已保留"
+        }
         try {
             repo.addOrGetComic(uri, reconnectId = id)
             "已重新关联原文件，阅读记录和书签已保留"

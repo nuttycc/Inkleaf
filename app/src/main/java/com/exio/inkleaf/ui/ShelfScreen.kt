@@ -177,10 +177,11 @@ fun ShelfScreen(
     var searching by rememberSaveable(library) { mutableStateOf(false) }
     var showLibraryOptions by remember { mutableStateOf(false) }
     var replaceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var restoreCopy by rememberSaveable { mutableStateOf(false) }
     var reconnectId by rememberSaveable { mutableStateOf<Long?>(null) }
     val replacement =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            replaceId?.let { if (uri != null) viewModel.reconnectArchive(it, uri) }
+            replaceId?.let { if (uri != null) viewModel.reconnectArchive(it, uri, restoreCopy) }
             replaceId = null
         }
     val exportTree =
@@ -731,6 +732,7 @@ fun ShelfScreen(
                 onReplace = {
                     pendingAction = null
                     replaceId = comic.id
+                    restoreCopy = comic.sourceType == BookSourceType.IMPORTED_ARCHIVE
                     replacement.launch(LibraryScanner.COMIC_PICKER_MIME_TYPES)
                 },
                 onReconnect = {
@@ -1277,7 +1279,14 @@ private fun ComicActionSheetContent(
                 supporting = "选择原文件夹或搬移后的完整目录，保留进度和书签",
             )
         } else if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
-            InkleafActionListItem("导出独立副本", onSaveAlbum, supporting = "选择保存位置，卸载应用后仍可保留")
+            if (comic.isMissing) {
+                InkleafActionListItem(
+                    "恢复独立副本",
+                    onReplace,
+                    supporting = "选择同一份 ZIP 或 CBZ，恢复到应用内。原位置的文件会保留。",
+                )
+                if (comic.inUserFolder) InkleafInfoListItem("也可以在设置中重新授权原文件夹，再下拉刷新书库。")
+            } else InkleafActionListItem("导出独立副本", onSaveAlbum, supporting = "选择保存位置，卸载应用后仍可保留")
         }
         if (isAlbum) {
             InkleafActionListItem(

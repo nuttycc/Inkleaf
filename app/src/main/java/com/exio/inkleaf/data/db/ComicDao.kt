@@ -26,6 +26,11 @@ interface ComicDao {
     @Query("SELECT uri FROM comics WHERE folderId IS NULL AND uri LIKE 'content://%'")
     suspend fun getStandaloneDocumentUris(): List<String>
 
+    @Query(
+        "SELECT * FROM comics WHERE folderId IS NULL AND sourceType = :type AND (:allBooks OR isMissing = 1)"
+    )
+    suspend fun standaloneArchives(type: BookSourceType, allBooks: Boolean): List<ComicEntity>
+
     @Query("SELECT * FROM comics WHERE fileKey = :fileKey")
     suspend fun getByFileKey(fileKey: String): ComicEntity?
 

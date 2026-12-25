@@ -245,14 +245,13 @@ class ReaderViewModel(
                         is SecurityException -> "没有权限读取该文件，可能已失效"
                         else -> e.message?.let { "打开漫画失败：$it" } ?: "打开漫画失败"
                     }
-                    val hint =
-                        if (
-                            !isPreview &&
-                                volume == null &&
-                                comic?.sourceType == BookSourceType.EXTERNAL_ARCHIVE
-                        ) {
-                            "$message。可在本地书库长按漫画，选择「重新选择原文件」。"
-                        } else message
+                    val failed = comic?.takeIf { !isPreview && volume == null }
+                    if (failed != null) applicationScope.launch { repo.checkFailedOpen(failed) }
+                    val hint = when (failed?.sourceType) {
+                        BookSourceType.EXTERNAL_ARCHIVE -> "$message。可在本地书库长按漫画，选择「重新选择原文件」。"
+                        BookSourceType.IMPORTED_ARCHIVE -> "$message。可下拉刷新本地书库，长按失效漫画选择「恢复独立副本」。"
+                        else -> message
+                    }
                     ReaderUiState.Error(plainContentLoadError(hint).recordFailure("Open local comic", e))
                 }
         }

@@ -480,6 +480,49 @@ class ComicRepository(context: Context) {
     internal suspend fun importPreview(comic: ComicEntity, volume: ComicVolume): AddComicOutcome =
         importArchive(comic, replaceId = null, preview = (volume as? ZipComicVolume)?.archiveFile)
 
+    /** An unavailable destination must not prevent recovery from an exported CBZ. */
+    internal suspend fun restoreCopy(id: Long, uri: Uri) =
+        withContext(Dispatchers.IO) {
+            syncMutex.withLock {
+                val book = checkNotNull(dao.getById(id)) { "漫画已移除" }
+                check(book.sourceType == BookSourceType.IMPORTED_ARCHIVE && book.isMissing) {
+                    "副本状态已变化，请返回书库重试"
+                }
+                val staged = File(appContext.filesDir, "imported/restore.tmp")
+                staged.parentFile?.mkdirs()
+                try {
+                    val key = copyImportedComic(uri, staged, null)
+                    val count = validateAndCloseArchive(ComicBook.openOwned(staged), book)
+                    // Converted links retain their document key. Also require their original page
+                    // count.
+                    check(
+                        if (book.fileKey.startsWith("archive:")) key == book.fileKey
+                        else count == book.pageCount
+                    ) {
+                        "所选文件与原副本不一致，已保留原记录"
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val saved = archives.publish(staged, book.title, book.fileKey, key, root = null)
+                    withContext(NonCancellable) {
+                        try {
+                            db.withTransaction {
+                                archives.excludeRetainedFile(book)
+                                dao.updateImportedIdentity(id, saved.uri, book.sourceType, count)
+                            }
+                        } catch (error: Throwable) {
+                            saved.rollback()
+                            throw error
+                        }
+                        ReaderCache.wipeBook(appContext, id)
+                        if (book.inUserFolder)
+                            archives.releaseIfUnused(book.uri.toUri().archiveTree())
+                    }
+                } finally {
+                    staged.delete()
+                }
+            }
+        }
+
     private suspend fun importArchive(
         source: ComicEntity,
         replaceId: Long?,
@@ -787,9 +830,11 @@ class ComicRepository(context: Context) {
      * SecurityException（树权限拿不到）原样上抛，由调用方提示用户
      */
     suspend fun addFolderAndSync(treeUri: Uri): AddFolderOutcome {
-        if (!addFolder(treeUri)) return AddFolderOutcome.Duplicate
+        val added = addFolder(treeUri)
         val result = syncAllFolders()
         backfillCovers()
+        if (!added && result.restored == 0 && result.added == 0 && result.failedFolders.isEmpty())
+            return AddFolderOutcome.Duplicate
         return AddFolderOutcome.Added(result)
     }
 
@@ -1010,7 +1055,7 @@ class ComicRepository(context: Context) {
      * 进程级锁串行化并发调用（Repository 随处构造，多个 ViewModel 可能 同时发起扫描）：两次扫描从同一快照各算一遍"新书"会重复插入； 排队的那次等到锁后跑的是无变化的空
      * diff，几乎零成本
      */
-    suspend fun syncAllFolders(): ScanResult =
+    suspend fun syncAllFolders(checkStandalone: Boolean = false): ScanResult =
         syncMutex.withLock {
             var added = 0
             var markedMissing = 0
@@ -1042,6 +1087,20 @@ class ComicRepository(context: Context) {
                         alreadyInLibrary += partial.alreadyInLibrary
                         failed += partial.failedFolders
                     }
+                }
+            }
+            // Probe individual documents only on demand or to recover a previously broken link.
+            // Never reattach a deliberately detached folder or a backup placeholder by probing it.
+            val copies = dao.standaloneArchives(BookSourceType.IMPORTED_ARCHIVE, checkStandalone)
+            val links =
+                dao.standaloneArchives(BookSourceType.EXTERNAL_ARCHIVE, checkStandalone).filter {
+                    it.uri.startsWith("content://") && !it.uri.contains("/tree/")
+                }
+            for (book in copies + links) {
+                val missing = !archiveReadable(book)
+                if (missing != book.isMissing) {
+                    dao.setMissing(listOf(book.id), missing)
+                    if (missing) markedMissing++ else restored++
                 }
             }
             ScanResult(
@@ -1113,7 +1172,7 @@ class ComicRepository(context: Context) {
                 dao.updateIdentity(update.id, update.uri, update.fileKey)
             }
             if (diff.restored.isNotEmpty()) {
-                dao.setMissing(diff.restored, false)
+                diff.restored.chunked(SQLITE_MAX_VARIABLES).forEach { dao.setMissing(it, false) }
                 restored += diff.restored.size
             }
 
@@ -1155,7 +1214,7 @@ class ComicRepository(context: Context) {
 
             // 库里有、扫描里没有、而且确实打不开 → 标记失效（保留进度，文件回来可恢复）
             if (unreadable.isNotEmpty()) {
-                dao.setMissing(unreadable.toList(), true)
+                unreadable.chunked(SQLITE_MAX_VARIABLES).forEach { dao.setMissing(it, true) }
             }
 
             ScanResult(added, unreadable.size, restored, diff.alreadyInLibrary, emptyList())
@@ -1171,6 +1230,27 @@ class ComicRepository(context: Context) {
             val uris = existing.associate { it.id to it.uri }
             candidates.filterTo(linkedSetOf()) { id -> !isReadable(uris[id].orEmpty()) }
         }
+
+    private suspend fun archiveReadable(book: ComicEntity) =
+        withContext(Dispatchers.IO) {
+            if (book.sourceType == BookSourceType.IMPORTED_ARCHIVE && !book.inUserFolder)
+                archives.privateFile(book.fileKey).isFile
+            else isReadable(book.uri)
+        }
+
+    internal suspend fun checkFailedOpen(book: ComicEntity) {
+        if (
+            book.sourceType != BookSourceType.IMPORTED_ARCHIVE &&
+                book.sourceType != BookSourceType.EXTERNAL_ARCHIVE
+        )
+            return
+        if (archiveReadable(book)) return
+        syncMutex.withLock {
+            val current = dao.getById(book.id) ?: return@withLock
+            if (current.uri == book.uri && !current.isMissing && !archiveReadable(current))
+                dao.setMissing(listOf(current.id), true)
+        }
+    }
 
     private fun isReadable(uri: String): Boolean =
         uri.isNotEmpty() &&
