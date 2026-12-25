@@ -5,9 +5,7 @@ import com.exio.inkleaf.data.db.ChapterEntity
 /**
  * 一次章节扫描 diff 的纯计算结果。落库由 [ChapterDao.applyDiff] 在一个事务里完成。
  *
- * 设计要点：fileKey 是章节的稳定身份，chapterIndex 仅是展示顺序。因此 diff 以 fileKey 匹配同章节——索引/标题变化走"更新"而非"删除+新增"，从而保留该章节
-     * 已回填的 pageCount 等字段。PDF 阅读进度写入时按 fileKey 解析，漫画表里的
-     * lastReadChapterIndex 则在重排后单独映射，避免索引变化造成进度错位。
+ * 普通扫描按 fileKey 匹配。重新关联可改变 fileKey，但保留章节主键和书签使用的 pageToken。 chapterIndex 仅代表展示顺序，重排后按章节主键映射阅读进度。
  */
 data class ChapterDiff(
     val toInsert: List<ChapterEntity>,
@@ -39,9 +37,13 @@ object ChapterSync {
         comicId: Long,
         titleOf: (String) -> String,
         completeScan: Boolean = true,
+        reconnect: Boolean = false,
     ): ChapterDiff {
-        val existingByKey = existing.associateBy { it.fileKey }
-        val scannedKeys = scanned.map { it.fileKey }.toSet()
+        require(!reconnect || completeScan)
+        val existingByKey =
+            if (reconnect && existing.isNotEmpty()) matchRelocated(existing, scanned)
+            else existing.associateBy { it.fileKey }
+        val matchedIds = scanned.mapNotNullTo(mutableSetOf()) { existingByKey[it.fileKey]?.id }
         val titles = buildChapterTitles(scanned, titleOf)
 
         val toInsert = mutableListOf<ChapterEntity>()
@@ -64,6 +66,7 @@ object ChapterSync {
                         size = pdf.size,
                         lastModified = pdf.lastModified,
                         isNew = existing.isNotEmpty(),
+                        pageToken = BookmarkPageIdentity.pdfToken(pdf.fileKey),
                     )
                 )
             } else {
@@ -75,12 +78,14 @@ object ChapterSync {
                     cur.copy(
                         chapterIndex = if (completeScan) index else cur.chapterIndex,
                         uri = pdf.uri,
+                        fileKey = pdf.fileKey,
                         title = newTitle,
                         relativePath = pdf.relativePath,
                         mimeType = pdf.mimeType ?: cur.mimeType,
                         size = pdf.size ?: cur.size,
                         lastModified = pdf.lastModified ?: cur.lastModified,
                         pageCount = if (contentChanged) 0 else cur.pageCount,
+                        pageToken = cur.pageToken ?: BookmarkPageIdentity.pdfToken(cur.fileKey),
                     )
                 if (updated != cur) toUpdate.add(updated)
                 if (completeScan && cur.isMissing) toRestore.add(cur.id)
@@ -90,7 +95,7 @@ object ChapterSync {
         // 文件消失的章节：之前正常 → 标记失效（保留进度，文件回来可恢复）
         val toMarkMissing =
             if (completeScan) {
-                existing.filter { !it.isMissing && it.fileKey !in scannedKeys }.map { it.id }
+                existing.filter { !it.isMissing && it.id !in matchedIds }.map { it.id }
             } else {
                 emptyList()
             }
@@ -98,13 +103,64 @@ object ChapterSync {
         // 旧版按 chapterIndex 范围删是错的：重排后 dead 行的索引可能落在
         // 保留区间内，永远清不掉，还成为撞索引的来源）
         val toDelete =
-            if (completeScan) {
-                existing.filter { it.isMissing && it.fileKey !in scannedKeys }.map { it.id }
+            if (completeScan && !reconnect) {
+                existing.filter { it.isMissing && it.id !in matchedIds }.map { it.id }
             } else {
                 emptyList()
             }
 
         return ChapterDiff(toInsert, toUpdate, toRestore, toMarkMissing, toDelete)
+    }
+
+    /**
+     * Match stable document IDs first. A restored row only has its original token; a different
+     * provider needs a unique relative path on both sides and corroborating metadata. Do not let
+     * traversal order decide which of two similarly named files inherits a bookmark.
+     */
+    private fun matchRelocated(
+        existing: List<ChapterEntity>,
+        scanned: List<LibraryScanner.ScannedFile>,
+    ): Map<String, ChapterEntity> {
+        val byKey = existing.associateBy { it.fileKey }
+        val byToken = existing.associateBy { BookmarkPageIdentity.pdfToken(it) }
+        val matches = mutableMapOf<String, ChapterEntity>()
+        val claimed = mutableSetOf<Long>()
+        for (file in scanned) {
+            val direct = byKey[file.fileKey]
+            val original = byToken[BookmarkPageIdentity.pdfToken(file.fileKey)]
+            check(direct == null || original == null || direct.id == original.id) {
+                "PDF 章节身份冲突，请检查目录"
+            }
+            val chapter = direct ?: original ?: continue
+            check(claimed.add(chapter.id)) { "目录里有同一章的多个副本，请只保留一份后重试" }
+            check(direct != null || !metadataChanged(chapter.size, file.size)) {
+                "《${chapter.title}》的文件大小与原记录不符，请检查目录"
+            }
+            matches[file.fileKey] = chapter
+        }
+
+        val remaining =
+            existing.filter { it.id !in claimed }.groupBy { it.relativePath.lowercase() }
+        val candidates =
+            scanned.filter { it.fileKey !in matches }.groupBy { it.relativePath.lowercase() }
+        for ((path, chapters) in remaining) {
+            val files = candidates[path] ?: continue
+            check(chapters.size == 1 && files.size == 1) { "无法区分同名 PDF：$path，请核对文件夹" }
+            val chapter = chapters.single()
+            val file = files.single()
+            val sameSize = (chapter.size ?: 0) > 0 && chapter.size == file.size
+            val sameTime =
+                (chapter.lastModified ?: 0) > 0 && chapter.lastModified == file.lastModified
+            check(sameSize || (sameTime && !metadataChanged(chapter.size, file.size))) {
+                "无法核对《${chapter.title}》，请确认选择了原 PDF 文件夹"
+            }
+            claimed.add(chapter.id)
+            matches[file.fileKey] = chapter
+        }
+        check(matches.isNotEmpty()) { "没有找到原有章节，请选择同一本漫画的 PDF 文件夹" }
+        val missing = existing.count { !it.wasMissingBeforeRestore && it.id !in claimed }
+        check(missing == 0) { "有 $missing 章未找到，原关联已保留。请补齐文件并核对文件名后重试" }
+        return matches
     }
 
     private fun buildChapterTitles(
@@ -143,15 +199,16 @@ object ChapterSync {
                     .eachCount()
             }
 
-        val candidates = duplicates.associate { file ->
-            val segments = segmentsByKey.getValue(file.fileKey)
-            val uniqueSuffix =
-                (2..maxDepth).firstNotNullOfOrNull { length ->
-                    val suffix = segments.takeLast(length).joinToString("/")
-                    suffix.takeIf { suffixCounts.getValue(length)[suffix.lowercase()] == 1 }
-                } ?: file.relativePath
-            file.fileKey to titleOf(uniqueSuffix)
-        }
+        val candidates =
+            duplicates.associate { file ->
+                val segments = segmentsByKey.getValue(file.fileKey)
+                val uniqueSuffix =
+                    (2..maxDepth).firstNotNullOfOrNull { length ->
+                        val suffix = segments.takeLast(length).joinToString("/")
+                        suffix.takeIf { suffixCounts.getValue(length)[suffix.lowercase()] == 1 }
+                    } ?: file.relativePath
+                file.fileKey to titleOf(uniqueSuffix)
+            }
 
         val repeatedCandidates = candidates.entries.groupBy { it.value.lowercase() }
         return buildMap {
@@ -176,8 +233,7 @@ object ChapterSync {
     /**
      * 计算章节重排后，旧阅读进度索引 [ComicEntity.lastReadChapterIndex] 应映射到的新索引。
      *
-     * 按 fileKey 跟踪：旧索引指向的章节如果在 [diff] 的 toUpdate 里被重排了， 返回它的新索引；否则返回 null（索引未变，或原章节已被删/失效，调用方
-     * 不需要重写——打开时 coerceIn 会处理越界，进度不丢）。
+     * 缺失章节可能与可读章节重用同一个旧索引，只跟踪当时可读的章节。
      *
      * 这覆盖"中间插章"和"删中间章"场景：用户读到第 3 章，前面插入新章后 第 3 章变成第 4 章，重映射让进度继续指向同一章节内容，而不是错位到 新插入的章节。
      */
@@ -186,7 +242,10 @@ object ChapterSync {
         diff: ChapterDiff,
         oldChapterIndex: Int,
     ): Int? {
-        val oldChapter = existing.find { it.chapterIndex == oldChapterIndex } ?: return null
+        val oldChapter =
+            existing.singleOrNull {
+                it.chapterIndex == oldChapterIndex && !it.wasMissingBeforeRestore
+            } ?: return null
         val reindexed = diff.toUpdate.find { it.id == oldChapter.id } ?: return null
         return if (reindexed.chapterIndex != oldChapterIndex) reindexed.chapterIndex else null
     }

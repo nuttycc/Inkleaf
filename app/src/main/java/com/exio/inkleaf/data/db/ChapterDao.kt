@@ -66,8 +66,9 @@ abstract class ChapterDao {
     open suspend fun applyDiff(diff: ChapterDiff) {
         diff.toUpdate.forEach { update(it) }
         if (diff.toInsert.isNotEmpty()) insertAll(diff.toInsert)
-        if (diff.toRestore.isNotEmpty()) setMissing(diff.toRestore, false)
-        if (diff.toMarkMissing.isNotEmpty()) setMissing(diff.toMarkMissing, true)
-        if (diff.toDelete.isNotEmpty()) deleteByIds(diff.toDelete)
+        // Restoring a large series can change every row in one scan.
+        diff.toRestore.chunked(500).forEach { setMissing(it, false) }
+        diff.toMarkMissing.chunked(500).forEach { setMissing(it, true) }
+        diff.toDelete.chunked(500).forEach { deleteByIds(it) }
     }
 }
