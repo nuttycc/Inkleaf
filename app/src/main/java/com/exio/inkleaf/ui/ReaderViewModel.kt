@@ -255,12 +255,13 @@ class ReaderViewModel(
     }
 
     fun importPreview() {
-        val uri = previewUri ?: return
-        if (isImporting) return
+        if (!isPreview || isImporting || importedComicId != null) return
+        val source = comic ?: return
+        val opened = volume ?: return
         isImporting = true
         viewModelScope.launch {
             try {
-                importedComicId = repo.importComic(uri).comic.id
+                importedComicId = repo.importPreview(source, opened).comic.id
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

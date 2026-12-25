@@ -6,6 +6,9 @@ package com.exio.inkleaf.data
  * 单文件漫画逻辑上只有一个章节，chapterIndex 固定为 0。
  */
 class ZipComicVolume(private val book: ComicBook, private val title: String) : ComicVolume {
+    internal val archiveFile
+        get() = book.archiveFile
+
     override val totalPageCount: Int
         get() = book.pageCount
 

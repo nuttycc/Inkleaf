@@ -8,6 +8,8 @@ import android.system.Os
 import android.system.OsConstants
 import com.exio.inkleaf.data.ComicIdentity.fileKey
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -50,7 +52,7 @@ object ComicIdentity {
             }
             .getOrNull()
 
-    private fun safKey(uri: Uri): String {
+    internal fun safKey(uri: Uri): String {
         val documentId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
         if (documentId.isNullOrBlank()) return "uri:${uri.normalizeScheme()}"
         return safDocumentKey(uri.authority, documentId)
@@ -74,16 +76,17 @@ object ComicIdentity {
 }
 
 /** Owned files can outlive the original inode or the provider's temporary sharing URI. */
-internal suspend fun archiveKey(file: File): String {
+internal suspend fun archiveKey(file: File): String = file.inputStream().use { archiveKey(it) }
+
+internal suspend fun archiveKey(input: InputStream, copyTo: OutputStream? = null): String {
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(64 * 1024)
-    file.inputStream().use { input ->
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val n = input.read(buffer)
-            if (n < 0) break
-            digest.update(buffer, 0, n)
-        }
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val n = input.read(buffer)
+        if (n < 0) break
+        digest.update(buffer, 0, n)
+        copyTo?.write(buffer, 0, n)
     }
     return "archive:${ReaderPageCacheKey.hex(digest.digest())}"
 }

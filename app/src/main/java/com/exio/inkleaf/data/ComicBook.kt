@@ -33,6 +33,9 @@ private constructor(
     private val pageEntries: List<ZipEntry>,
     val sourceRevision: String,
 ) {
+    internal val archiveFile: File
+        get() = File(zipFile.name)
+
     val pageCount: Int
         get() = pageEntries.size
 
