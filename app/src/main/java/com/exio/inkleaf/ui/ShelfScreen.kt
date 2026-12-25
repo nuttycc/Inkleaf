@@ -112,6 +112,7 @@ import com.exio.inkleaf.data.db.ChapterEntity
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.fileNameForTitle
+import com.exio.inkleaf.data.inUserFolder
 import com.exio.inkleaf.plugin.OnlineComicRecord
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
@@ -856,12 +857,14 @@ fun ShelfScreen(
             title =
                 when {
                     isAlbum -> "删除图册"
+                    comic.inUserFolder -> "删除书库记录"
                     isImported -> "删除导入副本"
                     else -> "删除书库记录"
                 },
             text =
                 when {
                     isAlbum -> "删除《${comic.title}》？\n应用内复制的图片会被彻底删除，已导出的 CBZ 不受影响。"
+                    comic.inUserFolder -> "移除《${comic.title}》？\n自选文件夹中的副本会保留。"
                     isImported -> "删除《${comic.title}》？\n应用内的漫画副本会被彻底删除，原分享文件不受影响。"
                     else -> "移除《${comic.title}》？\n原文件不会被删除。$rescanHint"
                 } + "\n此操作也会删除该书的阅读进度和书签，无法撤销。",
@@ -1223,11 +1226,11 @@ private fun ComicActionSheetContent(
             onShelf,
             supporting =
                 if (comic.onShelf) "保留文件、书库记录、进度和书签"
-                else if (comic.appOwned) "使用应用内副本" else "使用原文件，不额外复制",
+                else if (comic.appOwned) "使用已保存的漫画" else "使用原文件，不额外复制",
         )
         if (comic.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
             if (!comic.isMissing)
-                InkleafActionListItem("转为独立副本", onCopy, supporting = "保存到应用内，停止跟随原文件更新")
+                InkleafActionListItem("转为独立副本", onCopy, supporting = "保存到设置中指定的位置，停止跟随原文件更新")
             InkleafActionListItem("重新选择原文件", onReplace, supporting = "请选择同一本漫画。保存独立副本，保留进度和书签")
         } else if (comic.sourceType == BookSourceType.PDF_SERIES && comic.isMissing) {
             InkleafActionListItem("重新关联 PDF 文件夹", onReconnect)
@@ -1285,7 +1288,7 @@ private fun ComicActionSheetContent(
                 headline =
                     when {
                         isAlbum -> "永久删除图册"
-                        comic.appOwned -> "永久删除应用内副本"
+                        comic.appOwned && !comic.inUserFolder -> "永久删除应用内副本"
                         else -> "删除书库记录"
                     },
                 onClick = onDelete,
@@ -1690,7 +1693,11 @@ private fun ComicCard(
         Text(
             text =
                 if (library) {
-                    (if (comic.onShelf) "已在书架 · " else "") + if (comic.appOwned) "应用内保存" else "原文件"
+                    (if (comic.onShelf) "已在书架 · " else "") + when {
+                        comic.inUserFolder -> "自选文件夹"
+                        comic.appOwned -> "应用内保存"
+                        else -> "原文件"
+                    }
                 } else if (comic.sourceType == BookSourceType.PDF_SERIES && comic.lastReadAt > 0) {
                     "第 ${comic.lastReadChapterIndex + 1} 章 · 第 ${comic.lastReadPage + 1} 页"
                 } else if (progress != null) {

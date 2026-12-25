@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 /** Activity-scoped so a second share or a configuration change cannot interrupt a running copy. */
 internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = ComicRepository(app)
+    val importHint get() = repo.archives.importHint
     private val prefs = app.getSharedPreferences("comic_import", Context.MODE_PRIVATE)
     private val waiting = ArrayDeque<Pair<List<Uri>, Boolean>>()
     var files by mutableStateOf(emptyList<Uri>())
@@ -238,7 +239,7 @@ internal fun ComicImportDialog(model: ComicImportViewModel) {
                         }
                         Text(
                             if (model.link) "移动或清理原文件会影响阅读。下次选择文件时沿用此方式。"
-                            else "删除原文件后仍可阅读。卸载应用会清除副本，请提前导出。"
+                            else "删除原文件后仍可阅读。${model.importHint}"
                         )
                     }
                 }

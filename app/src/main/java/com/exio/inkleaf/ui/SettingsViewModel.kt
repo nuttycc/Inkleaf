@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.exio.inkleaf.InkleafApplication
+import com.exio.inkleaf.data.ArchiveStorage
 import com.exio.inkleaf.data.CacheLimit
 import com.exio.inkleaf.data.CacheSettingsRepository
 import com.exio.inkleaf.data.ComicRepository
@@ -30,6 +31,12 @@ import kotlinx.coroutines.withContext
 /** Owns the non-theme settings that remain on the general settings screen. */
 class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     private val cacheRepo = CacheSettingsRepository(app)
+    private val archives = ArchiveStorage(app)
+    private val _archiveFolder = MutableStateFlow(archives.tree)
+    val archiveFolder = _archiveFolder.asStateFlow()
+    val archiveDestination
+        get() = archives.destination
+
     private var backupJob: Job? = null
     private val _backupStatus = MutableStateFlow<String?>(null)
     val backupStatus = _backupStatus.asStateFlow()
@@ -40,33 +47,54 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         _backupMessage.value = null
     }
 
-    fun transferLibrary(uri: Uri, restore: Boolean) {
+    fun chooseArchiveFolder(uri: Uri?) =
+        storageOperation("正在检查保存位置") {
+            archives.select(uri)
+            _archiveFolder.value = archives.tree
+            "新副本将保存到「${archives.destination}」。已有副本的位置不变，可在存储设置中单独迁移。"
+        }
+
+    fun migrateArchives() =
+        storageOperation("正在检查独立副本") { archives.migrate { _backupStatus.value = it } }
+
+    private fun storageOperation(
+        status: String,
+        failure: String = "无法访问保存位置，请重新选择文件夹并授予读写权限。",
+        action: suspend () -> String,
+    ) {
         if (backupJob?.isActive == true) return
         backupJob =
             viewModelScope.launch {
-                val application = getApplication<InkleafApplication>()
-                val backup = LibraryBackup(application)
-                _backupStatus.value = if (restore) "正在读取备份" else "正在整理书库"
+                _backupStatus.value = status
                 try {
-                    _backupMessage.value =
-                        if (restore) backup.restore(uri) { _backupStatus.value = it }
-                        else backup.export(uri) { _backupStatus.value = it }
-                    if (restore)
-                        application.applicationScope.launch {
-                            ComicRepository(application).backfillCovers()
-                        }
+                    _backupMessage.value = action()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    _backupMessage.value =
-                        (e as? IllegalStateException)?.message
-                            ?: if (restore) "恢复失败，请检查文件是否为完整的 Inkleaf 备份，以及设备剩余空间"
-                            else "备份未完成，请检查存储空间和写入权限，丢弃未完成的文件"
+                    _backupMessage.value = (e as? IllegalStateException)?.message ?: failure
                 } finally {
                     _backupStatus.value = null
                 }
             }
     }
+
+    fun transferLibrary(uri: Uri, restore: Boolean) =
+        storageOperation(
+            status = if (restore) "正在读取备份" else "正在整理书库",
+            failure =
+                if (restore) "恢复失败，请检查文件是否为完整的 Inkleaf 备份，以及设备剩余空间"
+                else "备份未完成，请检查存储空间和写入权限，丢弃未完成的文件",
+        ) {
+            val application = getApplication<InkleafApplication>()
+            val backup = LibraryBackup(application)
+            if (restore) {
+                val result = backup.restore(uri) { _backupStatus.value = it }
+                application.applicationScope.launch {
+                    ComicRepository(application).backfillCovers()
+                }
+                result
+            } else backup.export(uri) { _backupStatus.value = it }
+        }
 
     val cacheLimit: StateFlow<CacheLimit> =
         cacheRepo.limit.stateIn(

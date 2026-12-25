@@ -50,7 +50,7 @@ internal enum class ShelfSection(val label: String) {
     RESUME("继续阅读"),
     UNREAD("未读"),
     UPDATES("有更新"),
-    OWNED("应用内保存"),
+    OWNED("副本和图册"),
     LINKED("使用原文件");
 
     fun select(entries: List<ShelfEntry>, folderId: Long?, query: String): List<ShelfEntry> {

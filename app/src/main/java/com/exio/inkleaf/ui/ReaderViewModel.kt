@@ -70,6 +70,7 @@ class ReaderViewModel(
     private val resumeFromPersistedPosition: Boolean = false,
 ) : AndroidViewModel(app) {
     private val repo = ComicRepository(app)
+    val importHint get() = repo.archives.importHint
     private val bookmarkRepo = BookmarkRepository(app, repo)
     private val favoriteRepo = FavoriteRepository(app)
     private val sessionRepo = ReadingSessionRepository.getInstance(app)

@@ -222,7 +222,7 @@ fun ReaderScreen(
     if (confirmImport) {
         ConfirmDialog(
             title = "保存到书架",
-            text = "保存独立副本，清理原文件后仍可阅读。卸载应用会清除副本，请提前导出。",
+            text = "保存独立副本，清理原文件后仍可阅读。${viewModel.importHint}",
             confirmLabel = "保存并继续阅读",
             onConfirm = { confirmImport = false; viewModel.importPreview() },
             onDismiss = { confirmImport = false },

@@ -483,7 +483,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
             return albumExporter.exportToUri(comic.id, uri)
         check(comic.sourceType == BookSourceType.IMPORTED_ARCHIVE)
         val resolver = getApplication<Application>().contentResolver
-        checkNotNull(resolver.openInputStream(comic.uri.toUri())).use { input ->
+        repo.archives.read(comic).use { input ->
             checkNotNull(resolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
         }
     }

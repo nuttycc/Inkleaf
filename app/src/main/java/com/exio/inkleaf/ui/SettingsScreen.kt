@@ -80,6 +80,54 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val transfer by viewModel.backupStatus.collectAsStateWithLifecycle()
     val backupMessage by viewModel.backupMessage.collectAsStateWithLifecycle()
+    val archiveFolder by viewModel.archiveFolder.collectAsStateWithLifecycle()
+    val destination = viewModel.archiveDestination
+    var showDestination by rememberSaveable { mutableStateOf(false) }
+    var confirmMigration by rememberSaveable { mutableStateOf(false) }
+    val chooseDestination =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+            if (it != null) viewModel.chooseArchiveFolder(it)
+        }
+    if (showDestination) {
+        ModalBottomSheet(
+            onDismissRequest = { showDestination = false },
+            sheetState = rememberExpandOnlySheetState(),
+        ) {
+            SheetColumn(scrollable = true, selectable = true) {
+                StandardSheetTitle("新副本保存位置")
+                InkleafChoiceListItem(
+                    "应用内存储",
+                    archiveFolder == null,
+                    {
+                        showDestination = false
+                        if (archiveFolder != null) viewModel.chooseArchiveFolder(null)
+                    },
+                    supportingContent = { Text("卸载应用会清除副本，请提前导出。") },
+                )
+                InkleafChoiceListItem(
+                    if (archiveFolder == null) "自选文件夹" else "自选文件夹 · $destination",
+                    archiveFolder != null,
+                    {
+                        showDestination = false
+                        chooseDestination.launch(archiveFolder)
+                    },
+                    supportingContent = { Text("以 CBZ 文件保存，卸载后仍保留。可重新选择同一文件夹来恢复授权。") },
+                )
+            }
+        }
+    }
+    if (confirmMigration) {
+        ConfirmDialog(
+            "迁移独立副本到「$destination」？",
+            "逐本复制并校验，成功后清理应用内的旧副本。自选文件夹中的旧文件会保留。已在目标位置的副本会跳过。图册和关联的原文件不受影响。",
+            "开始迁移",
+            {
+                confirmMigration = false
+                viewModel.migrateArchives()
+            },
+            { confirmMigration = false },
+        )
+    }
     var restoreUri by rememberSaveable { mutableStateOf<String?>(null) }
     val exportBackup =
         rememberLauncherForActivityResult(
@@ -94,7 +142,7 @@ fun SettingsScreen(
     restoreUri?.let { uri ->
         ConfirmDialog(
             "合并备份到本机？",
-            "仅恢复自己信任的备份。保留已有漫画与分组，合并书签和历史，同一本漫画采用较新的阅读进度。关联目录需要重新授权。",
+            "仅恢复自己信任的备份。保留已有漫画与分组，合并书签和历史，采用较新的阅读进度。新恢复的副本先存入应用内，可在设置中迁移。关联目录需要重新授权。",
             "合并恢复",
             {
                 restoreUri = null
@@ -205,6 +253,17 @@ fun SettingsScreen(
 
             SectionLabel("存储")
             InkleafActionListItem(
+                "新副本保存位置",
+                { showDestination = true },
+                supporting = destination,
+                trailingContent = { ForwardIcon() },
+            )
+            InkleafActionListItem(
+                "迁移已有独立副本",
+                { confirmMigration = true },
+                supporting = "将其他位置的副本迁入「$destination」",
+            )
+            InkleafActionListItem(
                 headline = "阅读缓存上限",
                 supporting =
                     "已用 ${formatBytes(cacheUsage.totalBytes)} / " +
@@ -237,7 +296,7 @@ fun SettingsScreen(
             InkleafActionListItem(
                 "导出备份",
                 { exportBackup.launch("Inkleaf-${System.currentTimeMillis()}.zip") },
-                supporting = "书架与分组、应用内副本、图册、阅读记录和已保存的页面。备份未加密，不包含外部原文件或网站登录凭据。",
+                supporting = "书架与分组、所有独立副本、图册、阅读记录和已保存的页面。备份未加密，不包含关联的原文件或网站登录凭据。",
             )
             InkleafActionListItem(
                 "从文件恢复",
