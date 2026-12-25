@@ -355,7 +355,7 @@ private fun RowScope.CompactBottomBarPlaceholder(iconRes: Int) {
 
 class MainActivity : AppCompatActivity() {
     private var externalOpenSequence = 0L
-    private var externalOpenRequest by mutableStateOf<ExternalOpenRequest?>(null)
+    private var externalOpenRequests by mutableStateOf(emptyList<ExternalOpenRequest>())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // 必须在 super.onCreate 之前调用：它要接管系统启动画面（API 31+）
@@ -365,15 +365,17 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
 
         externalOpenSequence = savedInstanceState?.getLong(STATE_EXTERNAL_OPEN_SEQUENCE) ?: 0L
-        val restoredUris = savedInstanceState?.getStringArrayList(STATE_EXTERNAL_OPEN_URI)
-        if (!restoredUris.isNullOrEmpty()) {
-            externalOpenRequest =
-                ExternalOpenRequest(
-                    id = externalOpenSequence,
-                    uris = restoredUris.map(Uri::parse),
-                )
-        } else if (savedInstanceState == null) {
+        if (savedInstanceState == null) {
             queueExternalOpen(intent)
+        } else {
+            val first = savedInstanceState.getLong(STATE_FIRST_EXTERNAL_OPEN)
+            if (first > 0) {
+                externalOpenRequests = (first..externalOpenSequence).mapNotNull { id ->
+                    savedInstanceState.getStringArrayList("$STATE_EXTERNAL_OPEN_URI:$id")?.let { uris ->
+                        ExternalOpenRequest(id, uris.map(Uri::parse))
+                    }
+                }
+            }
         }
 
         val themeRepo = ThemeSettingsRepository(this)
@@ -434,16 +436,27 @@ class MainActivity : AppCompatActivity() {
                 // 外层：壳 ↔ 二级；内层 Tab NavController 建在 Shell 目的地里
                 val outerNavController = rememberNavController()
                 val imports: ComicImportViewModel = viewModel()
-                ComicImportDialog(imports) { id -> outerNavController.navigate(ReaderRoute(id)) }
-                val pendingExternalOpen = externalOpenRequest
-                LaunchedEffect(pendingExternalOpen) {
+                ComicImportDialog(imports)
+                // Navigate from the current composition, even if the Activity changed mid-copy.
+                val savedComic = imports.pendingOpenId
+                val pendingExternalOpen = externalOpenRequests.firstOrNull()
+                val busy = imports.files.isNotEmpty()
+                LaunchedEffect(savedComic, pendingExternalOpen, busy) {
+                    if (savedComic != null) {
+                        outerNavController.navigate(ReaderRoute(savedComic))
+                        imports.opened(savedComic)
+                        return@LaunchedEffect
+                    }
+                    if (busy) return@LaunchedEffect
                     val request = pendingExternalOpen ?: return@LaunchedEffect
-                    if (!consumeExternalOpenRequest(request)) return@LaunchedEffect
                     if (request.uris.size == 1) {
-                        outerNavController.navigate(ComicPreviewRoute(request.uris.single().toString(), -request.id))
+                        outerNavController.navigate(
+                            ComicPreviewRoute(request.uris.single().toString(), -request.id)
+                        )
                     } else {
                         imports.offer(request.uris, shared = true)
                     }
+                    externalOpenRequests = externalOpenRequests.drop(1)
                 }
 
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -826,8 +839,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putLong(STATE_EXTERNAL_OPEN_SEQUENCE, externalOpenSequence)
-        externalOpenRequest?.let { request ->
-            outState.putStringArrayList(STATE_EXTERNAL_OPEN_URI, ArrayList(request.uris.map(Uri::toString)))
+        externalOpenRequests.firstOrNull()?.let { outState.putLong(STATE_FIRST_EXTERNAL_OPEN, it.id) }
+        for (request in externalOpenRequests) {
+            outState.putStringArrayList(
+                "$STATE_EXTERNAL_OPEN_URI:${request.id}",
+                ArrayList(request.uris.map(Uri::toString)),
+            )
         }
         super.onSaveInstanceState(outState)
     }
@@ -851,21 +868,14 @@ class MainActivity : AppCompatActivity() {
                 else -> emptyList()
             }.distinct()
         }.getOrDefault(emptyList())
-        if (uris.isNotEmpty()) externalOpenRequest = ExternalOpenRequest(++externalOpenSequence, uris)
+        if (uris.isNotEmpty()) externalOpenRequests += ExternalOpenRequest(++externalOpenSequence, uris)
     }
-
-    private fun consumeExternalOpenRequest(request: ExternalOpenRequest): Boolean =
-        if (externalOpenRequest?.id == request.id) {
-            externalOpenRequest = null
-            true
-        } else {
-            false
-        }
 
     private companion object {
         const val THEME_LOAD_TIMEOUT_MS = 5_000L
         const val SHELF_WARMUP_TIMEOUT_MS = 3_000L
         const val STATE_EXTERNAL_OPEN_SEQUENCE = "external_open_sequence"
+        const val STATE_FIRST_EXTERNAL_OPEN = "first_external_open"
         const val STATE_EXTERNAL_OPEN_URI = "external_open_uri"
         const val READER_PROGRESS_ROUTE_STATE_KEY = "reader_progress_route_state_initialized"
     }
