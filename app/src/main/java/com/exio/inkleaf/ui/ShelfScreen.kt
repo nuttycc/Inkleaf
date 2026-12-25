@@ -107,6 +107,7 @@ import com.exio.inkleaf.data.ShelfGroupFilter
 import com.exio.inkleaf.data.ShelfLayoutSettings
 import com.exio.inkleaf.data.ShelfSourceFilter
 import com.exio.inkleaf.data.db.BookSourceType
+import com.exio.inkleaf.data.db.ChapterEntity
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.fileNameForTitle
@@ -486,6 +487,8 @@ fun ShelfScreen(
                                         ComicCard(
                                             comic = entry.comic,
                                             progress = entry.progress,
+                                            newChapterCount = entry.newChapterCount,
+                                            nextUpdate = entry.nextUpdate,
                                             aspect = layout.aspect.ratio,
                                             crop = layout.crop,
                                             library = library,
@@ -1525,6 +1528,8 @@ private fun ComicCard(
     library: Boolean,
     comic: ComicEntity,
     progress: ShelfProgress?,
+    newChapterCount: Int,
+    nextUpdate: ChapterEntity?,
     aspect: Float,
     crop: CoverCrop,
     onClick: () -> Unit,
@@ -1618,8 +1623,13 @@ private fun ComicCard(
             text =
                 if (library) {
                     (if (comic.onShelf) "已在书架 · " else "") + if (comic.appOwned) "应用内保存" else "原文件"
-                } else if (comic.updatedAt > comic.lastReadAt) {
-                    "有新章节"
+                } else if (newChapterCount > 0) {
+                    val title = nextUpdate?.title?.takeIf { it.isNotBlank() }
+                    when {
+                        title == null -> "新增 $newChapterCount 章"
+                        newChapterCount == 1 -> "新章节 · $title"
+                        else -> "新增 $newChapterCount 章 · $title"
+                    }
                 } else if (progress != null) {
                     "${progress.currentPage} / ${progress.totalPages}"
                 } else if (comic.lastReadAt > 0) {

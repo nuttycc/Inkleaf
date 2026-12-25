@@ -420,7 +420,7 @@ fun OnlineComicScreen(
                     }
 
                     chapters
-                        .firstOrNull { it.available && it.chapterId in state.newChapterIds }
+                        .nextOnlineUpdate(state.position?.chapterId, state.newChapterIds)
                         ?.let { chapter ->
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 OutlinedButton(
