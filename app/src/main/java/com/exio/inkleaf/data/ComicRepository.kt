@@ -424,33 +424,34 @@ class ComicRepository(context: Context) {
     /** Called under syncMutex. Never use the book's old cache to validate the replacement. */
     private suspend fun validateArchiveLink(uri: Uri, target: ComicEntity?): Int {
         val probeId = Long.MIN_VALUE
-        try {
-            val book = ComicBook.open(appContext, uri, probeId)
-            try {
-                if (target != null) {
-                    check(
-                        target.lastReadAt == 0L || target.lastReadPage in 0 until book.pageCount
-                    ) {
-                        "原进度超出所选文件的页数，请确认是同一本漫画"
-                    }
-                    val anchors =
-                        db.bookmarkDao()
-                            .getForComic(target.id)
-                            .mapNotNull { it.pageIdentity }
-                            .filter { it.startsWith("zip-v1:") }
-                            .toMutableSet()
-                    for (index in 0 until book.pageCount) {
-                        if (anchors.isEmpty()) break
-                        book.pageIdentity(index)?.let { anchors.remove(it) }
-                    }
-                    check(anchors.isEmpty()) { "所选文件与原书的书签不匹配，请确认是同一本漫画" }
-                }
-                return book.pageCount
-            } finally {
-                book.close()
-            }
+        return try {
+            validateAndCloseArchive(ComicBook.open(appContext, uri, probeId), target)
         } finally {
             ReaderCache.wipeBook(appContext, probeId)
+        }
+    }
+
+    /** Validate the exact bytes being linked or copied before reusing a library row. */
+    private suspend fun validateAndCloseArchive(book: ComicBook, target: ComicEntity?): Int {
+        try {
+            if (target == null) return book.pageCount
+            check(target.lastReadAt == 0L || target.lastReadPage in 0 until book.pageCount) {
+                "原进度超出所选文件的页数，请确认是同一本漫画"
+            }
+            val anchors =
+                db.bookmarkDao()
+                    .getForComic(target.id)
+                    .mapNotNull { it.pageIdentity }
+                    .filter { it.startsWith("zip-v1:") }
+                    .toMutableSet()
+            for (index in 0 until book.pageCount) {
+                if (anchors.isEmpty()) break
+                book.pageIdentity(index)?.let { anchors.remove(it) }
+            }
+            check(anchors.isEmpty()) { "所选文件与原书的书签不匹配，请确认是同一本漫画" }
+            return book.pageCount
+        } finally {
+            book.close()
         }
     }
 
@@ -502,9 +503,7 @@ class ComicRepository(context: Context) {
                 val staged = File(directory, "import.tmp")
                 try {
                     val key = copyImportedComic(source.uri.toUri(), staged, preview)
-                    val book = ComicBook.openOwned(staged)
-                    val pageCount = book.pageCount
-                    book.close()
+                    val pageCount = validateAndCloseArchive(ComicBook.openOwned(staged), target)
                     if (target == null && match?.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
                         // Providers may reuse a document URI for different downloads.
                         if (archives.contentKey(match) == key) {
@@ -540,8 +539,9 @@ class ComicRepository(context: Context) {
                                 saved.rollback()
                                 throw error
                             }
-                        if (target != null && target.folderId == null) {
-                            releaseDocument(target.uri.toUri())
+                        if (target != null) {
+                            ReaderCache.wipeBook(appContext, target.id)
+                            if (target.folderId == null) releaseDocument(target.uri.toUri())
                         }
                         outcome
                     }
