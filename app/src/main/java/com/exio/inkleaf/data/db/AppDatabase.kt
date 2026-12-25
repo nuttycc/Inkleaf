@@ -7,10 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-/**
- * App database. New versions need an explicit migration to preserve existing data; an unmigrated
- * version jump still falls back to a destructive rebuild for this unreleased app.
- */
+/** Preserve user data from v16 onward. Missing migration paths must not silently wipe it. */
 @Database(
     entities =
         [
@@ -25,8 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
             BookmarkEntity::class,
             ReadingSessionEntity::class,
         ],
-    // v13+: reading activity history schema. No data migration — destructive rebuild is intentional
-    // (#15).
+    // v16 retired the enhancement schema. Only earlier development versions may be rebuilt.
     // v17 persists comics explicitly excluded from directory scans.
     // v18 keeps custom group membership for online shelf comics alongside local groups.
     // v19: preserve every existing shelf entry. Only future discoveries start off the shelf.
@@ -71,12 +67,16 @@ abstract class AppDatabase : RoomDatabase() {
                                 "comic_reader.db",
                             )
                             .addMigrations(
+                                MIGRATION_16_17,
                                 MIGRATION_17_18,
                                 MIGRATION_18_19,
                                 MIGRATION_19_20,
                                 MIGRATION_20_21,
                             )
-                            .fallbackToDestructiveMigration(dropAllTables = true)
+                            .fallbackToDestructiveMigrationFrom(
+                                dropAllTables = true,
+                                startVersions = IntArray(15) { it + 1 },
+                            )
                             .build()
                             .also { instance = it }
                 }
@@ -116,6 +116,18 @@ abstract class AppDatabase : RoomDatabase() {
                     db.execSQL(
                         "CREATE INDEX IF NOT EXISTS `index_online_comic_groups_groupId` " +
                             "ON `online_comic_groups` (`groupId`)"
+                    )
+                }
+            }
+
+        private val MIGRATION_16_17 =
+            object : Migration(16, 17) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `library_exclusions` (" +
+                            "`fileKey` TEXT NOT NULL, " +
+                            "`excludedAt` INTEGER NOT NULL, " +
+                            "PRIMARY KEY(`fileKey`))"
                     )
                 }
             }
