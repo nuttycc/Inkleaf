@@ -66,6 +66,7 @@ class ReaderViewModel(
     private val comicId: Long,
     private val previewUri: Uri? = null,
     private val initialPageOverride: Int? = null,
+    private val initialPageIdentity: String? = null,
     private val resumeFromPersistedPosition: Boolean = false,
 ) : AndroidViewModel(app) {
     private val repo = ComicRepository(app)
@@ -205,10 +206,21 @@ class ReaderViewModel(
                                     it.lastReadPage,
                                 )
                             }
+                    val explicitPage =
+                        if (initialPageIdentity == null ||
+                            (resumeFromPersistedPosition && persistedPage != null)
+                        ) initialPageOverride
+                        else withContext(Dispatchers.IO) {
+                            val page = opened.findPageByIdentity(initialPageIdentity)
+                                ?: throw ComicOpenException("所选章节已不可用，请返回目录重新选择")
+                            if (!opened.isChapterReadable(opened.globalToChapterPage(page).chapterIndex))
+                                throw ComicOpenException("无法读取所选章节，请检查文件和访问权限")
+                            page
+                        }
                     val startPage =
                         ReaderProgressRestorePolicy.pageIndex(
                             resumeFromPersistedPosition = resumeFromPersistedPosition,
-                            explicitPageIndex = initialPageOverride,
+                            explicitPageIndex = explicitPage,
                             persistedPageIndex = persistedPage,
                             fallbackPageIndex = 0,
                         )

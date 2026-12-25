@@ -98,7 +98,12 @@ import timber.log.Timber
 
 @Serializable data object ShelfRoute
 
-@Serializable data class ReaderRoute(val comicId: Long, val initialPage: Int? = null)
+@Serializable
+data class ReaderRoute(
+    val comicId: Long,
+    val initialPage: Int? = null,
+    val initialPageIdentity: String? = null,
+)
 
 @Serializable data class ComicPreviewRoute(val uri: String, val previewId: Long = 0)
 
@@ -530,8 +535,10 @@ class MainActivity : AppCompatActivity() {
                                     composable<ShelfRoute> {
                                         ShelfScreen(
                                             onPickFiles = { imports.offer(it, shared = false) },
-                                            onOpenComic = { id ->
-                                                outerNavController.navigate(ReaderRoute(id))
+                                            onOpenComic = { id, identity ->
+                                                outerNavController.navigate(
+                                                    ReaderRoute(id, initialPageIdentity = identity)
+                                                )
                                             },
                                             onReadOnline = { outerNavController.navigate(it.toRoute()) },
                                             onOpenOnlineComic = { record ->
@@ -652,6 +659,7 @@ class MainActivity : AppCompatActivity() {
                             ReaderScreen(
                                 comicId = route.comicId,
                                 initialPage = route.initialPage,
+                                initialPageIdentity = route.initialPageIdentity,
                                 resumeFromPersistedPosition = resumeFromPersistedPosition,
                                 onBack = { outerNavController.popBackStack() },
                             )

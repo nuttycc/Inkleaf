@@ -98,6 +98,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.exio.inkleaf.R
+import com.exio.inkleaf.data.BookmarkPageIdentity
 import com.exio.inkleaf.data.CoverAspect
 import com.exio.inkleaf.data.CoverCrop
 import com.exio.inkleaf.data.GridColumnsMode
@@ -148,7 +149,7 @@ internal fun buildFolderPickerInitialUri(lastPickedFolder: String?): Uri? {
 @Composable
 fun ShelfScreen(
     onPickFiles: (List<Uri>) -> Unit,
-    onOpenComic: (Long) -> Unit,
+    onOpenComic: (Long, String?) -> Unit,
     onOpenOnlineComic: (OnlineComicRecord) -> Unit,
     onReadOnline: (OnlineReaderTarget) -> Unit,
     onCreateAlbum: () -> Unit,
@@ -199,6 +200,12 @@ fun ShelfScreen(
     var pendingOnlineGroupAssignment by remember { mutableStateOf<ShelfEntry.Online?>(null) }
     var pendingOnlineDelete by remember { mutableStateOf<OnlineComicRecord?>(null) }
     var pendingAction by remember { mutableStateOf<ComicEntity?>(null) }
+    var directoryId by rememberSaveable { mutableStateOf<Long?>(null) }
+    fun openChapter(chapter: ChapterEntity) {
+        directoryId = null
+        pendingAction = null
+        onOpenComic(chapter.comicId, BookmarkPageIdentity.pdf(chapter.fileKey, 0))
+    }
     var pendingGroupAssignment by remember { mutableStateOf<ComicEntity?>(null) }
     var pendingGroupDelete by remember { mutableStateOf<GroupWithCount?>(null) }
     var pendingGroupRename by remember { mutableStateOf<GroupWithCount?>(null) }
@@ -493,9 +500,12 @@ fun ShelfScreen(
                                             crop = layout.crop,
                                             library = library,
                                             onClick = {
-                                                if (entry.comic.isMissing)
-                                                    pendingAction = entry.comic
-                                                else onOpenComic(entry.comic.id)
+                                                when {
+                                                    entry.comic.isMissing -> pendingAction = entry.comic
+                                                    entry.readAt == 0L && entry.chapters.size > 1 ->
+                                                        directoryId = entry.comic.id
+                                                    else -> onOpenComic(entry.comic.id, null)
+                                                }
                                             },
                                             onLongClick = { pendingAction = entry.comic },
                                         )
@@ -627,13 +637,54 @@ fun ShelfScreen(
         }
     }
 
+    directoryId?.let { id ->
+        shelfState?.library?.find { it.comic.id == id }?.let { entry ->
+            ModalBottomSheet(
+                onDismissRequest = { directoryId = null },
+                sheetState = rememberExpandOnlySheetState(),
+            ) {
+                LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                    item { StandardSheetTitle(entry.title) }
+                    lazyItems(entry.chapters, key = ChapterEntity::id) { chapter ->
+                        if (chapter.isMissing || entry.comic.isMissing) {
+                            InkleafInfoListItem(chapter.title, supporting = "文件暂不可用")
+                        } else {
+                            InkleafActionListItem(
+                                chapter.title,
+                                { openChapter(chapter) },
+                                supporting = when {
+                                    chapter == entry.currentChapter ->
+                                        "上次读到第 ${entry.comic.lastReadPage + 1} 页"
+                                    chapter.isNew -> "新章节"
+                                    chapter.pageCount > 0 -> "${chapter.pageCount} 页"
+                                    else -> null
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pendingAction?.let { comic ->
+        val entry = shelfState?.library?.find { it.comic.id == comic.id }
+        var storage by remember(comic) { mutableStateOf("正在读取保存位置…") }
+        LaunchedEffect(comic) { storage = viewModel.describeStorage(comic) }
         ModalBottomSheet(
             onDismissRequest = { pendingAction = null },
             sheetState = rememberExpandOnlySheetState(),
         ) {
             ComicActionSheetContent(
                 comic = comic,
+                storage = storage,
+                chapters = entry?.chapters.orEmpty().size,
+                onDirectory = {
+                    pendingAction = null
+                    directoryId = comic.id
+                },
+                nextUpdate = entry?.nextUpdate,
+                onReadChapter = ::openChapter,
                 library = library,
                 onShelf = {
                     pendingAction = null
@@ -1135,6 +1186,11 @@ private fun GroupFilterRow(
 @Composable
 private fun ComicActionSheetContent(
     comic: ComicEntity,
+    storage: String,
+    chapters: Int,
+    onDirectory: () -> Unit,
+    nextUpdate: ChapterEntity?,
+    onReadChapter: (ChapterEntity) -> Unit,
     library: Boolean,
     onShelf: () -> Unit,
     onCopy: () -> Unit,
@@ -1150,6 +1206,18 @@ private fun ComicActionSheetContent(
 ) {
     SheetColumn(modifier = modifier, scrollable = true) {
         StandardSheetTitle(comic.title)
+        Text(
+            storage,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        if (nextUpdate != null) {
+            InkleafActionListItem("阅读新章节", { onReadChapter(nextUpdate) }, supporting = nextUpdate.title)
+        }
+        if (chapters > 0 && !comic.isMissing) {
+            InkleafActionListItem("章节目录 · $chapters 章", onDirectory)
+        }
         InkleafActionListItem(
             if (comic.onShelf) "从书架移除" else "加入书架",
             onShelf,
@@ -1623,13 +1691,8 @@ private fun ComicCard(
             text =
                 if (library) {
                     (if (comic.onShelf) "已在书架 · " else "") + if (comic.appOwned) "应用内保存" else "原文件"
-                } else if (newChapterCount > 0) {
-                    val title = nextUpdate?.title?.takeIf { it.isNotBlank() }
-                    when {
-                        title == null -> "新增 $newChapterCount 章"
-                        newChapterCount == 1 -> "新章节 · $title"
-                        else -> "新增 $newChapterCount 章 · $title"
-                    }
+                } else if (comic.sourceType == BookSourceType.PDF_SERIES && comic.lastReadAt > 0) {
+                    "第 ${comic.lastReadChapterIndex + 1} 章 · 第 ${comic.lastReadPage + 1} 页"
                 } else if (progress != null) {
                     "${progress.currentPage} / ${progress.totalPages}"
                 } else if (comic.lastReadAt > 0) {
@@ -1640,8 +1703,22 @@ private fun ComicCard(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.alpha(contentAlpha),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+        if (newChapterCount > 0 && !comic.isMissing) UpdateLabel(newChapterCount, nextUpdate?.title)
     }
+}
+
+@Composable
+private fun UpdateLabel(count: Int, title: String?) {
+    Text(
+        listOfNotNull("新增 $count 章", title?.takeIf { it.isNotBlank() }).joinToString(" · "),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /** 在线追读卡片的视觉与本地 ComicCard 保持一致：封面 + 标题 + 来源名 */
@@ -1698,18 +1775,21 @@ private fun OnlineBookmarkedCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text =
-                when {
-                    !record.availability.canOpenReader() -> record.availability.displayLabel()
-                    record.newChapterIds.isNotEmpty() ->
-                        "新增 ${record.newChapterIds.size} 章 · ${onlineProgressLabel(record).orEmpty()}"
-                    else ->
-                        onlineProgressLabel(record) ?: record.key.pluginId.substringAfterLast('.')
-                },
+            text = onlineProgressLabel(record) ?: "未读",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (!record.availability.canOpenReader()) {
+            Text(
+                record.availability.displayLabel(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else if (record.newChapterIds.isNotEmpty()) {
+            val next = record.chapters.nextOnlineUpdate(record.position?.chapterId, record.newChapterIds)
+            UpdateLabel(record.newChapterIds.size, next?.title)
+        }
     }
 }

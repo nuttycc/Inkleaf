@@ -158,6 +158,7 @@ fun ReaderScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     initialPage: Int? = null,
+    initialPageIdentity: String? = null,
     resumeFromPersistedPosition: Boolean = false,
     previewUri: Uri? = null,
     onImported: (Long, Int) -> Unit = { _, _ -> },
@@ -169,6 +170,7 @@ fun ReaderScreen(
             comicId = comicId,
             previewUri = previewUri,
             initialPageOverride = initialPage,
+            initialPageIdentity = initialPageIdentity,
             resumeFromPersistedPosition = resumeFromPersistedPosition,
         )
     }

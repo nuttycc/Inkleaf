@@ -3,6 +3,7 @@ package com.exio.inkleaf.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.text.format.Formatter
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import androidx.room.withTransaction
@@ -131,6 +132,35 @@ class ComicRepository(context: Context) {
     fun observeAllChapters(): Flow<List<ChapterEntity>> = db.chapterDao().observeAll()
 
     suspend fun getComic(id: Long): ComicEntity? = dao.getById(id)
+
+    /** Only query the provider when the user actually opens a book's management sheet. */
+    internal suspend fun describeStorage(comic: ComicEntity): String = withContext(Dispatchers.IO) {
+        val folder = comic.folderId?.let { folderDao.getById(it)?.displayName }
+        val (location, size) = when (comic.sourceType) {
+            BookSourceType.CREATED_ALBUM -> {
+                val pages = db.albumPageDao().getByComicId(comic.id)
+                val files = pages.map { resolveAlbumPageFile(appContext.filesDir, it.relativePath) }
+                "应用内 · 图册" to files.takeIf { it.isNotEmpty() && it.all(File::isFile) }
+                    ?.sumOf { it.length() }
+            }
+            BookSourceType.IMPORTED_ARCHIVE ->
+                "应用内 · 独立副本" to importedComicFile(comic.fileKey).length()
+            BookSourceType.PDF_SERIES -> {
+                val chapters = db.chapterDao().getReadableByComicId(comic.id)
+                val bytes = chapters.takeIf { it.isNotEmpty() && it.all { row -> (row.size ?: 0) > 0 } }
+                    ?.sumOf { checkNotNull(it.size) }
+                "PDF 文件夹 · ${folder ?: comic.title} · ${chapters.size} 章" to bytes
+            }
+            BookSourceType.EXTERNAL_ARCHIVE -> {
+                val uri = comic.uri.toUri()
+                val doc = DocumentFile.fromSingleUri(appContext, uri)
+                val name = doc?.name ?: comic.title
+                listOfNotNull("原文件", folder ?: uri.authority, name).joinToString(" · ") to doc?.length()
+            }
+        }
+        val label = size?.takeIf { it > 0 }?.let { Formatter.formatFileSize(appContext, it) }
+        "$location · ${label ?: "大小未知"}"
+    }
 
     suspend fun setOnShelf(id: Long, value: Boolean) = dao.setOnShelf(id, value)
 

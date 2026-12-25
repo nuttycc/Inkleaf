@@ -452,6 +452,15 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         }
     }
 
+    internal suspend fun describeStorage(comic: ComicEntity): String =
+        try {
+            repo.describeStorage(comic)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "暂时无法读取保存位置和大小"
+        }
+
     fun deleteComic(comic: ComicEntity) = manage {
         repo.deleteComic(comic)
         "已从书库删除《${comic.title}》"
