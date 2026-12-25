@@ -1,10 +1,11 @@
 package com.exio.inkleaf.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-/** 书架上的一本漫画 = 数据库里的一行。 Room 会根据这个类自动建表（类比 ORM 的 model/schema 定义）。 */
+/** A library item survives removal from the shelf, including its progress and bookmarks. */
 @Entity(
     tableName = "comics",
     indices =
@@ -36,4 +37,6 @@ data class ComicEntity(
     val coverPageId: String? = null,
     /** Hidden until album pages and metadata have been committed successfully. */
     val isDraft: Boolean = false,
+    @ColumnInfo(defaultValue = "1") val onShelf: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0,
 )

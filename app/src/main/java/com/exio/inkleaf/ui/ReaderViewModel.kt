@@ -495,7 +495,7 @@ class ReaderViewModel(
     /** Error 态的出口：从书架移除这条打不开的记录，完成后回调返回书架 */
     fun removeFromShelf(onDone: () -> Unit) {
         viewModelScope.launch {
-            repo.getComic(comicId)?.let { repo.deleteComic(it) }
+            repo.setOnShelf(comicId, false)
             onDone()
         }
     }

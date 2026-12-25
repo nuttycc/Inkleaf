@@ -66,8 +66,20 @@ interface ComicDao {
     @Query("UPDATE comics SET isMissing = :missing WHERE id IN (:ids)")
     suspend fun setMissing(ids: List<Long>, missing: Boolean)
 
-    @Query("DELETE FROM comics WHERE folderId = :folderId")
-    suspend fun deleteByFolderId(folderId: Long)
+    @Query("UPDATE comics SET folderId = NULL, isMissing = 1 WHERE folderId = :folderId")
+    suspend fun detachFolder(folderId: Long)
+
+    @Query("UPDATE comics SET folderId = :folderId, uri = :uri, isMissing = 0 WHERE id = :id")
+    suspend fun reconnect(id: Long, folderId: Long?, uri: String)
+
+    @Query("UPDATE comics SET onShelf = :value WHERE id = :id")
+    suspend fun setOnShelf(id: Long, value: Boolean)
+
+    @Query("UPDATE comics SET onShelf = 1 WHERE folderId = :folderId AND isMissing = 0 AND onShelf = 0")
+    suspend fun shelveFolder(folderId: Long): Int
+
+    @Query("UPDATE comics SET updatedAt = :now WHERE id = :id")
+    suspend fun markUpdated(id: Long, now: Long)
 
     /** 只更新封面，不动 pageCount（页数留给首次打开时回填） */
     @Query("UPDATE comics SET coverPath = :coverPath WHERE id = :id")

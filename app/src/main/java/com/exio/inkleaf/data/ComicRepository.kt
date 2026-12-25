@@ -24,6 +24,7 @@ import java.io.IOException
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -137,6 +138,10 @@ class ComicRepository(context: Context) {
     fun observeAllChapters(): Flow<List<ChapterEntity>> = db.chapterDao().observeAll()
 
     suspend fun getComic(id: Long): ComicEntity? = dao.getById(id)
+
+    suspend fun setOnShelf(id: Long, value: Boolean) = dao.setOnShelf(id, value)
+
+    suspend fun shelveFolder(folderId: Long): Int = dao.shelveFolder(folderId)
 
     /** 打开一本书。SAF Uri 的解析收在数据层，UI 不接触存储地址格式 */
     suspend fun openBook(comic: ComicEntity): ComicVolume {
@@ -253,10 +258,10 @@ class ComicRepository(context: Context) {
             val fileKey = withContext(Dispatchers.IO) { ComicIdentity.fileKey(appContext, uri) }
             db.withTransaction {
                 exclusionDao.deleteByFileKey(fileKey)
-                dao.getByFileKey(fileKey)?.let {
-                    return@withTransaction existingComicOutcome(it)
-                }
-                dao.getByUri(uriString)?.let {
+                (dao.getByFileKey(fileKey) ?: dao.getByUri(uriString))?.let {
+                    if (it.sourceType == BookSourceType.EXTERNAL_ARCHIVE && it.isMissing) {
+                        dao.reconnect(it.id, null, uriString)
+                    }
                     return@withTransaction existingComicOutcome(it)
                 }
 
@@ -268,7 +273,6 @@ class ComicRepository(context: Context) {
                             fileKey = fileKey,
                             title = guessTitle(uri),
                             addedAt = now,
-                            lastReadAt = now,
                         )
                     )
                 if (id != -1L) {
@@ -294,11 +298,19 @@ class ComicRepository(context: Context) {
         )
     }
 
-    suspend fun importComic(uri: Uri): AddComicOutcome {
-        val fileKey = withContext(Dispatchers.IO) { ComicIdentity.fileKey(appContext, uri) }
+    /** An explicit replacement retains the old key: history and saved pages refer to it. */
+    suspend fun importComic(uri: Uri, replaceId: Long? = null): AddComicOutcome {
+        val incomingKey = withContext(Dispatchers.IO) { ComicIdentity.fileKey(appContext, uri) }
         val title = guessTitle(uri)
         return syncMutex.withLock {
-            val existing = dao.getByFileKey(fileKey) ?: dao.getByUri(uri.toString())
+            val match = dao.getByFileKey(incomingKey) ?: dao.getByUri(uri.toString())
+            val existing = if (replaceId == null) match else {
+                val target = checkNotNull(dao.getById(replaceId)) { "漫画已移除" }
+                check(target.sourceType == BookSourceType.EXTERNAL_ARCHIVE) { "只能重新选择外部文件" }
+                check(match == null || match.id == target.id) { "所选文件已属于另一本漫画" }
+                target
+            }
+            val fileKey = existing?.fileKey ?: incomingKey
             if (
                 existing?.sourceType == BookSourceType.IMPORTED_ARCHIVE &&
                     importedComicFile(fileKey).isFile
@@ -312,10 +324,12 @@ class ComicRepository(context: Context) {
                 val book = ComicBook.openOwned(destination)
                 val pageCount = book.pageCount
                 book.close()
-                val outcome = db.withTransaction {
+                val outcome = withContext(NonCancellable) {
+                    db.withTransaction {
                     exclusionDao.deleteByFileKey(fileKey)
-                    val current = dao.getByFileKey(fileKey) ?: dao.getByUri(uri.toString())
+                    val current = dao.getByFileKey(fileKey)
                     if (current != null) {
+                        if (replaceId == null) dao.setOnShelf(current.id, true)
                         dao.updateImportedIdentity(
                             id = current.id,
                             uri = Uri.fromFile(destination).toString(),
@@ -323,7 +337,9 @@ class ComicRepository(context: Context) {
                             pageCount = pageCount,
                         )
                         val updated = dao.getById(current.id)!!
-                        if (current.isMissing) {
+                        if (!current.onShelf && updated.onShelf) {
+                            AddComicOutcome.Added(updated)
+                        } else if (current.isMissing) {
                             AddComicOutcome.Restored(updated)
                         } else {
                             AddComicOutcome.AlreadyInLibrary(updated)
@@ -338,30 +354,14 @@ class ComicRepository(context: Context) {
                                     title = title,
                                     pageCount = pageCount,
                                     addedAt = now,
-                                    lastReadAt = now,
                                     sourceType = BookSourceType.IMPORTED_ARCHIVE,
                                 )
                             )
-                        if (id != -1L) {
-                            AddComicOutcome.Added(dao.getById(id)!!)
-                        } else {
-                            val conflict =
-                                dao.getByFileKey(fileKey)
-                                    ?: dao.getByUri(Uri.fromFile(destination).toString())
-                                    ?: error(
-                                        "Comic insert conflicted but no existing row was found"
-                                    )
-                            dao.updateImportedIdentity(
-                                conflict.id,
-                                Uri.fromFile(destination).toString(),
-                                BookSourceType.IMPORTED_ARCHIVE,
-                                pageCount,
-                            )
-                            AddComicOutcome.AlreadyInLibrary(dao.getById(conflict.id)!!)
-                        }
+                        check(id != -1L) { "漫画已存在，请重新选择" }
+                        AddComicOutcome.Added(dao.getById(id)!!)
                     }
+                    }.also { committed = true }
                 }
-                committed = true
                 if (existing?.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
                     runCatching {
                         appContext.contentResolver.releasePersistableUriPermission(
@@ -503,7 +503,7 @@ class ComicRepository(context: Context) {
         }
     }
 
-    /** Removes a shelf entry and only deletes bytes owned by the app. */
+    /** Permanent removal from the library. Shelf removal must only call setOnShelf. */
     suspend fun deleteComic(comic: ComicEntity) {
         if (comic.sourceType == BookSourceType.CREATED_ALBUM) {
             albumFileMutex.withLock {
@@ -513,6 +513,10 @@ class ComicRepository(context: Context) {
             return
         }
         syncMutex.withLock {
+            val current = dao.getById(comic.id) ?: return
+            check(current.sourceType == comic.sourceType && current.uri == comic.uri) {
+                "保存方式已变化，请重新确认"
+            }
             db.withTransaction {
                 if (shouldPersistLibraryExclusion(comic.sourceType)) {
                     exclusionDao.upsert(
@@ -538,8 +542,8 @@ class ComicRepository(context: Context) {
                     )
                 }
             }
+            deleteComicArtifacts(comic)
         }
-        deleteComicArtifacts(comic)
     }
 
     fun observeFolders(): Flow<List<FolderWithCount>> = folderDao.observeFoldersWithCount()
@@ -571,17 +575,12 @@ class ComicRepository(context: Context) {
         }
     }
 
-    /**
-     * 移除库目录：应用层手动级联——删该目录扫出的漫画（含封面）、删目录行、 释放树权限。只 release 树 Uri：子文件从未单独 take 过权限
-     * （树授权覆盖整棵子树）。手动添加的条目（folderId=null）不受影响。
-     */
+    /** Keep the same comic IDs so that reauthorizing a tree reconnects bookmarks and history. */
     suspend fun removeFolder(folder: LibraryFolderEntity) {
-        val removedComics = syncMutex.withLock {
-            val comics = db.withTransaction {
-                val existing = dao.getByFolderId(folder.id)
-                dao.deleteByFolderId(folder.id)
+        syncMutex.withLock {
+            db.withTransaction {
+                dao.detachFolder(folder.id)
                 folderDao.deleteById(folder.id)
-                existing
             }
             runCatching {
                 appContext.contentResolver.releasePersistableUriPermission(
@@ -589,9 +588,7 @@ class ComicRepository(context: Context) {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            comics
         }
-        removedComics.forEach(::deleteComicArtifacts)
     }
 
     /**
@@ -667,7 +664,8 @@ class ComicRepository(context: Context) {
                 skippedVirtualPdfCount = scan.skippedVirtualPdfCount,
             )
         }
-        findSeriesOverlap(scan.files, excludeComicId = null)?.let { overlap ->
+        val detached = dao.getByFileKey(ComicIdentity.folderKey(treeUri))
+        findSeriesOverlap(scan.files, excludeComicId = detached?.id)?.let { overlap ->
             return AddSeriesFolderOutcome.Overlap(overlap.first, overlap.second)
         }
 
@@ -748,6 +746,7 @@ class ComicRepository(context: Context) {
                     markedMissing += partial.markedMissing
                     restored += partial.restored
                     alreadyInLibrary += partial.alreadyInLibrary
+                    failed += partial.failedFolders
                 }
             }
         }
@@ -782,9 +781,12 @@ class ComicRepository(context: Context) {
             try {
                 scanner.scanFolder(folder.treeUri.toUri()).distinctBy { it.fileKey }
             } catch (_: LibraryScanner.FolderAccessException) {
-                // 目录打不开：返回空结果，外层把它加入 failed
-                return ScanResult(0, 0, 0, 0, emptyList())
+                val message = "无法访问「${folder.displayName}」，请重新关联文件夹"
+                updateFolderIssue(folder, "root-inaccessible", message)
+                return ScanResult(0, 0, 0, 0, listOf(message))
             }
+
+        if (folder.scanIssue != null) folderDao.update(folder.copy(scanIssue = null, scanIssueKey = null))
 
         val existing = dao.getByFolderId(folder.id)
         val diff =
@@ -821,10 +823,11 @@ class ComicRepository(context: Context) {
 
             // 目录里有、库里没有 → 新书入库
             val knownComics = getComicsByFileKeys(diff.newFiles.map { it.fileKey })
-            val knownMissingIds = knownComics.filter { it.isMissing }.map { it.id }
-            if (knownMissingIds.isNotEmpty()) {
-                dao.setMissing(knownMissingIds, false)
-                restored += knownMissingIds.size
+            for (known in knownComics) {
+                if (known.isMissing && known.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
+                    dao.reconnect(known.id, folder.id, scannedByKey.getValue(known.fileKey).uri)
+                    restored++
+                }
             }
             val knownKeys = knownComics.map { it.fileKey }.toSet()
             val newFiles = diff.newFiles.filter { it.fileKey !in knownKeys }
@@ -842,6 +845,7 @@ class ComicRepository(context: Context) {
                                     ),
                                 folderId = folder.id,
                                 addedAt = now,
+                                onShelf = false,
                             )
                         }
                     )
@@ -986,6 +990,10 @@ class ComicRepository(context: Context) {
 
         val now = System.currentTimeMillis()
         val folderKey = ComicIdentity.folderKey(treeUri)
+        dao.getByFileKey(folderKey)?.let { detached ->
+            dao.reconnect(detached.id, folder.id, treeUri.toString())
+            return detached.copy(folderId = folder.id, isMissing = false)
+        }
         val id =
             dao.insert(
                 ComicEntity(
@@ -993,7 +1001,7 @@ class ComicRepository(context: Context) {
                     fileKey = folderKey,
                     title = folder.displayName,
                     addedAt = now,
-                    lastReadAt = now,
+                    onShelf = false,
                     folderId = folder.id,
                     sourceType = BookSourceType.PDF_SERIES,
                 )
@@ -1021,6 +1029,9 @@ class ComicRepository(context: Context) {
                 completeScan = completeScan,
             )
         chapterDao.applyDiff(diff)
+        if (existing.isNotEmpty() && diff.addedCount > 0) {
+            dao.markUpdated(comic.id, System.currentTimeMillis())
+        }
 
         // 章节重排后，用户上次读到的章节可能挪到了新位置。按 fileKey 跟踪
         // 把 lastReadChapterIndex 重新指向同一章节的新索引——否则中间插章
@@ -1229,9 +1240,11 @@ class ComicRepository(context: Context) {
     }
 
     private suspend fun existingComicOutcome(comic: ComicEntity): AddComicOutcome {
+        if (!comic.onShelf) dao.setOnShelf(comic.id, true)
+        if (!comic.onShelf && !comic.isMissing) return AddComicOutcome.Added(comic.copy(onShelf = true))
         if (!comic.isMissing) return AddComicOutcome.AlreadyInLibrary(comic)
         dao.setMissing(listOf(comic.id), false)
-        return AddComicOutcome.Restored(comic.copy(isMissing = false))
+        return AddComicOutcome.Restored(dao.getById(comic.id)!!)
     }
 
     private suspend fun getComicsByFileKeys(fileKeys: List<String>): List<ComicEntity> {

@@ -17,7 +17,7 @@ data class GroupWithCount(
 @Dao
 interface ComicGroupDao {
     @Query(
-        """SELECT g.*, (SELECT COUNT(*) FROM comics c WHERE c.groupId = g.id) AS comicCount
+        """SELECT g.*, (SELECT COUNT(*) FROM comics c WHERE c.groupId = g.id AND c.onShelf = 1 AND c.isDraft = 0) AS comicCount
            FROM comic_groups g ORDER BY g.createdAt"""
     )
     fun observeGroupsWithCount(): Flow<List<GroupWithCount>>

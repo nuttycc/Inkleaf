@@ -185,7 +185,6 @@ class AlbumRepository(context: Context) {
                                         fileKey = "album:pending:$token",
                                         title = normalizedTitle,
                                         addedAt = now,
-                                        lastReadAt = now,
                                         sourceType = BookSourceType.CREATED_ALBUM,
                                         isDraft = true,
                                     )

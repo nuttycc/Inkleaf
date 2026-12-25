@@ -185,12 +185,11 @@ fun FoldersSheetContent(
 
     pendingDelete?.let { item ->
         ConfirmDialog(
-            title = "移除库目录",
+            title = "解除文件夹关联",
             text =
-                "移除「${item.folder.displayName}」？\n\n" +
-                    "该目录扫描到的 ${item.comicCount} 本漫画及其阅读进度将一并移除。" +
-                    "原文件不会被删除，手动添加的漫画不受影响。",
-            confirmLabel = "移除",
+                "停止同步「${item.folder.displayName}」？关联的 ${item.comicCount} 本漫画需要重新授权才能阅读。\n\n" +
+                    "保留原文件、书架、进度和书签。重新关联同一文件夹可以恢复访问。",
+            confirmLabel = "解除关联",
             onConfirm = {
                 viewModel.removeFolder(item.folder)
                 pendingDelete = null
