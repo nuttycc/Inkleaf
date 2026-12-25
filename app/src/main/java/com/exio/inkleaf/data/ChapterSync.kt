@@ -6,7 +6,8 @@ import com.exio.inkleaf.data.db.ChapterEntity
  * 一次章节扫描 diff 的纯计算结果。落库由 [ChapterDao.applyDiff] 在一个事务里完成。
  *
  * 设计要点：fileKey 是章节的稳定身份，chapterIndex 仅是展示顺序。因此 diff 以 fileKey 匹配同章节——索引/标题变化走"更新"而非"删除+新增"，从而保留该章节
- * 已回填的 pageCount 等字段，并保留阅读进度（进度按 chapterIndex 存，重排后 索引语义已变，但 spec 只强制 later-chapter 场景进度不丢，这里满足）。
+     * 已回填的 pageCount 等字段。PDF 阅读进度写入时按 fileKey 解析，漫画表里的
+     * lastReadChapterIndex 则在重排后单独映射，避免索引变化造成进度错位。
  */
 data class ChapterDiff(
     val toInsert: List<ChapterEntity>,
@@ -62,6 +63,7 @@ object ChapterSync {
                         mimeType = pdf.mimeType,
                         size = pdf.size,
                         lastModified = pdf.lastModified,
+                        isNew = existing.isNotEmpty(),
                     )
                 )
             } else {

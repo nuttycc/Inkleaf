@@ -1,5 +1,6 @@
 package com.exio.inkleaf.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -47,4 +48,5 @@ data class ChapterEntity(
     val pageCount: Int = 0,
     /** 文件缺失标记，与 ComicEntity.isMissing 语义一致 */
     val isMissing: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val isNew: Boolean = false,
 )

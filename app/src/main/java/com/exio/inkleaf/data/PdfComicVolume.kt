@@ -168,7 +168,7 @@ class PdfComicVolume(
             val pageCount = layout.pageCounts[index]
             if (pageCount < 0) break
             if (pageCount > 0 && globalPage < startPage + pageCount) {
-                return ChapterProgress(index, globalPage - startPage)
+                return ChapterProgress(index, globalPage - startPage, chapters[index].fileKey)
             }
             startPage += pageCount.coerceAtLeast(0)
         }
@@ -181,7 +181,7 @@ class PdfComicVolume(
         // can surface the existing chapter-open error without producing a negative page index.
         val pageInChapter =
             if (pages <= 0) 0 else (globalPage - layout.startPages[chapter]).coerceIn(0, pages - 1)
-        return ChapterProgress(chapter, pageInChapter)
+        return ChapterProgress(chapter, pageInChapter, chapters[chapter].fileKey)
     }
 
     override fun chapterPageToGlobal(chapterIndex: Int, pageIndex: Int): Int {

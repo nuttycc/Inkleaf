@@ -122,8 +122,7 @@ class ReaderViewModel(
             repo.saveProgress(
                 comicId,
                 comic?.sourceType ?: BookSourceType.EXTERNAL_ARCHIVE,
-                latest.chapterIndex,
-                latest.pageIndex,
+                latest,
             )
         }
 
@@ -540,7 +539,7 @@ class ReaderViewModel(
     }
 
     private fun persistCurrentProgressInApplicationScope() {
-        if (isPreview) return
+        if (isPreview || state !is ReaderUiState.Ready) return
         val opened = volume ?: return
         val latest = opened.globalToChapterPage(currentPage)
         val sourceType = comic?.sourceType ?: BookSourceType.EXTERNAL_ARCHIVE
@@ -548,12 +547,7 @@ class ReaderViewModel(
         applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
             queuedJob?.join()
             runCatching {
-                repo.saveProgress(
-                    comicId,
-                    sourceType,
-                    latest.chapterIndex,
-                    latest.pageIndex,
-                )
+                repo.saveProgress(comicId, sourceType, latest)
             }
         }
     }

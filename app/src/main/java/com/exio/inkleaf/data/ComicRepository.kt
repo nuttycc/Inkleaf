@@ -145,8 +145,9 @@ class ComicRepository(context: Context) {
                 title = comic.title,
             )
         }
-        // Keep missing chapters in the volume so the reader can preserve their position
-        // and show them as disabled in the chapter list.
+        // Keep missing chapters in the volume so the reader can show them as disabled in the
+        // chapter list. ChapterDao places them after readable chapters so live indices remain
+        // contiguous even when a removed file shares an old chapterIndex with a live file.
         if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
             val book = ComicBook.openOwned(importedComicFile(comic.fileKey))
             return ZipComicVolume(book, comic.title)
@@ -434,12 +435,21 @@ class ComicRepository(context: Context) {
             throw ComicOpenException("保存漫画副本失败：${error.message}", error)
         }
 
-    suspend fun saveProgress(id: Long, sourceType: BookSourceType, chapterIndex: Int, page: Int) {
+    suspend fun saveProgress(id: Long, sourceType: BookSourceType, progress: ChapterProgress) {
+        val page = progress.pageIndex
         if (sourceType == BookSourceType.CREATED_ALBUM) {
             val pageId = db.albumPageDao().getIdByPosition(id, page)
             dao.updateAlbumProgress(id, page, pageId, System.currentTimeMillis())
+        } else if (sourceType == BookSourceType.PDF_SERIES) {
+            val fileKey = progress.chapterFileKey ?: return
+            db.withTransaction {
+                val chapter = db.chapterDao().getByFileKey(id, fileKey) ?: return@withTransaction
+                if (chapter.isMissing) return@withTransaction
+                if (chapter.isNew) db.chapterDao().markRead(chapter.id)
+                dao.updateProgress(id, chapter.chapterIndex, page, System.currentTimeMillis())
+            }
         } else {
-            dao.updateProgress(id, chapterIndex, page, System.currentTimeMillis())
+            dao.updateProgress(id, progress.chapterIndex, page, System.currentTimeMillis())
         }
     }
 
@@ -1126,7 +1136,7 @@ class ComicRepository(context: Context) {
     /**
      * 给 PDF 章节目录补封面。首次导入时 comics 表刚插入，封面为空； 通过 [ComicVolume] 读第一个可读章节的第一页生成封面。
      *
-     * 缺失章节可能排在可读章节之前，因此不能假定索引 0 一定能打开。所有 PDF 打开都走 Dispatchers.IO，避免在主线程做 native 解析。
+     * 仍需从首个可读章节生成封面，因为目录可能包含不可读的 PDF。所有 PDF 打开都走 Dispatchers.IO，避免在主线程做 native 解析。
      */
     private suspend fun backfillSeriesCover(outcome: AddSeriesFolderOutcome) {
         val comic = (outcome as? AddSeriesFolderOutcome.Added)?.comic ?: return

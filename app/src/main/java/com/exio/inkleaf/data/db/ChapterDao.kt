@@ -10,10 +10,12 @@ import com.exio.inkleaf.data.ChapterDiff
 
 @Dao
 abstract class ChapterDao {
-    @Query("SELECT * FROM chapters ORDER BY comicId, chapterIndex")
+    // A temporarily missing row can share its former index with a live chapter. Keep all
+    // live chapters in their reader positions, with unavailable entries at the end.
+    @Query("SELECT * FROM chapters ORDER BY comicId, isMissing, chapterIndex")
     abstract fun observeAll(): kotlinx.coroutines.flow.Flow<List<ChapterEntity>>
 
-    @Query("SELECT * FROM chapters WHERE comicId = :comicId ORDER BY chapterIndex")
+    @Query("SELECT * FROM chapters WHERE comicId = :comicId ORDER BY isMissing, chapterIndex")
     abstract suspend fun getByComicId(comicId: Long): List<ChapterEntity>
 
     @Query(
@@ -38,6 +40,9 @@ abstract class ChapterDao {
 
     @Query("UPDATE chapters SET pageCount = :pageCount WHERE id = :id")
     abstract suspend fun updatePageCount(id: Long, pageCount: Int)
+
+    @Query("UPDATE chapters SET isNew = 0 WHERE id = :id AND isNew = 1")
+    abstract suspend fun markRead(id: Long)
 
     @Query("UPDATE chapters SET isMissing = :missing WHERE id IN (:ids)")
     abstract suspend fun setMissing(ids: List<Long>, missing: Boolean)

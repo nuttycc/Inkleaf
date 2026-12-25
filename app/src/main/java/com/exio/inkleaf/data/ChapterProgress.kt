@@ -8,4 +8,6 @@ package com.exio.inkleaf.data
 data class ChapterProgress(
     val chapterIndex: Int,
     val pageIndex: Int,
+    /** A rescan may reorder PDFs between rendering a page and persisting its position. */
+    val chapterFileKey: String? = null,
 )

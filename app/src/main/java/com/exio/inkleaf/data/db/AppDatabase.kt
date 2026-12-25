@@ -30,7 +30,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // v17 persists comics explicitly excluded from directory scans.
     // v18 keeps custom group membership for online shelf comics alongside local groups.
     // v19: preserve every existing shelf entry. Only future discoveries start off the shelf.
-    version = 19,
+    // v20 tracks unread additions by PDF file, independently of the book's last read time.
+    version = 20,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -68,11 +69,18 @@ abstract class AppDatabase : RoomDatabase() {
                                 AppDatabase::class.java,
                                 "comic_reader.db",
                             )
-                            .addMigrations(MIGRATION_17_18, MIGRATION_18_19)
+                            .addMigrations(MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20)
                             .fallbackToDestructiveMigration(dropAllTables = true)
                             .build()
                             .also { instance = it }
                 }
+
+        private val MIGRATION_19_20 =
+            object : Migration(19, 20) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE chapters ADD COLUMN isNew INTEGER NOT NULL DEFAULT 0")
+                }
+            }
 
         private val MIGRATION_18_19 =
             object : Migration(18, 19) {
