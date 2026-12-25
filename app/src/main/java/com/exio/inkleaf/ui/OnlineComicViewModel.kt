@@ -10,7 +10,6 @@ import com.exio.inkleaf.plugin.ComicSummary
 import com.exio.inkleaf.plugin.FavoritePreferences
 import com.exio.inkleaf.plugin.OnlineAvailability
 import com.exio.inkleaf.plugin.OnlineComicRecord
-import com.exio.inkleaf.plugin.OnlineContentRepository
 import com.exio.inkleaf.plugin.OnlineReadingPosition
 import com.exio.inkleaf.plugin.OnlineUserReference
 import com.exio.inkleaf.plugin.PluginActionDescriptor
@@ -52,7 +51,7 @@ internal data class OnlineComicUiState(
     val isInitialLoading: Boolean = detail == null,
     val isRefreshing: Boolean = false,
     val isStale: Boolean = false,
-    val isBookmarked: Boolean = false,
+    val isBookmarked: Boolean? = null,
     val comicActions: List<PluginActionDescriptor> = emptyList(),
     val isComicActionRunning: Boolean = false,
     val position: OnlineReadingPosition? = null,
@@ -116,17 +115,6 @@ internal data class OnlineFavoriteSheetState(
         get() = runningAction != null
 }
 
-internal suspend fun observeOnlineComicPosition(
-    repository: OnlineContentRepository,
-    pluginId: String,
-    sourceId: String,
-    onRecord: (OnlineComicRecord?) -> Unit,
-) {
-    repository.revision.collectLatest {
-        onRecord(withContext(Dispatchers.IO) { repository.get(pluginId, sourceId) })
-    }
-}
-
 internal class OnlineComicViewModel(
     app: Application,
     private val pluginId: String,
@@ -145,6 +133,7 @@ internal class OnlineComicViewModel(
     private val seed = summaryJson?.parseRouteSeedOrNull()
     private val bookmarkMutationMutex = Mutex()
     private var bookmarkMutationVersion = 0
+    private var pendingBookmark: Boolean? = null
     private var persistedBookmarkState = false
     private var refreshJob: Job? = null
     private var comicActionJob: Job? = null
@@ -192,23 +181,44 @@ internal class OnlineComicViewModel(
             }
         }
         viewModelScope.launch {
-            observeOnlineComicPosition(
-                repository = application.onlineContentRepository,
-                pluginId = pluginId,
-                sourceId = sourceId,
-            ) { record ->
-                _state.value =
-                    _state.value.copy(
-                        position = record?.position,
-                        newChapterIds = record?.newChapterIds.orEmpty(),
-                    )
-            }
+            application.onlineContentRepository.revision.collectLatest { readUserRecord(it) }
         }
         refresh(force = false)
         loadComicActions()
     }
 
     fun retry() = refresh(force = true)
+
+    // Subscriptions, restore and the shelf can all change this record while details stay open.
+    // Publish only a current revision, after any local write, preserving a newer pending tap.
+    private suspend fun readUserRecord(revision: Int) {
+        val repository = application.onlineContentRepository
+        val record =
+            try {
+                withContext(Dispatchers.IO) { repository.get(pluginId, sourceId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.value = _state.value.copy(errorMessage = "暂时无法读取书架和阅读进度")
+                return
+            }
+        bookmarkMutationMutex.withLock {
+            if (revision != repository.revision.value) return
+            val bookmarked = record?.references?.contains(OnlineUserReference.BOOKMARK) == true
+            if (pendingBookmark == null && persistedBookmarkState && !bookmarked) {
+                // An external removal also supersedes any pending automatic website favorite.
+                bookmarkMutationVersion++
+                if (_favoriteSheet.value?.fromShelf == true) dismissFavoriteSheet()
+            }
+            persistedBookmarkState = bookmarked
+            _state.value =
+                _state.value.copy(
+                    isBookmarked = pendingBookmark ?: bookmarked,
+                    position = record?.position,
+                    newChapterIds = record?.newChapterIds.orEmpty(),
+                )
+        }
+    }
 
     fun consumeActionFeedback() {
         _actionFeedback.value = null
@@ -547,9 +557,10 @@ internal class OnlineComicViewModel(
 
     fun toggleBookmark() {
         val expected = session.value
-        val previousState = _state.value.isBookmarked
+        val previousState = _state.value.isBookmarked ?: return
         val nextState = !previousState
         val mutationVersion = ++bookmarkMutationVersion
+        pendingBookmark = nextState
         _state.value = _state.value.copy(isBookmarked = nextState)
         viewModelScope.launch {
             try {
@@ -564,6 +575,7 @@ internal class OnlineComicViewModel(
                         )
                     }
                     persistedBookmarkState = nextState
+                    if (mutationVersion == bookmarkMutationVersion) pendingBookmark = null
                 }
                 if (mutationVersion == bookmarkMutationVersion) {
                     if (nextState) afterShelved(expected, mutationVersion)
@@ -575,6 +587,7 @@ internal class OnlineComicViewModel(
                 throw error
             } catch (error: Exception) {
                 if (mutationVersion == bookmarkMutationVersion) {
+                    pendingBookmark = null
                     _state.value =
                         _state.value.copy(
                             isBookmarked = persistedBookmarkState,
@@ -587,11 +600,12 @@ internal class OnlineComicViewModel(
 
     private fun refresh(force: Boolean) {
         val generation = ++refreshGeneration
-        val bookmarkVersionAtStart = bookmarkMutationVersion
         refreshJob?.cancel()
         refreshJob =
             viewModelScope.launch {
                 _state.value = _state.value.copy(errorMessage = null)
+                val repository = application.onlineContentRepository
+                if (force) readUserRecord(repository.revision.value)
                 val startup =
                     withContext(Dispatchers.IO) {
                         val installed = application.pluginManager.installed()
@@ -599,10 +613,10 @@ internal class OnlineComicViewModel(
                         StartupSnapshot(
                             sourceName = plugin?.manifest?.name ?: pluginId,
                             pluginVersion = plugin?.state?.activeVersion,
-                            record = application.onlineContentRepository.get(pluginId, sourceId),
+                            record = runCatchingStorage { repository.get(pluginId, sourceId) },
                         )
                     }
-                publishSnapshot(startup, bookmarkVersionAtStart)
+                publishSnapshot(startup)
 
                 val cached = startup.record
                 if (!force && cached.isFresh(startup.pluginVersion, clockMs(), ttlMs)) {
@@ -671,11 +685,8 @@ internal class OnlineComicViewModel(
             }
     }
 
-    private fun publishSnapshot(startup: StartupSnapshot, bookmarkVersionAtStart: Int) {
+    private fun publishSnapshot(startup: StartupSnapshot) {
         val record = startup.record
-        val mayPublishBookmark = bookmarkMutationVersion == bookmarkVersionAtStart
-        val bookmarked = record?.references?.contains(OnlineUserReference.BOOKMARK) == true
-        if (mayPublishBookmark) persistedBookmarkState = bookmarked
         _state.value =
             _state.value.copy(
                 sourceName = startup.sourceName,
@@ -683,8 +694,6 @@ internal class OnlineComicViewModel(
                 chapters = record?.chapters ?: _state.value.chapters,
                 hasLoadedChapters = record?.chaptersFetchedAtMs?.let { it > 0L } == true,
                 isInitialLoading = record?.detail == null && _state.value.detail == null,
-                isBookmarked = if (mayPublishBookmark) bookmarked else _state.value.isBookmarked,
-                position = record?.position ?: _state.value.position,
             )
     }
 

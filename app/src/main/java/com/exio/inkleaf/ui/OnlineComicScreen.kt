@@ -317,7 +317,7 @@ fun OnlineComicScreen(
                                         }
 
                                         // Quick Bookmark Action
-                                        if (state.isBookmarked) {
+                                        if (state.isBookmarked == true) {
                                             FilledTonalButton(
                                                 onClick = viewModel::toggleBookmark,
                                                 contentPadding =
@@ -344,6 +344,7 @@ fun OnlineComicScreen(
                                         } else {
                                             OutlinedButton(
                                                 onClick = viewModel::toggleBookmark,
+                                                enabled = state.isBookmarked != null,
                                                 contentPadding =
                                                     PaddingValues(
                                                         horizontal = 10.dp,
