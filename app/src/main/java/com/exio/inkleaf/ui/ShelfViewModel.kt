@@ -267,7 +267,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
 
     /** 手动/自动刷新入口；Job.isActive 一行实现"扫描中不重复扫" */
     fun refresh(manual: Boolean = false) {
-        if (scanJob?.isActive == true) return
+        if (scanJob?.isActive == true || _scanState.value.seriesConfirmations.isNotEmpty()) return
         scanJob =
             viewModelScope.launch {
                 _scanState.value = ScanState(isScanning = true, isManual = manual)
@@ -342,17 +342,30 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         }
     }
 
-    /** 添加 PDF 章节目录：把目录内 PDF 作为一本书导入。 */
-    fun addSeriesFolder(uri: Uri, approvedLargeScan: Boolean = false) {
-        if (scanJob?.isActive == true) return
-        if (!approvedLargeScan) rememberLastPickedFolder(uri)
+    /** A picker result takes precedence over the foreground refresh started on return. */
+    fun addSeriesFolder(
+        uri: Uri,
+        comicId: Long? = null,
+        confirmation: SeriesScanConfirmation? = null,
+    ) {
+        scanJob?.cancel()
+        if (confirmation == null) rememberLastPickedFolder(uri)
         scanJob =
             viewModelScope.launch {
                 _scanState.value = ScanState(isScanning = true, isManual = true)
                 val msg =
                     try {
-                        when (val outcome = repo.addSeriesFolderAndSync(uri, approvedLargeScan)) {
-                            is AddSeriesFolderOutcome.Duplicate -> "该目录已在漫画库中"
+                        val outcome =
+                            withContext(Dispatchers.IO) {
+                                repo.addSeriesFolderAndSync(
+                                    treeUri = uri,
+                                    comicId = comicId,
+                                    approvedLargeScan = confirmation?.allowLargeScan == true,
+                                    approvedLegacyLink = confirmation?.legacyComicTitle != null,
+                                )
+                            }
+                        when (outcome) {
+                            is AddSeriesFolderOutcome.Duplicate -> "该文件夹已在书库中，请选择其他文件夹"
                             is AddSeriesFolderOutcome.Empty ->
                                 buildString {
                                     append("所选目录中没有可导入的 PDF 文件")
@@ -366,9 +379,19 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
 
                             is AddSeriesFolderOutcome.Added ->
                                 buildString {
-                                    append(
-                                        "本地书库已收录《${outcome.comic.title}》，共 ${outcome.chaptersAdded} 章"
-                                    )
+                                    if (outcome.reconnected) {
+                                        append("已重新关联《${outcome.comic.title}》")
+                                        if (
+                                            outcome.chaptersAdded > 0 &&
+                                                confirmation?.legacyComicTitle == null
+                                        ) {
+                                            append("；新增 ${outcome.chaptersAdded} 章")
+                                        }
+                                    } else {
+                                        append(
+                                            "本地书库已收录《${outcome.comic.title}》，共 ${outcome.chaptersAdded} 章"
+                                        )
+                                    }
                                     if (outcome.duplicateNameCount > 0) {
                                         append("；${outcome.duplicateNameCount} 个同名章节已用路径区分")
                                     }
@@ -390,16 +413,22 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
                                 "目录超过安全扫描上限（${scanLimitLabel(outcome.limit)}）"
 
                             is AddSeriesFolderOutcome.Overlap ->
-                                "与《${outcome.comicTitle}》有 ${outcome.fileCount} 个重复 PDF，未导入"
+                                "与《${outcome.comicTitle}》有 ${outcome.fileCount} 个重复 PDF，未关联"
 
                             is AddSeriesFolderOutcome.Incomplete ->
                                 "扫描不完整：已发现 ${outcome.discoveredPdfCount} 个 PDF，但有 " +
                                     "${outcome.inaccessibleDirectoryCount} 个目录无法访问，请稍后重试"
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: SecurityException) {
                         "无法获得该目录的持久访问权限"
                     } catch (e: LibraryScanner.FolderAccessException) {
                         "无法访问该目录，可能权限被撤销或目录已被删除"
+                    } catch (e: IllegalStateException) {
+                        e.message ?: "无法核对 PDF 章节，请重新选择文件夹"
+                    } catch (_: Exception) {
+                        "关联 PDF 文件夹失败，请稍后重试"
                     }
                 _scanState.value = ScanState(message = msg)
             }
@@ -425,7 +454,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
                             seriesConfirmations = remaining,
                         )
                 }
-        } ?: addSeriesFolder(request.treeUri.toUri(), approvedLargeScan = true)
+        } ?: addSeriesFolder(request.treeUri.toUri(), request.comicId, request)
     }
 
     fun dismissSeriesScanConfirmation() {

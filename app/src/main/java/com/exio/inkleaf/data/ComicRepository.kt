@@ -46,9 +46,11 @@ data class ScanResult(
 data class SeriesScanConfirmation(
     val treeUri: String,
     val folderId: Long?,
+    val comicId: Long? = null,
     val displayName: String,
     val metrics: LibraryScanner.ScanMetrics,
-    val limit: LibraryScanner.ScanLimit,
+    val legacyComicTitle: String? = null,
+    val allowLargeScan: Boolean = true,
 )
 
 /** addFolderAndSync 的结果：目录是新加入的（携带首扫汇总）还是已存在 */
@@ -77,6 +79,7 @@ sealed interface AddSeriesFolderOutcome {
         val duplicateNameCount: Int,
         val inaccessibleDirectoryCount: Int,
         val skippedVirtualPdfCount: Int,
+        val reconnected: Boolean = false,
     ) : AddSeriesFolderOutcome
 
     data class NeedsConfirmation(val request: SeriesScanConfirmation) : AddSeriesFolderOutcome
@@ -687,107 +690,207 @@ class ComicRepository(context: Context) {
     suspend fun addSeriesFolderAndSync(
         treeUri: Uri,
         approvedLargeScan: Boolean = false,
+        comicId: Long? = null,
+        approvedLegacyLink: Boolean = false,
     ): AddSeriesFolderOutcome {
-        if (folderDao.getByTreeUri(treeUri.toString()) != null) {
+        if (comicId == null && folderDao.getByTreeUri(treeUri.toString()) != null) {
             return AddSeriesFolderOutcome.Duplicate
         }
         val displayName = DocumentFile.fromTreeUri(appContext, treeUri)?.name ?: "未命名目录"
         val scan =
-            try {
-                scanner.scanPdfsRecursively(
-                    treeUri = treeUri,
-                    confirmationThresholds =
-                        if (approvedLargeScan) null else LibraryScanner.SOFT_SCAN_THRESHOLDS,
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: LibraryScanner.FolderAccessException) {
-                throw error
-            }
+            scanner.scanPdfsRecursively(
+                treeUri = treeUri,
+                confirmationThresholds =
+                    if (approvedLargeScan) null else LibraryScanner.SOFT_SCAN_THRESHOLDS,
+            )
 
         when (scan.stopReason) {
-            LibraryScanner.ScanStopReason.CONFIRMATION_REQUIRED -> {
+            LibraryScanner.ScanStopReason.CONFIRMATION_REQUIRED ->
                 return AddSeriesFolderOutcome.NeedsConfirmation(
                     SeriesScanConfirmation(
                         treeUri = treeUri.toString(),
                         folderId = null,
+                        comicId = comicId,
                         displayName = displayName,
                         metrics = scan.metrics,
-                        limit = requireNotNull(scan.limit),
                     )
                 )
-            }
-
-            LibraryScanner.ScanStopReason.HARD_LIMIT_REACHED -> {
+            LibraryScanner.ScanStopReason.HARD_LIMIT_REACHED ->
                 return AddSeriesFolderOutcome.HardLimit(
                     metrics = scan.metrics,
                     limit = requireNotNull(scan.limit),
                 )
-            }
-
             null -> Unit
         }
-
         if (!scan.isComplete) {
             return AddSeriesFolderOutcome.Incomplete(
                 discoveredPdfCount = scan.files.size,
                 inaccessibleDirectoryCount = scan.inaccessibleDirectoryCount,
             )
         }
-
         if (scan.files.isEmpty()) {
             return AddSeriesFolderOutcome.Empty(
                 inaccessibleDirectoryCount = scan.inaccessibleDirectoryCount,
                 skippedVirtualPdfCount = scan.skippedVirtualPdfCount,
             )
         }
-        val detached = dao.getByFileKey(ComicIdentity.folderKey(treeUri))
-        findSeriesOverlap(scan.files, excludeComicId = detached?.id)?.let { overlap ->
-            return AddSeriesFolderOutcome.Overlap(overlap.first, overlap.second)
-        }
-
         val outcome =
             syncMutex.withLock {
-                if (folderDao.getByTreeUri(treeUri.toString()) != null) {
-                    return@withLock AddSeriesFolderOutcome.Duplicate
-                }
-                // Persist only after the user has approved the final scan size and validation
-                // succeeded.
-                appContext.contentResolver.takePersistableUriPermission(
+                commitSeriesScan(
                     treeUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    displayName,
+                    scan,
+                    comicId,
+                    approvedLargeScan,
+                    approvedLegacyLink,
                 )
-                db.withTransaction {
-                    val metrics = scan.metrics.takeIf { approvedLargeScan }
-                    val issue = seriesScanIssue(displayName, 0, scan.skippedVirtualPdfCount)
-                    val folderId =
-                        folderDao.insert(
-                            LibraryFolderEntity(
-                                treeUri = treeUri.toString(),
-                                displayName = displayName,
-                                addedAt = System.currentTimeMillis(),
-                                type = LibraryFolderType.SERIES,
-                                approvedPdfCount = metrics?.pdfCount ?: 0,
-                                approvedDirectoryCount = metrics?.directoryCount ?: 0,
-                                approvedEntryCount = metrics?.entryCount ?: 0,
-                                scanIssueKey = issue?.first,
-                                scanIssue = issue?.second,
-                            )
+            }
+        try {
+            backfillSeriesCover(outcome)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The directory is already linked. The reader can regenerate the cover on first open.
+        }
+        return outcome
+    }
+
+    /** Called under syncMutex. Recheck ownership after the scan and after any confirmation. */
+    private suspend fun commitSeriesScan(
+        treeUri: Uri,
+        displayName: String,
+        scan: LibraryScanner.PdfScanResult,
+        comicId: Long?,
+        approvedLargeScan: Boolean,
+        approvedLegacyLink: Boolean,
+    ): AddSeriesFolderOutcome {
+        val uri = treeUri.toString()
+        val selected = folderDao.getByTreeUri(uri)
+        val byKey = dao.getByFileKey(ComicIdentity.folderKey(treeUri))
+        val byUri = dao.getByUri(uri)
+        val target =
+            if (comicId != null) checkNotNull(dao.getById(comicId)) { "原漫画已被移除" }
+            else byUri ?: byKey
+        if (
+            (selected != null && (comicId == null || selected.id != target?.folderId)) ||
+                (byKey != null && byKey.id != target?.id) ||
+                (byUri != null && byUri.id != target?.id) ||
+                (comicId == null && target?.folderId != null)
+        ) {
+            return AddSeriesFolderOutcome.Duplicate
+        }
+        val previous =
+            target?.folderId?.let { id ->
+                val folder = folderDao.getById(id)
+                check(
+                    folder?.type == LibraryFolderType.SERIES &&
+                        dao.getByFolderId(id).singleOrNull()?.id == target.id
+                ) {
+                    "原文件夹关联已变化，请重新选择漫画"
+                }
+                folder
+            }
+        findSeriesOverlap(scan.files, excludeComicId = target?.id)?.let { (title, count) ->
+            return AddSeriesFolderOutcome.Overlap(title, count)
+        }
+        if (target != null) {
+            check(target.sourceType == BookSourceType.PDF_SERIES) { "所选文件夹已用于其他漫画" }
+            if (db.chapterDao().countByComicId(target.id) == 0) {
+                check(
+                    target.lastReadAt == 0L || target.lastReadChapterIndex in scan.files.indices
+                ) {
+                    "原进度超出所选文件夹的章节数，请核对文件夹"
+                }
+                if (!approvedLegacyLink) {
+                    return AddSeriesFolderOutcome.NeedsConfirmation(
+                        SeriesScanConfirmation(
+                            treeUri = uri,
+                            folderId = null,
+                            comicId = target.id,
+                            displayName = displayName,
+                            metrics = scan.metrics,
+                            legacyComicTitle = target.title,
+                            allowLargeScan = approvedLargeScan,
                         )
-                    val folder = folderDao.getAll().first { it.id == folderId }
-                    val comic = ensureSeriesComic(folder, treeUri)
-                    val added = syncSeriesChapters(comic, scan.files, completeScan = true)
+                    )
+                }
+            }
+        }
+
+        val metrics = scan.metrics.takeIf { approvedLargeScan }
+        val issue = seriesScanIssue(displayName, 0, scan.skippedVirtualPdfCount)
+        val folder =
+            LibraryFolderEntity(
+                id = previous?.id ?: 0,
+                treeUri = uri,
+                displayName = displayName,
+                addedAt = previous?.addedAt ?: System.currentTimeMillis(),
+                type = LibraryFolderType.SERIES,
+                approvedPdfCount = metrics?.pdfCount ?: 0,
+                approvedDirectoryCount = metrics?.directoryCount ?: 0,
+                approvedEntryCount = metrics?.entryCount ?: 0,
+                scanIssueKey = issue?.first,
+                scanIssue = issue?.second,
+            )
+        val resolver = appContext.contentResolver
+        val hadReadGrant =
+            resolver.persistedUriPermissions.any { it.uri == treeUri && it.isReadPermission }
+        var acquired = false
+        try {
+            return db.withTransaction {
+                val folderId =
+                    if (previous == null) folderDao.insert(folder)
+                    else {
+                        folderDao.update(folder)
+                        folder.id
+                    }
+                // Read progress again inside the transaction, after any concurrent reader save.
+                val comic =
+                    if (target == null) ensureSeriesComic(folder.copy(id = folderId), treeUri)
+                    else {
+                        dao.reconnect(target.id, folderId, uri)
+                        checkNotNull(dao.getById(target.id))
+                    }
+                val added = syncSeriesChapters(comic, scan.files, reconnect = target != null)
+                val result =
                     AddSeriesFolderOutcome.Added(
-                        comic = comic,
+                        comic = checkNotNull(dao.getById(comic.id)),
                         chaptersAdded = added,
                         duplicateNameCount = duplicateDisplayNameCount(scan.files),
                         inaccessibleDirectoryCount = scan.inaccessibleDirectoryCount,
                         skippedVirtualPdfCount = scan.skippedVirtualPdfCount,
+                        reconnected = target != null,
                     )
+                // Permission failure must roll back the same transaction as the chapter updates.
+                if (!hadReadGrant) {
+                    resolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                    acquired = true
+                }
+                result
+            }
+        } finally {
+            // Cancellation can arrive just after commit. Consult actual ownership before release.
+            withContext(NonCancellable) {
+                if (acquired && folderDao.getByTreeUri(uri) == null) {
+                    runCatching {
+                        resolver.releasePersistableUriPermission(
+                            treeUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                }
+                if (
+                    previous != null &&
+                        previous.treeUri != uri &&
+                        folderDao.getById(previous.id)?.treeUri == uri
+                ) {
+                    archives.releaseIfUnused(previous.treeUri.toUri())
                 }
             }
-        backfillSeriesCover(outcome)
-        return outcome
+        }
     }
 
     /**
@@ -996,7 +1099,6 @@ class ComicRepository(context: Context) {
                             folderId = folder.id,
                             displayName = folder.displayName,
                             metrics = scan.metrics,
-                            limit = requireNotNull(scan.limit),
                         ),
                     warning = issue.takeIf { changed },
                 )
@@ -1064,10 +1166,6 @@ class ComicRepository(context: Context) {
 
         val now = System.currentTimeMillis()
         val folderKey = ComicIdentity.folderKey(treeUri)
-        dao.getByFileKey(folderKey)?.let { detached ->
-            dao.reconnect(detached.id, folder.id, treeUri.toString())
-            return detached.copy(folderId = folder.id, isMissing = false)
-        }
         val id =
             dao.insert(
                 ComicEntity(
@@ -1091,9 +1189,19 @@ class ComicRepository(context: Context) {
         comic: ComicEntity,
         scannedPdfs: List<LibraryScanner.ScannedFile>,
         completeScan: Boolean = true,
+        reconnect: Boolean = false,
     ): Int {
         val chapterDao = db.chapterDao()
         val existing = chapterDao.getByComicId(comic.id)
+        if (reconnect && existing.isNotEmpty() && comic.lastReadAt > 0) {
+            check(
+                existing.count {
+                    !it.wasMissingBeforeRestore && it.chapterIndex == comic.lastReadChapterIndex
+                } == 1
+            ) {
+                "无法确定上次阅读的章节，已保留原关联"
+            }
+        }
         val diff =
             ChapterSync.computeDiff(
                 existing = existing,
@@ -1101,18 +1209,18 @@ class ComicRepository(context: Context) {
                 comicId = comic.id,
                 titleOf = ::titleFromFileName,
                 completeScan = completeScan,
+                reconnect = reconnect,
             )
         chapterDao.applyDiff(diff)
         if (existing.isNotEmpty() && diff.addedCount > 0) {
             dao.markUpdated(comic.id, System.currentTimeMillis())
         }
 
-        // 章节重排后，用户上次读到的章节可能挪到了新位置。按 fileKey 跟踪
-        // 把 lastReadChapterIndex 重新指向同一章节的新索引——否则中间插章
-        // 会让进度错位到新插入的章节。原章节被删/失效时不重写，打开时
-        // coerceIn 兜底，进度不丢。
-        ChapterSync.remapChapterIndex(existing, diff, comic.lastReadChapterIndex)?.let { newIndex ->
-            dao.updateLastReadChapterIndex(comic.id, newIndex)
+        if (comic.lastReadAt > 0) {
+            ChapterSync.remapChapterIndex(existing, diff, comic.lastReadChapterIndex)?.let {
+                newIndex ->
+                dao.updateLastReadChapterIndex(comic.id, newIndex)
+            }
         }
 
         return diff.addedCount

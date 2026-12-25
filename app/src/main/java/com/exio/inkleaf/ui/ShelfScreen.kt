@@ -176,6 +176,7 @@ fun ShelfScreen(
     var searching by rememberSaveable(library) { mutableStateOf(false) }
     var showLibraryOptions by remember { mutableStateOf(false) }
     var replaceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var reconnectId by rememberSaveable { mutableStateOf<Long?>(null) }
     val replacement =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             replaceId?.let { if (uri != null) viewModel.copyArchive(it, uri) }
@@ -251,11 +252,15 @@ fun ShelfScreen(
     val seriesTreePicker =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocumentTree()) {
             uri ->
+            val comicId = reconnectId
+            reconnectId = null
             if (uri != null) {
-                library = true
-                folderId = null
-                section = ShelfSection.ALL
-                viewModel.addSeriesFolder(uri)
+                if (comicId == null) {
+                    library = true
+                    folderId = null
+                    section = ShelfSection.ALL
+                }
+                viewModel.addSeriesFolder(uri, comicId)
             }
         }
 
@@ -281,17 +286,22 @@ fun ShelfScreen(
     )
 
     scanState.seriesConfirmations.firstOrNull()?.let { request ->
+        val legacyTitle = request.legacyComicTitle
         ConfirmDialog(
-            title = "继续扫描大型 PDF 目录？",
+            title = if (legacyTitle == null) "继续扫描大型 PDF 目录？" else "按章节顺序恢复进度？",
             text =
-                buildString {
-                    append("「${request.displayName}」已扫描到至少 ")
-                    append("${request.metrics.pdfCount} 个 PDF、")
-                    append("${request.metrics.directoryCount} 个目录和 ")
-                    append("${request.metrics.entryCount} 个项目。\n\n")
-                    append("继续后会重新扫描，并允许达到绝对安全上限。")
-                },
-            confirmLabel = "继续扫描",
+                if (legacyTitle != null) {
+                    "《$legacyTitle》没有章节清单，无法逐章核对。\n\n" +
+                        "「${request.displayName}」中有 ${request.metrics.pdfCount} 个 PDF。请确认它们属于这本漫画，且顺序与原来一致。顺序变化可能导致进度或书签错位。"
+                } else
+                    buildString {
+                        append("「${request.displayName}」已扫描到至少 ")
+                        append("${request.metrics.pdfCount} 个 PDF、")
+                        append("${request.metrics.directoryCount} 个目录和 ")
+                        append("${request.metrics.entryCount} 个项目。\n\n")
+                        append("继续后会重新扫描，并允许达到绝对安全上限。")
+                    },
+            confirmLabel = if (legacyTitle == null) "继续扫描" else "确认关联",
             onConfirm = viewModel::confirmSeriesScan,
             onDismiss = viewModel::dismissSeriesScanConfirmation,
         )
@@ -502,7 +512,8 @@ fun ShelfScreen(
                                             library = library,
                                             onClick = {
                                                 when {
-                                                    entry.comic.isMissing -> pendingAction = entry.comic
+                                                    entry.comic.isMissing ->
+                                                        pendingAction = entry.comic
                                                     entry.readAt == 0L && entry.chapters.size > 1 ->
                                                         directoryId = entry.comic.id
                                                     else -> onOpenComic(entry.comic.id, null)
@@ -563,6 +574,7 @@ fun ShelfScreen(
                 },
                 onAddSeriesFolder = {
                     showAddSheet = false
+                    reconnectId = null
                     seriesTreePicker.launch(buildFolderPickerInitialUri(lastPickedFolder))
                 },
                 onAddFile = {
@@ -639,33 +651,37 @@ fun ShelfScreen(
     }
 
     directoryId?.let { id ->
-        shelfState?.library?.find { it.comic.id == id }?.let { entry ->
-            ModalBottomSheet(
-                onDismissRequest = { directoryId = null },
-                sheetState = rememberExpandOnlySheetState(),
-            ) {
-                LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-                    item { StandardSheetTitle(entry.title) }
-                    lazyItems(entry.chapters, key = ChapterEntity::id) { chapter ->
-                        if (chapter.isMissing || entry.comic.isMissing) {
-                            InkleafInfoListItem(chapter.title, supporting = "文件暂不可用")
-                        } else {
-                            InkleafActionListItem(
-                                chapter.title,
-                                { openChapter(chapter) },
-                                supporting = when {
-                                    chapter == entry.currentChapter ->
-                                        "上次读到第 ${entry.comic.lastReadPage + 1} 页"
-                                    chapter.isNew -> "新章节"
-                                    chapter.pageCount > 0 -> "${chapter.pageCount} 页"
-                                    else -> null
-                                },
-                            )
+        shelfState
+            ?.library
+            ?.find { it.comic.id == id }
+            ?.let { entry ->
+                ModalBottomSheet(
+                    onDismissRequest = { directoryId = null },
+                    sheetState = rememberExpandOnlySheetState(),
+                ) {
+                    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                        item { StandardSheetTitle(entry.title) }
+                        lazyItems(entry.chapters, key = ChapterEntity::id) { chapter ->
+                            if (chapter.isMissing || entry.comic.isMissing) {
+                                InkleafInfoListItem(chapter.title, supporting = "文件暂不可用")
+                            } else {
+                                InkleafActionListItem(
+                                    chapter.title,
+                                    { openChapter(chapter) },
+                                    supporting =
+                                        when {
+                                            chapter == entry.currentChapter ->
+                                                "上次读到第 ${entry.comic.lastReadPage + 1} 页"
+                                            chapter.isNew -> "新章节"
+                                            chapter.pageCount > 0 -> "${chapter.pageCount} 页"
+                                            else -> null
+                                        },
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
     }
 
     pendingAction?.let { comic ->
@@ -702,6 +718,7 @@ fun ShelfScreen(
                 },
                 onReconnect = {
                     pendingAction = null
+                    reconnectId = comic.id
                     seriesTreePicker.launch(buildFolderPickerInitialUri(lastPickedFolder))
                 },
                 isAlbum = comic.sourceType == BookSourceType.CREATED_ALBUM,
@@ -1216,7 +1233,11 @@ private fun ComicActionSheetContent(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
         if (nextUpdate != null) {
-            InkleafActionListItem("阅读新章节", { onReadChapter(nextUpdate) }, supporting = nextUpdate.title)
+            InkleafActionListItem(
+                "阅读新章节",
+                { onReadChapter(nextUpdate) },
+                supporting = nextUpdate.title,
+            )
         }
         if (chapters > 0 && !comic.isMissing) {
             InkleafActionListItem("章节目录 · $chapters 章", onDirectory)
@@ -1232,8 +1253,12 @@ private fun ComicActionSheetContent(
             if (!comic.isMissing)
                 InkleafActionListItem("转为独立副本", onCopy, supporting = "保存到设置中指定的位置，停止跟随原文件更新")
             InkleafActionListItem("重新选择原文件", onReplace, supporting = "请选择同一本漫画。保存独立副本，保留进度和书签")
-        } else if (comic.sourceType == BookSourceType.PDF_SERIES && comic.isMissing) {
-            InkleafActionListItem("重新关联 PDF 文件夹", onReconnect)
+        } else if (comic.sourceType == BookSourceType.PDF_SERIES) {
+            InkleafActionListItem(
+                "重新关联 PDF 文件夹",
+                onReconnect,
+                supporting = "选择原文件夹或搬移后的完整目录，保留进度和书签",
+            )
         } else if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
             InkleafActionListItem("导出独立副本", onSaveAlbum, supporting = "选择保存位置，卸载应用后仍可保留")
         }
@@ -1693,11 +1718,12 @@ private fun ComicCard(
         Text(
             text =
                 if (library) {
-                    (if (comic.onShelf) "已在书架 · " else "") + when {
-                        comic.inUserFolder -> "自选文件夹"
-                        comic.appOwned -> "应用内保存"
-                        else -> "原文件"
-                    }
+                    (if (comic.onShelf) "已在书架 · " else "") +
+                        when {
+                            comic.inUserFolder -> "自选文件夹"
+                            comic.appOwned -> "应用内保存"
+                            else -> "原文件"
+                        }
                 } else if (comic.sourceType == BookSourceType.PDF_SERIES && comic.lastReadAt > 0) {
                     "第 ${comic.lastReadChapterIndex + 1} 章 · 第 ${comic.lastReadPage + 1} 页"
                 } else if (progress != null) {
@@ -1795,7 +1821,8 @@ private fun OnlineBookmarkedCard(
                 color = MaterialTheme.colorScheme.error,
             )
         } else if (record.newChapterIds.isNotEmpty()) {
-            val next = record.chapters.nextOnlineUpdate(record.position?.chapterId, record.newChapterIds)
+            val next =
+                record.chapters.nextOnlineUpdate(record.position?.chapterId, record.newChapterIds)
             UpdateLabel(record.newChapterIds.size, next?.title)
         }
     }
