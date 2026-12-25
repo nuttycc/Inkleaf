@@ -1,6 +1,8 @@
 package com.exio.inkleaf.data
 
 import android.net.Uri
+import androidx.core.net.toUri
+import androidx.documentfile.provider.DocumentFile
 import androidx.room.withTransaction
 import com.exio.inkleaf.InkleafApplication
 import com.exio.inkleaf.data.db.AlbumPageEntity
@@ -62,9 +64,11 @@ internal class LibraryBackup(private val app: InkleafApplication) {
     private val online = app.onlineContentRepository
     private val resolver = app.contentResolver
 
-    private fun archive(key: String) = File(app.filesDir, "imported/${importedComicFileName(key)}")
+    private val storage = ArchiveStorage(app)
 
-    private suspend fun capture(): Pair<LibrarySnapshot, List<File>> {
+    private data class Payload(val length: Long?, val key: String?, val open: () -> InputStream)
+
+    private suspend fun capture(): Pair<LibrarySnapshot, List<Payload>> {
         val comics = db.comicDao().observeAll().first()
         val albumIds =
             comics
@@ -82,9 +86,25 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                     it.readingSessions.isNotEmpty()
             }
         val archives = comics.filter { it.sourceType == BookSourceType.IMPORTED_ARCHIVE }
+        val times = mutableMapOf<Long, Long>()
+        val copies =
+            archives.map { comic ->
+                val length =
+                    if (comic.inUserFolder) {
+                        val document = DocumentFile.fromSingleUri(app, comic.uri.toUri())
+                        times[comic.id] = document?.lastModified() ?: 0L
+                        document?.length()?.takeIf { it > 0 }
+                    } else {
+                        val file = storage.privateFile(comic.fileKey)
+                        times[comic.id] = file.lastModified()
+                        file.length()
+                    }
+                Payload(length, comic.fileKey.takeIf { it.startsWith("archive:") }) {
+                    storage.read(comic)
+                }
+            }
         val files =
-            archives.map { archive(it.fileKey) } +
-                pages.map { resolveAlbumPageFile(app.filesDir, it.relativePath) } +
+            pages.map { resolveAlbumPageFile(app.filesDir, it.relativePath) } +
                 favorites.map { File(it.imagePath) } +
                 records.flatMap { record ->
                     record.pageFavorites.map(online::resolvePageFavoriteSnapshot)
@@ -128,9 +148,10 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         )
                     },
                 onlineGroups = db.onlineComicGroupDao().getAll(),
-                archiveTimes = archives.associate { it.id to archive(it.fileKey).lastModified() },
+                archiveTimes = times,
             )
-        return snapshot to files
+        return snapshot to
+            (copies + files.map { file -> Payload(file.length(), null) { file.inputStream() } })
     }
 
     suspend fun export(uri: Uri, progress: (String) -> Unit) =
@@ -142,23 +163,33 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                     check(
                         metadata.size <= MAX_METADATA &&
                             files.size <= MAX_FILES &&
-                            files.sumOf { it.length() } <= MAX_PAYLOAD
+                            files.sumOf { it.length ?: 0 } <= MAX_PAYLOAD
                     ) {
                         "备份过大，请先单独导出部分副本"
                     }
-                    check(files.all { it.isFile && it.length() > 0 }) { "有副本或收藏图片缺失，未能创建完整备份" }
+                    check(files.none { it.length == 0L }) { "有副本或收藏图片缺失，未能创建完整备份" }
                     val output = checkNotNull(resolver.openOutputStream(uri, "wt")) { "无法写入所选位置" }
                     ZipOutputStream(output.buffered()).use { zip ->
                         zip.putNextEntry(ZipEntry(MANIFEST))
                         zip.write(metadata)
                         zip.closeEntry()
                         zip.setLevel(0)
+                        var remaining = MAX_PAYLOAD
                         files.forEachIndexed { index, file ->
                             progress("正在备份文件 ${index + 1} / ${files.size}")
                             zip.putNextEntry(ZipEntry("data/$index"))
-                            file.inputStream().use {
-                                check(copyBounded(it, zip, MAX_PAYLOAD) == file.length())
+                            val digest = file.key?.let { MessageDigest.getInstance("SHA-256") }
+                            val bytes = file.open().use { copyBounded(it, zip, remaining, digest) }
+                            check(bytes > 0 && (file.length == null || bytes == file.length)) {
+                                "备份时文件发生变化，请丢弃未完成的备份并重试"
                             }
+                            if (digest != null)
+                                check(
+                                    "archive:${ReaderPageCacheKey.hex(digest.digest())}" == file.key
+                                ) {
+                                    "独立副本的内容已变化，请检查文件并丢弃未完成的备份"
+                                }
+                            remaining -= bytes
                             zip.closeEntry()
                         }
                         zip.putNextEntry(ZipEntry("complete"))
@@ -250,11 +281,17 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         if (original != content) {
             val legacy = db.comicDao().getByFileKey(original)
             if (legacy?.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
-                val file = archive(original)
-                if (file.isFile && archiveKey(file) == content) return original
+                if (storage.contentKey(legacy) == content) return original
             }
         }
-        val owned = archive(content)
+        val local = db.comicDao().getByFileKey(content)
+        if (local?.inUserFolder == true) {
+            check(storage.contentKey(local) == content) {
+                "无法核对自选文件夹中的《${local.title}》，请检查文件和授权后重试"
+            }
+            return content
+        }
+        val owned = storage.privateFile(content)
         check(!owned.exists() || (owned.isFile && archiveKey(owned) == content)) {
             "已有副本与备份内容不一致，已保留原文件"
         }
@@ -386,8 +423,9 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                 "备份与本机的漫画类型冲突"
                             }
                             if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
-                                val file = archive(existing.fileKey)
-                                if (!file.exists()) publish(archives.getValue(comic.id), file)
+                                val file = storage.privateFile(existing.fileKey)
+                                if (!existing.inUserFolder && !file.exists())
+                                    publish(archives.getValue(comic.id), file)
                                 if (existing.isMissing) dao.setMissing(listOf(existing.id), false)
                             }
                             if (comic.onShelf) dao.setOnShelf(existing.id, true)
@@ -409,7 +447,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                 archives[comic.id]?.let { source ->
                                     // An interrupted import may already have published verified
                                     // bytes.
-                                    archive(comic.fileKey).also {
+                                    storage.privateFile(comic.fileKey).also {
                                         if (!it.exists()) publish(source, it)
                                     }
                                 }

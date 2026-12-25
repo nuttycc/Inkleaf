@@ -5,6 +5,7 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="sharedpref" path="archive_storage.xml" />
         <!-- Album source images can be large and are intentionally restored from exported CBZ files. -->
         <exclude
             domain="file"
@@ -25,6 +26,7 @@
         -->
     </cloud-backup>
     <device-transfer>
+        <exclude domain="sharedpref" path="archive_storage.xml" />
         <exclude
             domain="file"
             path="albums/" />
