@@ -514,6 +514,7 @@ class MainActivity : AppCompatActivity() {
                                             onOpenComic = { id ->
                                                 outerNavController.navigate(ReaderRoute(id))
                                             },
+                                            onReadOnline = { outerNavController.navigate(it.toRoute()) },
                                             onOpenOnlineComic = { record ->
                                                 outerNavController.navigate(
                                                     OnlineComicRoute(
@@ -542,14 +543,7 @@ class MainActivity : AppCompatActivity() {
                                                     ReaderRoute(comicId, page)
                                                 )
                                             },
-                                            onOpenOnlineComic = { pluginId, sourceId ->
-                                                outerNavController.navigate(
-                                                    OnlineComicRoute(
-                                                        pluginId = pluginId,
-                                                        sourceId = sourceId,
-                                                    )
-                                                )
-                                            },
+                                            onOpenOnlineComic = { outerNavController.navigate(it.toRoute()) },
                                         )
                                     }
                                     composable<FavoritesRoute> {

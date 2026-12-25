@@ -13,6 +13,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,6 +68,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -106,6 +109,7 @@ import com.exio.inkleaf.data.ShelfSourceFilter
 import com.exio.inkleaf.data.db.BookSourceType
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.GroupWithCount
+import com.exio.inkleaf.data.fileNameForTitle
 import com.exio.inkleaf.plugin.OnlineComicRecord
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
@@ -132,10 +136,7 @@ internal fun buildFolderPickerInitialUri(lastPickedFolder: String?): Uri? {
         }
         val documentId: String? = DocumentsContract.getTreeDocumentId(treeUri)
         if (documentId.isNullOrBlank()) return null
-        DocumentsContract.buildDocumentUriUsingTree(
-            treeUri,
-            documentId,
-        )
+        DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
     } catch (_: IllegalArgumentException) {
         null
     }
@@ -148,6 +149,7 @@ fun ShelfScreen(
     onPickFiles: (List<Uri>) -> Unit,
     onOpenComic: (Long) -> Unit,
     onOpenOnlineComic: (OnlineComicRecord) -> Unit,
+    onReadOnline: (OnlineReaderTarget) -> Unit,
     onCreateAlbum: () -> Unit,
     onEditAlbum: (Long) -> Unit,
     onOpenSettings: () -> Unit,
@@ -161,6 +163,35 @@ fun ShelfScreen(
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
     val layout by viewModel.layoutSettings.collectAsStateWithLifecycle()
     val lastPickedFolder by viewModel.lastPickedFolder.collectAsStateWithLifecycle()
+    val folders by viewModel.folders.collectAsStateWithLifecycle()
+    val autoCheck by viewModel.autoCheck.collectAsStateWithLifecycle()
+    val checking by viewModel.checking.collectAsStateWithLifecycle()
+    var library by rememberSaveable { mutableStateOf(false) }
+    var section by rememberSaveable(library) { mutableStateOf(ShelfSection.ALL) }
+    var folderId by rememberSaveable(library) { mutableStateOf<Long?>(null) }
+    var query by rememberSaveable(library) { mutableStateOf("") }
+    var searching by rememberSaveable(library) { mutableStateOf(false) }
+    var showLibraryOptions by remember { mutableStateOf(false) }
+    var replaceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val replacement =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            replaceId?.let { if (uri != null) viewModel.copyArchive(it, uri) }
+            replaceId = null
+        }
+    val exportTree =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) viewModel.exportCopies(uri)
+        }
+    fun back() {
+        if (searching) {
+            searching = false
+            query = ""
+        } else library = false
+    }
+    BackHandler(library || searching) { back() }
+    val all = shelfState?.let { if (library) it.library else it.entries }
+    val entries =
+        remember(all, section, folderId, query) { all?.let { section.select(it, folderId, query) } }
 
     var pendingDelete by remember { mutableStateOf<ComicEntity?>(null) }
     var pendingOnlineAction by remember { mutableStateOf<ShelfEntry.Online?>(null) }
@@ -200,13 +231,23 @@ fun ShelfScreen(
     val treePicker =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocumentTree()) {
             uri ->
-            if (uri != null) viewModel.addFolder(uri)
+            if (uri != null) {
+                library = true
+                folderId = null
+                section = ShelfSection.ALL
+                viewModel.addFolder(uri)
+            }
         }
 
     val seriesTreePicker =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocumentTree()) {
             uri ->
-            if (uri != null) viewModel.addSeriesFolder(uri)
+            if (uri != null) {
+                library = true
+                folderId = null
+                section = ShelfSection.ALL
+                viewModel.addSeriesFolder(uri)
+            }
         }
 
     val albumFileCreator =
@@ -253,9 +294,7 @@ fun ShelfScreen(
             icon = { CircularProgressIndicator() },
             title = { Text("正在扫描 PDF 目录") },
             text = { Text("正在读取目录结构。大型或云端目录可能需要一些时间。") },
-            confirmButton = {
-                TextButton(onClick = viewModel::cancelScan) { Text("取消扫描") }
-            },
+            confirmButton = { TextButton(onClick = viewModel::cancelScan) { Text("取消扫描") } },
         )
     }
 
@@ -267,13 +306,22 @@ fun ShelfScreen(
             // on one baseline. Group filter is a pinned second row (same idea as Saved tabs).
             Column {
                 TopAppBar(
-                    title = { Text("书架") },
+                    title = { Text(if (library) "本地书库" else "书架", maxLines = 1) },
+                    navigationIcon = {
+                        if (library || searching)
+                            IconButton(onClick = ::back) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                            }
+                    },
                     actions = {
+                        IconButton(onClick = { if (searching) back() else searching = true }) {
+                            Icon(Icons.Filled.Search, "搜索漫画")
+                        }
                         // 添加是"必须但低频"的功能：顶栏小图标拿最低调的常驻位，
                         // 空书架时的主推入口是空状态里的按钮（渐进式显著度）。
                         // 点开走底部 sheet——与排版抽屉、目录管理同一套视觉语言
                         IconButton(onClick = { showAddSheet = true }) {
-                            Icon(Icons.Filled.Add, contentDescription = "添加内容")
+                            Icon(Icons.Filled.Add, contentDescription = "添加漫画")
                         }
                         // core 图标集没有 Tune，用自建的矢量资源（res/drawable/ic_tune.xml）
                         IconButton(onClick = { showLayoutSheet = true }) {
@@ -295,10 +343,69 @@ fun ShelfScreen(
                             scrolledContainerColor = MaterialTheme.colorScheme.background,
                         ),
                 )
-                ShelfFilterBar(
-                    label = shelfFilterTitle(filter, groups),
-                    onClick = { showGroupSheet = true },
-                )
+                if (searching)
+                    InkleafNameField(
+                        query,
+                        { query = it },
+                        "搜索标题",
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(end = 8.dp),
+                ) {
+                    ShelfFilterBar(
+                        label =
+                            if (library)
+                                folders.find { it.folder.id == folderId }?.folder?.displayName
+                                    ?: "全部文件夹"
+                            else shelfFilterTitle(filter, groups),
+                        onClick = {
+                            if (library) showLibraryOptions = true else showGroupSheet = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!library) TextButton(onClick = { library = true }) { Text("本地书库") }
+                    else if (folderId != null)
+                        TextButton(onClick = { folderId?.let(viewModel::shelveFolder) }) {
+                            Text("整夹加入书架")
+                        }
+                    else if (section == ShelfSection.OWNED)
+                        TextButton(onClick = { exportTree.launch(null) }) { Text("导出全部副本") }
+                }
+                if (!all.isNullOrEmpty() || section != ShelfSection.ALL) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val options =
+                            if (library)
+                                listOf(ShelfSection.ALL, ShelfSection.OWNED, ShelfSection.LINKED)
+                            else
+                                buildList {
+                                    add(ShelfSection.ALL)
+                                    if (
+                                        section == ShelfSection.RESUME ||
+                                            all.orEmpty().any { it.readAt > 0 }
+                                    )
+                                        add(ShelfSection.RESUME)
+                                    add(ShelfSection.UNREAD)
+                                    if (
+                                        section == ShelfSection.UPDATES ||
+                                            all.orEmpty().any { it.updateTime > 0 }
+                                    )
+                                        add(ShelfSection.UPDATES)
+                                }
+                        options.forEach { name ->
+                            FilterChip(
+                                selected = section == name,
+                                onClick = { section = name },
+                                label = { Text(name.label) },
+                            )
+                        }
+                    }
+                }
             }
         },
         snackbarHost = {
@@ -306,10 +413,7 @@ fun ShelfScreen(
                 hostState = snackbarHostState,
                 modifier = Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp),
                 snackbar = { data ->
-                    Snackbar(
-                        snackbarData = data,
-                        modifier = Modifier.widthIn(max = 360.dp),
-                    )
+                    Snackbar(snackbarData = data, modifier = Modifier.widthIn(max = 360.dp))
                 },
             )
         },
@@ -321,7 +425,6 @@ fun ShelfScreen(
             onRefresh = { viewModel.refresh(manual = true) },
             modifier = Modifier.fillMaxSize().padding(innerPadding),
         ) {
-            val entries = shelfState?.entries
             // Crossfade 的 key 用三态枚举而不是列表本身：扫描中增删条目
             // 不触发动画（LazyGrid 自己按 item key 处理），只有
             // 加载中/空/有内容 之间的切换才淡入淡出
@@ -331,11 +434,8 @@ fun ShelfScreen(
                     entries.isEmpty() -> ShelfPhase.EMPTY
                     else -> ShelfPhase.CONTENT
                 }
-            Crossfade(
-                targetState = phase,
-                animationSpec = tween(200),
-                label = "shelfPhase",
-            ) { current ->
+            Crossfade(targetState = phase, animationSpec = tween(200), label = "shelfPhase") {
+                current ->
                 when (current) {
                     // Room 首批数据未到：留白（且通常被启动画面盖住）
                     ShelfPhase.LOADING -> Box(modifier = Modifier.fillMaxSize())
@@ -348,12 +448,23 @@ fun ShelfScreen(
                         ) {
                             // Filtered list can be empty for two reasons: brand-new library, or
                             // the active group filter matches nothing. Copy and CTAs differ.
-                            ShelfEmptyState(
-                                filter = filter,
-                                filterLabel = shelfFilterTitle(filter, groups),
-                                onAddContent = { showAddSheet = true },
-                                modifier = Modifier.padding(32.dp),
-                            )
+                            if (
+                                query.isNotBlank() ||
+                                    section != ShelfSection.ALL ||
+                                    folderId != null
+                            ) {
+                                Text("没有符合条件的漫画")
+                            } else if (library) {
+                                Button(onClick = { showAddSheet = true }) { Text("添加漫画") }
+                            } else if (filter.isDefault && !shelfState?.library.isNullOrEmpty()) {
+                                Button(onClick = { library = true }) { Text("从本地书库挑选漫画") }
+                            } else
+                                ShelfEmptyState(
+                                    filter = filter,
+                                    filterLabel = shelfFilterTitle(filter, groups),
+                                    onAddContent = { showAddSheet = true },
+                                    modifier = Modifier.padding(32.dp),
+                                )
                         }
 
                     ShelfPhase.CONTENT ->
@@ -377,14 +488,23 @@ fun ShelfScreen(
                                             progress = entry.progress,
                                             aspect = layout.aspect.ratio,
                                             crop = layout.crop,
-                                            onClick = { onOpenComic(entry.comic.id) },
+                                            library = library,
+                                            onClick = {
+                                                if (entry.comic.isMissing)
+                                                    pendingAction = entry.comic
+                                                else onOpenComic(entry.comic.id)
+                                            },
                                             onLongClick = { pendingAction = entry.comic },
                                         )
                                     is ShelfEntry.Online ->
                                         OnlineBookmarkedCard(
                                             record = entry.record,
                                             aspect = layout.aspect.ratio,
-                                            onClick = { onOpenOnlineComic(entry.record) },
+                                            onClick = {
+                                                val target = entry.record.resumeTarget()
+                                                if (target == null) onOpenOnlineComic(entry.record)
+                                                else onReadOnline(target)
+                                            },
                                             onLongClick = { pendingOnlineAction = entry },
                                         )
                                 }
@@ -439,12 +559,58 @@ fun ShelfScreen(
         }
     }
 
+    if (showLibraryOptions) {
+        ModalBottomSheet(onDismissRequest = { showLibraryOptions = false }) {
+            SheetColumn(scrollable = true) {
+                StandardSheetTitle("本地书库")
+                InkleafInfoListItem(
+                    "长按封面可加入书架",
+                    supporting = "关联文件夹中的漫画直接读取原文件。卸载应用前，请导出应用内保存的副本和图册。",
+                )
+                InkleafChoiceListItem(
+                    "全部文件夹",
+                    folderId == null,
+                    {
+                        folderId = null
+                        section = ShelfSection.ALL
+                        showLibraryOptions = false
+                    },
+                )
+                folders.forEach { item ->
+                    InkleafChoiceListItem(
+                        "${item.folder.displayName} · ${item.comicCount} 本",
+                        folderId == item.folder.id,
+                        {
+                            folderId = item.folder.id
+                            section = ShelfSection.ALL
+                            showLibraryOptions = false
+                        },
+                    )
+                }
+                InkleafActionListItem(
+                    "导出全部副本和图册",
+                    {
+                        showLibraryOptions = false
+                        exportTree.launch(null)
+                    },
+                    supporting = "选择长期保存的文件夹，逐本导出为 CBZ",
+                )
+            }
+        }
+    }
     if (showGroupSheet) {
         ModalBottomSheet(
             onDismissRequest = { showGroupSheet = false },
             sheetState = rememberExpandOnlySheetState(),
         ) {
             ShelfFilterSheetContent(
+                checking = checking,
+                autoCheck = autoCheck,
+                onAutoCheck = viewModel::enableUpdates,
+                onCheck = {
+                    showGroupSheet = false
+                    viewModel.checkUpdates()
+                },
                 groups = groups,
                 selected = filter,
                 onSourceSelect = viewModel::selectSource,
@@ -465,6 +631,24 @@ fun ShelfScreen(
         ) {
             ComicActionSheetContent(
                 comic = comic,
+                library = library,
+                onShelf = {
+                    pendingAction = null
+                    viewModel.setOnShelf(comic, !comic.onShelf)
+                },
+                onCopy = {
+                    pendingAction = null
+                    viewModel.copyArchive(comic.id, comic.uri.toUri())
+                },
+                onReplace = {
+                    pendingAction = null
+                    replaceId = comic.id
+                    replacement.launch(LibraryScanner.COMIC_PICKER_MIME_TYPES)
+                },
+                onReconnect = {
+                    pendingAction = null
+                    seriesTreePicker.launch(buildFolderPickerInitialUri(lastPickedFolder))
+                },
                 isAlbum = comic.sourceType == BookSourceType.CREATED_ALBUM,
                 onEditAlbum = {
                     pendingAction = null
@@ -482,11 +666,16 @@ fun ShelfScreen(
                 },
                 onSaveAlbum = {
                     pendingAction = null
-                    viewModel.prepareAlbumFileName(comic) { fileName ->
+                    if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
                         pendingSaveAlbumId = comic.id
                         pendingSaveAlbumTitle = comic.title
-                        albumFileCreator.launch(fileName)
-                    }
+                        albumFileCreator.launch(fileNameForTitle(comic.title))
+                    } else
+                        viewModel.prepareAlbumFileName(comic) { fileName ->
+                            pendingSaveAlbumId = comic.id
+                            pendingSaveAlbumTitle = comic.title
+                            albumFileCreator.launch(fileName)
+                        }
                 },
                 onAssignGroup = {
                     pendingAction = null
@@ -523,6 +712,10 @@ fun ShelfScreen(
         ) {
             OnlineActionSheetContent(
                 title = entry.title,
+                onDetails = {
+                    pendingOnlineAction = null
+                    onOpenOnlineComic(entry.record)
+                },
                 onAssignGroup = {
                     pendingOnlineAction = null
                     pendingOnlineGroupAssignment = entry
@@ -570,7 +763,8 @@ fun ShelfScreen(
             initialName = item.group.name,
             confirmLabel = "保存",
             existingNames =
-                groups.orEmpty()
+                groups
+                    .orEmpty()
                     .filter { it.group.id != item.group.id }
                     .map { it.group.name }
                     .toSet(),
@@ -601,8 +795,7 @@ fun ShelfScreen(
         val rescanHint =
             when {
                 isAlbum || isImported -> ""
-                comic.sourceType == BookSourceType.PDF_SERIES ->
-                    "\n注意：移除后将停止同步该 PDF 章节目录。"
+                comic.sourceType == BookSourceType.PDF_SERIES -> "\n注意：移除后将停止同步该 PDF 章节目录。"
                 else -> "\n移除后目录扫描不会自动恢复；再次手动添加可恢复。"
             }
         ConfirmDialog(
@@ -610,17 +803,15 @@ fun ShelfScreen(
                 when {
                     isAlbum -> "删除图册"
                     isImported -> "删除导入副本"
-                    else -> "从书架移除"
+                    else -> "删除书库记录"
                 },
             text =
                 when {
-                    isAlbum ->
-                        "删除《${comic.title}》？\n应用内复制的图片会被彻底删除，已导出的 CBZ 不受影响。"
-                    isImported ->
-                        "删除《${comic.title}》？\n应用内的漫画副本会被彻底删除，原分享文件不受影响。"
+                    isAlbum -> "删除《${comic.title}》？\n应用内复制的图片会被彻底删除，已导出的 CBZ 不受影响。"
+                    isImported -> "删除《${comic.title}》？\n应用内的漫画副本会被彻底删除，原分享文件不受影响。"
                     else -> "移除《${comic.title}》？\n原文件不会被删除。$rescanHint"
-                },
-            confirmLabel = if (isAlbum || isImported) "删除" else "移除",
+                } + "\n此操作也会删除该书的阅读进度和书签，无法撤销。",
+            confirmLabel = "永久删除",
             onConfirm = {
                 viewModel.deleteComic(comic)
                 pendingDelete = null
@@ -633,7 +824,7 @@ fun ShelfScreen(
         val title = record.detail?.title ?: record.key.sourceId
         ConfirmDialog(
             title = "从书架移除",
-            text = "移除《$title》？\n在线阅读进度、书签和历史记录仍会保留。",
+            text = "移除《$title》？\n网站收藏、阅读进度、书签和历史记录仍会保留。",
             confirmLabel = "移除",
             onConfirm = {
                 viewModel.removeOnlineComic(record)
@@ -647,6 +838,10 @@ fun ShelfScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ShelfFilterSheetContent(
+    checking: Boolean,
+    autoCheck: Boolean,
+    onCheck: () -> Unit,
+    onAutoCheck: (Boolean) -> Unit,
     groups: List<GroupWithCount>?,
     selected: ShelfFilter,
     onSourceSelect: (ShelfSourceFilter) -> Unit,
@@ -676,6 +871,12 @@ private fun ShelfFilterSheetContent(
 
     SheetColumn(modifier = modifier, scrollable = true) {
         StandardSheetTitle("筛选书架")
+        InkleafActionListItem(if (checking) "正在检查更新…" else "检查在线漫画更新", onCheck)
+        InkleafInfoListItem(
+            "自动检查更新",
+            supporting = "打开应用时检查，间隔至少 6 小时",
+            trailingContent = { Switch(checked = autoCheck, onCheckedChange = onAutoCheck) },
+        )
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             SheetSectionLabel("来源")
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -684,10 +885,7 @@ private fun ShelfFilterSheetContent(
                         selected = selected.source == source,
                         onClick = { onSourceSelect(source) },
                         shape =
-                            SegmentedButtonDefaults.itemShape(
-                                index,
-                                ShelfSourceFilter.entries.size,
-                            ),
+                            SegmentedButtonDefaults.itemShape(index, ShelfSourceFilter.entries.size),
                     ) {
                         Text(shelfSourceLabel(source))
                     }
@@ -729,8 +927,7 @@ private fun ShelfFilterSheetContent(
                 groups.orEmpty().forEach { item ->
                     GroupFilterChip(
                         label = item.group.name,
-                        selected =
-                            (selected.group as? ShelfGroupFilter.Group)?.id == item.group.id,
+                        selected = (selected.group as? ShelfGroupFilter.Group)?.id == item.group.id,
                         onClick = { onGroupToggle(item.group.id) },
                     )
                 }
@@ -823,17 +1020,12 @@ private fun GroupManagementRow(
         trailingContent = {
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(
-                        Icons.Filled.MoreVert,
-                        contentDescription = "分组「${item.group.name}」的更多操作",
-                    )
+                    Icon(Icons.Filled.MoreVert, contentDescription = "分组「${item.group.name}」的更多操作")
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text("重命名") },
-                        leadingIcon = {
-                            Icon(Icons.Filled.Edit, contentDescription = null)
-                        },
+                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                         onClick = {
                             menuOpen = false
                             onRename()
@@ -869,13 +1061,7 @@ private fun GroupFilterChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = {
-            Text(
-                text = label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
+        label = { Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon =
             if (selected) {
                 {
@@ -895,12 +1081,14 @@ private fun GroupFilterChip(
 @Composable
 private fun OnlineActionSheetContent(
     title: String,
+    onDetails: () -> Unit,
     onAssignGroup: () -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SheetColumn(modifier = modifier, scrollable = true) {
         StandardSheetTitle(title)
+        InkleafActionListItem("详情与章节", onDetails)
         InkleafActionListItem(
             headline = "设置分组",
             onClick = onAssignGroup,
@@ -944,6 +1132,11 @@ private fun GroupFilterRow(
 @Composable
 private fun ComicActionSheetContent(
     comic: ComicEntity,
+    library: Boolean,
+    onShelf: () -> Unit,
+    onCopy: () -> Unit,
+    onReplace: () -> Unit,
+    onReconnect: () -> Unit,
     isAlbum: Boolean,
     onEditAlbum: () -> Unit,
     onShareAlbum: () -> Unit,
@@ -954,6 +1147,22 @@ private fun ComicActionSheetContent(
 ) {
     SheetColumn(modifier = modifier, scrollable = true) {
         StandardSheetTitle(comic.title)
+        InkleafActionListItem(
+            if (comic.onShelf) "从书架移除" else "加入书架",
+            onShelf,
+            supporting =
+                if (comic.onShelf) "保留文件、书库记录、进度和书签"
+                else if (comic.appOwned) "使用应用内副本" else "使用原文件，不额外复制",
+        )
+        if (comic.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
+            if (!comic.isMissing)
+                InkleafActionListItem("转为独立副本", onCopy, supporting = "保存到应用内，停止跟随原文件更新")
+            InkleafActionListItem("重新选择原文件", onReplace, supporting = "请选择同一本漫画。保存独立副本，保留进度和书签")
+        } else if (comic.sourceType == BookSourceType.PDF_SERIES && comic.isMissing) {
+            InkleafActionListItem("重新关联 PDF 文件夹", onReconnect)
+        } else if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
+            InkleafActionListItem("导出独立副本", onSaveAlbum, supporting = "选择保存位置，卸载应用后仍可保留")
+        }
         if (isAlbum) {
             InkleafActionListItem(
                 headline = "编辑图册",
@@ -1000,17 +1209,23 @@ private fun ComicActionSheetContent(
                 )
             },
         )
-        InkleafActionListItem(
-            headline = if (isAlbum) "删除图册" else "从书架移除",
-            onClick = onDelete,
-            leadingContent = {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                )
-            },
-        )
+        if (library)
+            InkleafActionListItem(
+                headline =
+                    when {
+                        isAlbum -> "永久删除图册"
+                        comic.appOwned -> "永久删除应用内副本"
+                        else -> "删除书库记录"
+                    },
+                onClick = onDelete,
+                leadingContent = {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                },
+            )
     }
 }
 
@@ -1072,16 +1287,11 @@ private fun GroupNameDialog(
             )
         },
         confirmButton = {
-            TextButton(
-                onClick = { onConfirm(trimmedName) },
-                enabled = error == null,
-            ) {
+            TextButton(onClick = { onConfirm(trimmedName) }, enabled = error == null) {
                 Text(confirmLabel)
             }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -1119,16 +1329,14 @@ private fun ShelfEmptyState(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "添加文件夹建立漫画库，也可导入文件或创建图册。",
+                text = "打开漫画文件，或从本地书库和发现中挑选想读的漫画。",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(16.dp))
             // Progressive disclosure: empty state elevates add; later it lives as a top-bar icon.
-            Button(onClick = onAddContent) {
-                Text("添加内容")
-            }
+            Button(onClick = onAddContent) { Text("添加漫画") }
         } else {
             Text(
                 text = shelfEmptyTitle(filter),
@@ -1148,11 +1356,7 @@ private fun ShelfEmptyState(
 
 /** Pinned under the top app bar: shows the active filter and opens the filter sheet. */
 @Composable
-private fun ShelfFilterBar(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun ShelfFilterBar(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier =
             modifier
@@ -1318,6 +1522,7 @@ private fun LayoutSheetContent(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ComicCard(
+    library: Boolean,
     comic: ComicEntity,
     progress: ShelfProgress?,
     aspect: Float,
@@ -1358,9 +1563,7 @@ private fun ComicCard(
                 // 缓存判定结果：该行任何字段变化（进度更新、封面回填）都会
                 // 触发重查，封面"长出来"的刷新链路不受影响
                 val coverFile =
-                    remember(comic) {
-                        comic.coverPath?.let(::File)?.takeIf { it.exists() }
-                    }
+                    remember(comic) { comic.coverPath?.let(::File)?.takeIf { it.exists() } }
                 if (coverFile != null) {
                     AsyncImage(
                         model = coverFile,
@@ -1413,8 +1616,14 @@ private fun ComicCard(
         )
         Text(
             text =
-                if (progress != null) {
+                if (library) {
+                    (if (comic.onShelf) "已在书架 · " else "") + if (comic.appOwned) "应用内保存" else "原文件"
+                } else if (comic.updatedAt > comic.lastReadAt) {
+                    "有新章节"
+                } else if (progress != null) {
                     "${progress.currentPage} / ${progress.totalPages}"
+                } else if (comic.lastReadAt > 0) {
+                    "第 ${comic.lastReadChapterIndex + 1} 章 · 第 ${comic.lastReadPage + 1} 页"
                 } else {
                     "未读"
                 },
@@ -1480,8 +1689,13 @@ private fun OnlineBookmarkedCard(
         )
         Text(
             text =
-                onlineProgressLabel(record)
-                    ?: record.key.pluginId.substringAfterLast('.'),
+                when {
+                    !record.availability.canOpenReader() -> record.availability.displayLabel()
+                    record.newChapterIds.isNotEmpty() ->
+                        "新增 ${record.newChapterIds.size} 章 · ${onlineProgressLabel(record).orEmpty()}"
+                    else ->
+                        onlineProgressLabel(record) ?: record.key.pluginId.substringAfterLast('.')
+                },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

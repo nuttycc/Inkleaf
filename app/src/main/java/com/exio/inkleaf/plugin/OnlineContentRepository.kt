@@ -1,10 +1,10 @@
 package com.exio.inkleaf.plugin
 
-import com.exio.inkleaf.replaceFileAtomically
 import com.exio.inkleaf.data.OnlineChapterIdentity
 import com.exio.inkleaf.data.OnlineContentIdentity
 import com.exio.inkleaf.data.OnlinePageIdentity
 import com.exio.inkleaf.data.OnlinePageLocation
+import com.exio.inkleaf.replaceFileAtomically
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -118,6 +118,8 @@ data class OnlineComicRecord(
     val availability: OnlineAvailability = OnlineAvailability.AVAILABLE,
     val references: Set<OnlineUserReference> = emptySet(),
     val lastSeenAtMs: Long = 0L,
+    val newChapterIds: Set<String> = emptySet(),
+    val updatedAtMs: Long = 0L,
     val pageBookmarks: List<OnlinePageBookmark> = emptyList(),
     val pageFavorites: List<OnlinePageFavorite> = emptyList(),
     val readingSessions: List<OnlineReadingSessionRecord> = emptyList(),
@@ -147,9 +149,7 @@ class OnlineContentRepository(
     }
 
     fun get(pluginId: String, sourceId: String): OnlineComicRecord? =
-        synchronized(lock) {
-            read().records.firstOrNull { it.key == key(pluginId, sourceId) }
-        }
+        synchronized(lock) { read().records.firstOrNull { it.key == key(pluginId, sourceId) } }
 
     fun list(): List<OnlineComicRecord> = synchronized(lock) { read().records }
 
@@ -325,9 +325,8 @@ class OnlineContentRepository(
             update(key(session.content)) { current ->
                 current.copy(
                     readingSessions =
-                        (current.readingSessions.filterNot {
-                                it.sessionId == session.sessionId
-                            } + session)
+                        (current.readingSessions.filterNot { it.sessionId == session.sessionId } +
+                                session)
                             .sortedWith(
                                 compareByDescending<OnlineReadingSessionRecord> { it.endedAtMs }
                                     .thenByDescending { it.sessionId }
@@ -387,13 +386,19 @@ class OnlineContentRepository(
         synchronized(lock) {
             val key = key(pluginId, response.sourceId)
             update(key) { current ->
+                val previous = current.chapters.mapTo(mutableSetOf()) { it.chapterId }
+                val incoming = response.chapters.mapTo(mutableSetOf()) { it.chapterId }
+                // A first fetch or a complete renumbering isn't evidence of new chapters.
+                val added =
+                    if (previous.any(incoming::contains)) incoming - previous else emptySet()
                 current.copy(
+                    newChapterIds = current.newChapterIds.intersect(incoming) + added,
+                    updatedAtMs = if (added.isEmpty()) current.updatedAtMs else clockMs(),
                     chapters = response.chapters,
                     chaptersRevision = response.revision,
                     chaptersFetchedAtMs = clockMs(),
                     chaptersPluginVersion = pluginVersion,
                     availability = OnlineAvailability.AVAILABLE,
-                    lastSeenAtMs = clockMs(),
                 )
             }
         }
@@ -416,6 +421,7 @@ class OnlineContentRepository(
             )
             update(key) { current ->
                 current.copy(
+                    newChapterIds = current.newChapterIds - chapterId,
                     position =
                         OnlineReadingPosition(
                             chapterId = chapterId,
@@ -465,10 +471,7 @@ class OnlineContentRepository(
             val next =
                 state.records.map { record ->
                     if (record.key.pluginId == pluginId) {
-                        record.copy(
-                            detailFetchedAtMs = 0L,
-                            chaptersFetchedAtMs = 0L,
-                        )
+                        record.copy(detailFetchedAtMs = 0L, chaptersFetchedAtMs = 0L)
                     } else {
                         record
                     }
@@ -514,10 +517,7 @@ class OnlineContentRepository(
         return updated
     }
 
-    private fun storePageBookmark(
-        contentKey: OnlineContentKey,
-        bookmark: OnlinePageBookmark,
-    ) {
+    private fun storePageBookmark(contentKey: OnlineContentKey, bookmark: OnlinePageBookmark) {
         update(contentKey) { current ->
             current.copy(
                 pageBookmarks =
@@ -555,10 +555,7 @@ class OnlineContentRepository(
         return OnlineContentKey(pluginId, sourceId)
     }
 
-    private fun requireStoredSnapshot(
-        snapshotFile: File,
-        identity: OnlinePageIdentity,
-    ): String {
+    private fun requireStoredSnapshot(snapshotFile: File, identity: OnlinePageIdentity): String {
         val canonicalDirectory = snapshotDirectory.canonicalFile
         val canonicalSnapshot = snapshotFile.canonicalFile
         require(canonicalSnapshot.isFile) { "Snapshot file must exist before metadata is recorded" }

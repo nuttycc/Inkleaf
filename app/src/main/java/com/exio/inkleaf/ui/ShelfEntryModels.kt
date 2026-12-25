@@ -3,6 +3,7 @@ package com.exio.inkleaf.ui
 import com.exio.inkleaf.data.ShelfFilter
 import com.exio.inkleaf.data.ShelfGroupFilter
 import com.exio.inkleaf.data.ShelfSourceFilter
+import com.exio.inkleaf.data.db.BookSourceType
 import com.exio.inkleaf.data.db.ChapterEntity
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.GroupWithCount
@@ -11,31 +12,94 @@ import com.exio.inkleaf.plugin.OnlineComicRecord
 
 internal data class ShelfProgress(val currentPage: Int, val totalPages: Int)
 
+internal val ComicEntity.appOwned
+    get() =
+        sourceType == BookSourceType.IMPORTED_ARCHIVE || sourceType == BookSourceType.CREATED_ALBUM
+
 internal sealed interface ShelfEntry {
     val key: String
     val title: String
     val sortTimeMs: Long
 
-    data class Local(
-        val comic: ComicEntity,
-        val progress: ShelfProgress?,
-    ) : ShelfEntry {
+    data class Local(val comic: ComicEntity, val progress: ShelfProgress?) : ShelfEntry {
         override val key = "local:${comic.id}"
         override val title = comic.title
         override val sortTimeMs = maxOf(comic.lastReadAt, comic.addedAt)
     }
 
-    data class Online(
-        val record: OnlineComicRecord,
-        val groupId: Long?,
-    ) : ShelfEntry {
+    data class Online(val record: OnlineComicRecord, val groupId: Long?) : ShelfEntry {
         override val key = "online:${record.key.pluginId}:${record.key.sourceId}"
         override val title = record.detail?.title ?: record.key.sourceId
         override val sortTimeMs = record.lastSeenAtMs
     }
 }
 
-internal data class ShelfUiState(val entries: List<ShelfEntry>)
+internal data class ShelfUiState(val entries: List<ShelfEntry>, val library: List<ShelfEntry.Local>)
+
+internal enum class ShelfSection(val label: String) {
+    ALL("全部"),
+    RESUME("继续阅读"),
+    UNREAD("未读"),
+    UPDATES("有更新"),
+    OWNED("应用内保存"),
+    LINKED("使用原文件");
+
+    fun select(entries: List<ShelfEntry>, folderId: Long?, query: String): List<ShelfEntry> {
+        val title = query.trim()
+        val matches =
+            entries.filter { entry ->
+                val local = (entry as? ShelfEntry.Local)?.comic
+                entry.title.contains(title, ignoreCase = true) &&
+                    (folderId == null || local?.folderId == folderId) &&
+                    when (this) {
+                        OWNED -> local?.appOwned == true
+                        LINKED -> local?.appOwned == false
+                        RESUME -> entry.readAt > 0
+                        UNREAD -> entry.readAt == 0L
+                        UPDATES -> entry.updateTime > 0
+                        ALL -> true
+                    }
+            }
+        return when (this) {
+            RESUME -> matches.sortedByDescending { it.readAt }
+            UPDATES -> matches.sortedByDescending { it.updateTime }
+            else -> matches
+        }
+    }
+}
+
+internal val ShelfEntry.readAt: Long
+    get() =
+        when (this) {
+            is ShelfEntry.Local -> comic.lastReadAt
+            is ShelfEntry.Online -> record.position?.updatedAtMs ?: 0L
+        }
+
+internal val ShelfEntry.updateTime: Long
+    get() =
+        when (this) {
+            is ShelfEntry.Local -> comic.updatedAt.takeIf { it > comic.lastReadAt } ?: 0L
+            is ShelfEntry.Online ->
+                record.updatedAtMs.takeIf { record.newChapterIds.isNotEmpty() } ?: 0L
+        }
+
+internal fun OnlineComicRecord.resumeTarget(): OnlineReaderTarget? {
+    if (!availability.canOpenReader()) return null
+    val last = position
+    val chapter =
+        if (last == null) chapters.singleOrNull()
+        else chapters.find { it.chapterId == last.chapterId }
+    if (chapter?.available == false || (chapter == null && chapters.isNotEmpty())) return null
+    return OnlineReaderTarget(
+        key.pluginId,
+        key.sourceId,
+        chapter?.chapterId ?: last?.chapterId ?: return null,
+        last?.chapterRevision ?: chapter?.revision,
+        (chapter?.opaqueContext ?: detail?.opaqueContext)?.toString(),
+        last?.pageId,
+        last?.pageIndex ?: 0,
+    )
+}
 
 /** 在线书架条目 + 它的自定义分组；分组关系来自 Room，与在线 JSON 记录分开存储，在这里合并。 */
 internal fun onlineShelfEntries(
@@ -53,31 +117,38 @@ internal fun buildShelfEntries(
     chapters: List<ChapterEntity>,
     online: List<ShelfEntry.Online>,
     filter: ShelfFilter,
-): List<ShelfEntry> {
+): ShelfUiState {
     val chaptersByComic = chapters.groupBy(ChapterEntity::comicId)
+    val library =
+        comics.map { comic ->
+            ShelfEntry.Local(
+                comic = comic,
+                progress =
+                    if (comic.lastReadAt == 0L) null
+                    else wholeComicProgress(comic, chaptersByComic[comic.id].orEmpty()),
+            )
+        }
     val localEntries =
-        comics
-            .asSequence()
-            .filter { filter.source != ShelfSourceFilter.ONLINE && filter.matchesGroup(it.groupId) }
-            .map { comic ->
-                ShelfEntry.Local(
-                    comic = comic,
-                    progress = wholeComicProgress(comic, chaptersByComic[comic.id].orEmpty()),
-                )
-            }
+        library.asSequence().filter {
+            it.comic.onShelf &&
+                filter.source != ShelfSourceFilter.ONLINE &&
+                filter.matchesGroup(it.comic.groupId)
+        }
     val onlineEntries =
         if (filter.source == ShelfSourceFilter.LOCAL) {
             emptySequence()
         } else {
             online.asSequence().filter { filter.matchesGroup(it.groupId) }
         }
-    return (localEntries + onlineEntries)
-        .sortedWith(
-            compareByDescending<ShelfEntry>(ShelfEntry::sortTimeMs)
-                .thenBy(String.CASE_INSENSITIVE_ORDER, ShelfEntry::title)
-                .thenBy(ShelfEntry::key)
-        )
-        .toList()
+    val entries =
+        (localEntries + onlineEntries)
+            .sortedWith(
+                compareByDescending<ShelfEntry>(ShelfEntry::sortTimeMs)
+                    .thenBy(String.CASE_INSENSITIVE_ORDER, ShelfEntry::title)
+                    .thenBy(ShelfEntry::key)
+            )
+            .toList()
+    return ShelfUiState(entries, library)
 }
 
 private fun ShelfFilter.matchesGroup(groupId: Long?): Boolean =
@@ -123,10 +194,7 @@ internal fun shelfSourceLabel(source: ShelfSourceFilter): String =
         ShelfSourceFilter.ONLINE -> "在线"
     }
 
-internal fun shelfFilterTitle(
-    filter: ShelfFilter,
-    groups: List<GroupWithCount>?,
-): String {
+internal fun shelfFilterTitle(filter: ShelfFilter, groups: List<GroupWithCount>?): String {
     val sourcePart =
         filter.source.takeUnless { it == ShelfSourceFilter.ALL }?.let(::shelfSourceLabel)
     val groupPart =
@@ -142,11 +210,9 @@ internal fun shelfFilterTitle(
 internal fun shelfEmptyTitle(filter: ShelfFilter): String {
     val source = filter.source.takeUnless { it == ShelfSourceFilter.ALL }?.let(::shelfSourceLabel)
     return when (filter.group) {
-        is ShelfGroupFilter.Group ->
-            source?.let { "这个分组里还没有${it}漫画" } ?: "这个分组里还没有漫画"
+        is ShelfGroupFilter.Group -> source?.let { "这个分组里还没有${it}漫画" } ?: "这个分组里还没有漫画"
 
-        ShelfGroupFilter.Ungrouped ->
-            source?.let { "没有未分组的${it}漫画" } ?: "没有未分组的漫画"
+        ShelfGroupFilter.Ungrouped -> source?.let { "没有未分组的${it}漫画" } ?: "没有未分组的漫画"
 
         ShelfGroupFilter.All ->
             when (filter.source) {
@@ -170,10 +236,7 @@ internal fun withOnlineGroupCounts(
     }
 }
 
-internal fun wholeComicProgress(
-    comic: ComicEntity,
-    chapters: List<ChapterEntity>,
-): ShelfProgress? {
+internal fun wholeComicProgress(comic: ComicEntity, chapters: List<ChapterEntity>): ShelfProgress? {
     if (comic.pageCount <= 0) return null
     if (chapters.isEmpty()) {
         return ShelfProgress(
@@ -200,10 +263,7 @@ internal fun wholeComicProgress(
     )
 }
 
-/**
- * 在线追读卡片的阅读进度文案。使用章节标题；章节缺失时只显示页码。
- * 无阅读位置时返回 null，由调用方显示来源名。
- */
+/** 在线追读卡片的阅读进度文案。使用章节标题；章节缺失时只显示页码。 无阅读位置时返回 null，由调用方显示来源名。 */
 internal fun onlineProgressLabel(record: OnlineComicRecord): String? {
     val position = record.position ?: return null
     val page = position.pageIndex + 1

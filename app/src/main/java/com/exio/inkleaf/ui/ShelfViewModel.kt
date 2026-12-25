@@ -1,9 +1,11 @@
 package com.exio.inkleaf.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.net.toUri
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -26,10 +28,13 @@ import com.exio.inkleaf.data.ShelfGroupFilter
 import com.exio.inkleaf.data.ShelfLayoutSettings
 import com.exio.inkleaf.data.ShelfSettingsRepository
 import com.exio.inkleaf.data.ShelfSourceFilter
+import com.exio.inkleaf.data.db.BookSourceType
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.db.OnlineComicGroupEntity
+import com.exio.inkleaf.data.fileNameForTitle
 import com.exio.inkleaf.plugin.OnlineComicRecord
+import com.exio.inkleaf.plugin.PluginChapterRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -77,6 +82,73 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
     private val settingsRepo = ShelfSettingsRepository(app)
 
     private val onlineRepo = (app as InkleafApplication).onlineContentRepository
+    val folders = repo.observeFolders().stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    private val preferences = app.getSharedPreferences("shelf_updates", Context.MODE_PRIVATE)
+    val autoCheck = MutableStateFlow(preferences.getBoolean("enabled", false))
+    val checking = MutableStateFlow(false)
+
+    fun enableUpdates(enabled: Boolean) {
+        preferences.edit().putBoolean("enabled", enabled).apply()
+        autoCheck.value = enabled
+        if (enabled) checkUpdates()
+    }
+
+    fun checkUpdates(manual: Boolean = true) {
+        if (checking.value) return
+        checking.value = true
+        viewModelScope.launch {
+            try {
+                val app = getApplication<InkleafApplication>()
+                var failed = 0
+                var updated = 0
+                withContext(Dispatchers.IO) {
+                    val plugins = app.pluginManager.installed().associateBy { it.state.pluginId }
+                    for (record in onlineRepo.listBookmarked()) {
+                        if (
+                            record.detail?.status?.lowercase() in
+                                setOf("completed", "finished", "已完结", "完结")
+                        )
+                            continue
+                        val id = record.key.pluginId
+                        val version = plugins[id]?.state?.activeVersion ?: continue
+                        try {
+                            val response =
+                                app.pluginCatalog.chapters(
+                                    id,
+                                    PluginChapterRequest(
+                                        record.key.sourceId,
+                                        record.detail?.opaqueContext,
+                                    ),
+                                )
+                            if (response.chapters.isEmpty() && record.chapters.isNotEmpty()) {
+                                failed++
+                                continue
+                            }
+                            if (
+                                onlineRepo
+                                    .recordChapters(id, response, version)
+                                    .newChapterIds
+                                    .isNotEmpty()
+                            )
+                                updated++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            failed++
+                        }
+                    }
+                }
+                preferences.edit().putLong("last", System.currentTimeMillis()).apply()
+                if (manual) showMessage("$updated 本有新章节" + if (failed > 0) "，$failed 本检查失败" else "")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (manual) showMessage("无法检查更新，请稍后重试")
+            } finally {
+                checking.value = false
+            }
+        }
+    }
 
     /** 阅读页覆盖书架时仍持续刷新在线快照，返回书架直接拿到最新记录。 */
     private val onlineBookmarked =
@@ -105,22 +177,17 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
 
     /** One presentation state gates the first frame on both stores and keeps ordering stable. */
     internal val shelfState: StateFlow<ShelfUiState?> =
-        combine(
-                repo.observeAll(),
-                repo.observeAllChapters(),
-                onlineEntries,
-                settingsRepo.filter,
-            ) { comics, chapters, online, filter ->
-                ShelfUiState(buildShelfEntries(comics, chapters, online, filter))
+        combine(repo.observeAll(), repo.observeAllChapters(), onlineEntries, settingsRepo.filter) {
+                comics,
+                chapters,
+                online,
+                filter ->
+                buildShelfEntries(comics, chapters, online, filter)
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val filter: StateFlow<ShelfFilter> =
-        settingsRepo.filter.stateIn(
-            viewModelScope,
-            SharingStarted.Eagerly,
-            ShelfFilter(),
-        )
+        settingsRepo.filter.stateIn(viewModelScope, SharingStarted.Eagerly, ShelfFilter())
 
     /** 排版设置。initial 给默认构造的设置对象：DataStore 首次发射前 网格就有合法参数可用，且默认值与"从未写入"的语义一致，不会闪变 */
     val layoutSettings: StateFlow<ShelfLayoutSettings> =
@@ -176,39 +243,47 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
     /** App 回到前台（含冷启动）：自动同步书架。 不做冷却节流：扫描是每目录一次 IPC 的轻量遍历且全程静默， 而"刚去文件管理器改完文件切回来"恰恰是最该扫的时刻 */
     override fun onStart(owner: LifecycleOwner) {
         refresh()
+        if (
+            autoCheck.value &&
+                System.currentTimeMillis() - preferences.getLong("last", 0L) >= 6 * 60 * 60_000L
+        ) {
+            checkUpdates(manual = false)
+        }
     }
 
     /** 手动/自动刷新入口；Job.isActive 一行实现"扫描中不重复扫" */
     fun refresh(manual: Boolean = false) {
         if (scanJob?.isActive == true) return
-        scanJob = viewModelScope.launch {
-            _scanState.value = ScanState(isScanning = true, isManual = manual)
-            val result = repo.syncAllFolders()
-            val problems = result.failedFolders + result.warnings
-            _scanState.value =
-                ScanState(
-                    isScanning = false,
-                    isManual = manual,
-                    seriesConfirmations = result.seriesConfirmations.takeIf { manual }.orEmpty(),
-                    message =
-                        when {
-                            problems.isNotEmpty() -> problems.joinToString("；")
-                            // 只有手动刷新才汇报变化；自动扫描静默，无变化也不打扰
-                            manual -> summarize(result)
-                            else -> null
-                        },
-                )
-            // 扫描完在后台补封面（独立 Job：补封面期间不阻塞下一次刷新）
-            if (coverJob?.isActive != true) {
-                coverJob = viewModelScope.launch { repo.backfillCovers() }
+        scanJob =
+            viewModelScope.launch {
+                _scanState.value = ScanState(isScanning = true, isManual = manual)
+                val result = repo.syncAllFolders()
+                val problems = result.failedFolders + result.warnings
+                _scanState.value =
+                    ScanState(
+                        isScanning = false,
+                        isManual = manual,
+                        seriesConfirmations =
+                            result.seriesConfirmations.takeIf { manual }.orEmpty(),
+                        message =
+                            when {
+                                problems.isNotEmpty() -> problems.joinToString("；")
+                                // 只有手动刷新才汇报变化；自动扫描静默，无变化也不打扰
+                                manual -> summarize(result)
+                                else -> null
+                            },
+                    )
+                // 扫描完在后台补封面（独立 Job：补封面期间不阻塞下一次刷新）
+                if (coverJob?.isActive != true) {
+                    coverJob = viewModelScope.launch { repo.backfillCovers() }
+                }
             }
-        }
     }
 
     /** 手动刷新的结果反馈；书架无变化时返回 null（安静收起） */
     private fun summarize(result: ScanResult): String? {
         val parts = buildList {
-            if (result.added > 0) add("新增 ${result.added} 本")
+            if (result.added > 0) add("本地书库新增 ${result.added} 本，长按可加入书架")
             if (result.markedMissing > 0) add("${result.markedMissing} 本失效")
             if (result.restored > 0) add("恢复 ${result.restored} 本")
         }
@@ -241,7 +316,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
                         is AddFolderOutcome.Added ->
                             summarize(outcome.scan)
                                 ?: if (outcome.scan.alreadyInLibrary > 0) {
-                                    "已添加目录，目录中的漫画已在书架"
+                                    "已关联文件夹，漫画已在本地书库"
                                 } else {
                                     "已添加目录，未发现漫画文件"
                                 }
@@ -257,60 +332,63 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
     fun addSeriesFolder(uri: Uri, approvedLargeScan: Boolean = false) {
         if (scanJob?.isActive == true) return
         if (!approvedLargeScan) rememberLastPickedFolder(uri)
-        scanJob = viewModelScope.launch {
-            _scanState.value = ScanState(isScanning = true, isManual = true)
-            val msg =
-                try {
-                    when (val outcome = repo.addSeriesFolderAndSync(uri, approvedLargeScan)) {
-                        is AddSeriesFolderOutcome.Duplicate -> "该目录已在漫画库中"
-                        is AddSeriesFolderOutcome.Empty ->
-                            buildString {
-                                append("所选目录中没有可导入的 PDF 文件")
-                                if (outcome.inaccessibleDirectoryCount > 0) {
-                                    append("；${outcome.inaccessibleDirectoryCount} 个目录无法扫描")
+        scanJob =
+            viewModelScope.launch {
+                _scanState.value = ScanState(isScanning = true, isManual = true)
+                val msg =
+                    try {
+                        when (val outcome = repo.addSeriesFolderAndSync(uri, approvedLargeScan)) {
+                            is AddSeriesFolderOutcome.Duplicate -> "该目录已在漫画库中"
+                            is AddSeriesFolderOutcome.Empty ->
+                                buildString {
+                                    append("所选目录中没有可导入的 PDF 文件")
+                                    if (outcome.inaccessibleDirectoryCount > 0) {
+                                        append("；${outcome.inaccessibleDirectoryCount} 个目录无法扫描")
+                                    }
+                                    if (outcome.skippedVirtualPdfCount > 0) {
+                                        append("；跳过 ${outcome.skippedVirtualPdfCount} 个虚拟 PDF")
+                                    }
                                 }
-                                if (outcome.skippedVirtualPdfCount > 0) {
-                                    append("；跳过 ${outcome.skippedVirtualPdfCount} 个虚拟 PDF")
+
+                            is AddSeriesFolderOutcome.Added ->
+                                buildString {
+                                    append(
+                                        "本地书库已收录《${outcome.comic.title}》，共 ${outcome.chaptersAdded} 章"
+                                    )
+                                    if (outcome.duplicateNameCount > 0) {
+                                        append("；${outcome.duplicateNameCount} 个同名章节已用路径区分")
+                                    }
+                                    if (outcome.inaccessibleDirectoryCount > 0) {
+                                        append("；跳过 ${outcome.inaccessibleDirectoryCount} 个无法扫描的目录")
+                                    }
+                                    if (outcome.skippedVirtualPdfCount > 0) {
+                                        append("；跳过 ${outcome.skippedVirtualPdfCount} 个虚拟 PDF")
+                                    }
                                 }
+
+                            is AddSeriesFolderOutcome.NeedsConfirmation -> {
+                                _scanState.value =
+                                    ScanState(seriesConfirmations = listOf(outcome.request))
+                                return@launch
                             }
 
-                        is AddSeriesFolderOutcome.Added ->
-                            buildString {
-                                append("已导入《${outcome.comic.title}》，共 ${outcome.chaptersAdded} 章")
-                                if (outcome.duplicateNameCount > 0) {
-                                    append("；${outcome.duplicateNameCount} 个同名章节已用路径区分")
-                                }
-                                if (outcome.inaccessibleDirectoryCount > 0) {
-                                    append("；跳过 ${outcome.inaccessibleDirectoryCount} 个无法扫描的目录")
-                                }
-                                if (outcome.skippedVirtualPdfCount > 0) {
-                                    append("；跳过 ${outcome.skippedVirtualPdfCount} 个虚拟 PDF")
-                                }
-                            }
+                            is AddSeriesFolderOutcome.HardLimit ->
+                                "目录超过安全扫描上限（${scanLimitLabel(outcome.limit)}）"
 
-                        is AddSeriesFolderOutcome.NeedsConfirmation -> {
-                            _scanState.value =
-                                ScanState(seriesConfirmations = listOf(outcome.request))
-                            return@launch
+                            is AddSeriesFolderOutcome.Overlap ->
+                                "与《${outcome.comicTitle}》有 ${outcome.fileCount} 个重复 PDF，未导入"
+
+                            is AddSeriesFolderOutcome.Incomplete ->
+                                "扫描不完整：已发现 ${outcome.discoveredPdfCount} 个 PDF，但有 " +
+                                    "${outcome.inaccessibleDirectoryCount} 个目录无法访问，请稍后重试"
                         }
-
-                        is AddSeriesFolderOutcome.HardLimit ->
-                            "目录超过安全扫描上限（${scanLimitLabel(outcome.limit)}）"
-
-                        is AddSeriesFolderOutcome.Overlap ->
-                            "与《${outcome.comicTitle}》有 ${outcome.fileCount} 个重复 PDF，未导入"
-
-                        is AddSeriesFolderOutcome.Incomplete ->
-                            "扫描不完整：已发现 ${outcome.discoveredPdfCount} 个 PDF，但有 " +
-                                "${outcome.inaccessibleDirectoryCount} 个目录无法访问，请稍后重试"
+                    } catch (e: SecurityException) {
+                        "无法获得该目录的持久访问权限"
+                    } catch (e: LibraryScanner.FolderAccessException) {
+                        "无法访问该目录，可能权限被撤销或目录已被删除"
                     }
-                } catch (e: SecurityException) {
-                    "无法获得该目录的持久访问权限"
-                } catch (e: LibraryScanner.FolderAccessException) {
-                    "无法访问该目录，可能权限被撤销或目录已被删除"
-                }
-            _scanState.value = ScanState(message = msg)
-        }
+                _scanState.value = ScanState(message = msg)
+            }
     }
 
     fun confirmSeriesScan() {
@@ -320,18 +398,19 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         _scanState.value = ScanState(seriesConfirmations = remaining)
         request.folderId?.let { folderId ->
             if (scanJob?.isActive == true) return
-            scanJob = viewModelScope.launch {
-                _scanState.value = ScanState(isScanning = true, isManual = true)
-                val result = repo.approveSeriesFolderExpansion(folderId)
-                _scanState.value =
-                    ScanState(
-                        message =
-                            (result.failedFolders + result.warnings).joinToString("；").ifBlank {
-                                "目录同步完成"
-                            },
-                        seriesConfirmations = remaining,
-                    )
-            }
+            scanJob =
+                viewModelScope.launch {
+                    _scanState.value = ScanState(isScanning = true, isManual = true)
+                    val result = repo.approveSeriesFolderExpansion(folderId)
+                    _scanState.value =
+                        ScanState(
+                            message =
+                                (result.failedFolders + result.warnings).joinToString("；").ifBlank {
+                                    "目录同步完成"
+                                },
+                            seriesConfirmations = remaining,
+                        )
+                }
         } ?: addSeriesFolder(request.treeUri.toUri(), approvedLargeScan = true)
     }
 
@@ -347,14 +426,69 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         _scanState.value = ScanState(message = "已取消扫描")
     }
 
-    fun deleteComic(comic: ComicEntity) {
-        viewModelScope.launch { repo.deleteComic(comic) }
+    private fun manage(action: suspend () -> String) {
+        viewModelScope.launch {
+            try {
+                showMessage(withContext(Dispatchers.IO) { action() })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showMessage(e.message ?: "操作失败，请稍后重试")
+            }
+        }
+    }
+
+    fun deleteComic(comic: ComicEntity) = manage {
+        repo.deleteComic(comic)
+        "已从书库删除《${comic.title}》"
+    }
+
+    fun setOnShelf(comic: ComicEntity, value: Boolean) = manage {
+        repo.setOnShelf(comic.id, value)
+        if (value) "已加入书架" else "已移出书架，可在本地书库找回"
+    }
+
+    fun shelveFolder(folderId: Long) = manage { "已将 ${repo.shelveFolder(folderId)} 本漫画加入书架" }
+
+    fun copyArchive(id: Long, uri: Uri) = manage {
+        repo.importComic(uri, replaceId = id)
+        "已保存独立副本，阅读记录和书签已保留"
+    }
+
+    private suspend fun writeCopy(comic: ComicEntity, uri: Uri) {
+        if (comic.sourceType == BookSourceType.CREATED_ALBUM)
+            return albumExporter.exportToUri(comic.id, uri)
+        check(comic.sourceType == BookSourceType.IMPORTED_ARCHIVE)
+        val resolver = getApplication<Application>().contentResolver
+        checkNotNull(resolver.openInputStream(comic.uri.toUri())).use { input ->
+            checkNotNull(resolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
+        }
+    }
+
+    fun exportCopies(tree: Uri) = manage {
+        val directory = checkNotNull(DocumentFile.fromTreeUri(getApplication(), tree))
+        val list = shelfState.value?.library.orEmpty().map { it.comic }.filter { it.appOwned }
+        var count = 0
+        for (comic in list) {
+            val file =
+                directory.createFile(AlbumExporter.CBZ_MIME_TYPE, fileNameForTitle(comic.title))
+                    ?: continue
+            try {
+                writeCopy(comic, file.uri)
+                count++
+            } catch (e: Exception) {
+                file.delete()
+                if (e is CancellationException) throw e
+            }
+        }
+        "已导出 $count / ${list.size} 本漫画"
     }
 
     fun removeOnlineComic(record: OnlineComicRecord) {
-        viewModelScope.launch(Dispatchers.IO) {
+        manage {
             // Group membership is kept so refollowing the comic restores its shelf organization.
             onlineRepo.setComicFollow(record.key.pluginId, record.key.sourceId, false)
+            "已移出书架，网站收藏不变"
         }
     }
 
@@ -364,13 +498,14 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
             return
         }
         showMessage("正在生成分享文件…")
-        albumExportJob = viewModelScope.launch {
-            try {
-                onReady(albumExporter.createShareIntent(comic.id))
-            } catch (e: Exception) {
-                showMessage(e.message?.let { "生成分享文件失败：$it" } ?: "生成分享文件失败")
+        albumExportJob =
+            viewModelScope.launch {
+                try {
+                    onReady(albumExporter.createShareIntent(comic.id))
+                } catch (e: Exception) {
+                    showMessage(e.message?.let { "生成分享文件失败：$it" } ?: "生成分享文件失败")
+                }
             }
-        }
     }
 
     fun prepareAlbumFileName(comic: ComicEntity, onReady: (String) -> Unit) {
@@ -388,15 +523,18 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
             showMessage("已有图册正在导出")
             return
         }
-        showMessage("正在保存图册…")
-        albumExportJob = viewModelScope.launch {
-            try {
-                albumExporter.exportToUri(comicId, uri)
-                showMessage("已保存《$title》")
-            } catch (e: Exception) {
-                showMessage(e.message?.let { "保存失败：$it" } ?: "保存失败")
+        showMessage("正在导出漫画…")
+        albumExportJob =
+            viewModelScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        writeCopy(checkNotNull(repo.getComic(comicId)), uri)
+                    }
+                    showMessage("已保存《$title》")
+                } catch (e: Exception) {
+                    showMessage(e.message?.let { "保存失败：$it" } ?: "保存失败")
+                }
             }
-        }
     }
 
     fun selectSource(value: ShelfSourceFilter) {

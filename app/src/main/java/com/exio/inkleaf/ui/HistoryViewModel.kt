@@ -31,8 +31,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -41,13 +41,9 @@ import kotlinx.coroutines.withContext
 internal sealed interface HistoryListItem {
     val stableKey: String
 
-    data class DateHeader(
-        val localDate: LocalDate,
-        val label: String,
-        val anchorKey: String = "",
-    ) : HistoryListItem {
-        override val stableKey: String =
-            "date:${HistoryDateGrouping.dateKey(localDate)}:$anchorKey"
+    data class DateHeader(val localDate: LocalDate, val label: String, val anchorKey: String = "") :
+        HistoryListItem {
+        override val stableKey: String = "date:${HistoryDateGrouping.dateKey(localDate)}:$anchorKey"
     }
 
     data class Session(val row: HistorySessionUi) : HistoryListItem {
@@ -139,19 +135,16 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal val timeline: StateFlow<List<HistoryListItem>?> =
-        combine(
-                sessionRepo.recentHistory(),
-                onlineHistory,
-                sourceFilter,
-                todayRefresh,
-            ) { local, online, filter, _ ->
+        combine(sessionRepo.recentHistory(), onlineHistory, sourceFilter, todayRefresh) {
+                local,
+                online,
+                filter,
+                _ ->
                 val today =
                     Instant.ofEpochMilli(clock.nowMillis())
                         .atZone(ZoneId.systemDefault())
                         .toLocalDate()
-                online?.let {
-                    buildHistoryTimeline(local, it, filter, today, Locale.getDefault())
-                }
+                online?.let { buildHistoryTimeline(local, it, filter, today, Locale.getDefault()) }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -340,10 +333,10 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 
     internal fun openOnlineSession(
         session: OnlineHistorySessionUi,
-        onOpen: (pluginId: String, sourceId: String) -> Unit,
+        onOpen: (OnlineReaderTarget) -> Unit,
     ) {
         if (session.availability.canOpenReader()) {
-            onOpen(session.target.pluginId, session.target.sourceId)
+            onOpen(session.target)
         } else {
             viewModelScope.launch {
                 eventChannel.send(HistoryEvent.Message(session.availability.displayLabel()))
@@ -459,10 +452,7 @@ private fun HistoryRowProjection.toUi(): HistorySessionUi {
     )
 }
 
-private fun formatEndLocation(
-    chapterTitle: String,
-    pageIndex: Int,
-): String {
+private fun formatEndLocation(chapterTitle: String, pageIndex: Int): String {
     val page = "第 ${pageIndex + 1} 页"
     return chapterTitle.takeIf(String::isNotBlank)?.let { "$it · $page" } ?: page
 }

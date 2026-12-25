@@ -71,7 +71,7 @@ import java.io.File
 @Composable
 fun HistoryScreen(
     onOpenSession: (comicId: Long, page: Int) -> Unit,
-    onOpenOnlineComic: (pluginId: String, sourceId: String) -> Unit,
+    onOpenOnlineComic: (OnlineReaderTarget) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: HistoryViewModel = viewModel(),
 ) {

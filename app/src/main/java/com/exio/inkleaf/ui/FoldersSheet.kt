@@ -48,7 +48,7 @@ private enum class FoldersPhase {
 }
 
 /**
- * 漫画库目录管理（ModalBottomSheet 内容）：列表、添加、移除（级联删除该目录的书）。
+ * 管理关联文件夹；解除关联保留漫画记录。
  *
  * 目录选择器（OpenDocumentTree）的 launcher 不在这里——它跳的是外部全屏 Activity，期间本进程可能被杀；结果只会投递给重新注册的 launcher，所以
  * launcher 必须挂在始终参与组合的宿主（SettingsScreen）上，而不是这个 随 sheet 开关条件组合的内容里。
@@ -149,7 +149,7 @@ fun FoldersSheetContent(
                                     },
                                     trailingContent = {
                                         IconButton(onClick = { pendingDelete = item }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "移除目录")
+                                            Icon(Icons.Filled.Delete, contentDescription = "解除关联")
                                         }
                                     },
                                     colors =
