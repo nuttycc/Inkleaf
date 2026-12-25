@@ -1,8 +1,11 @@
 package com.exio.inkleaf.plugin
 
 import android.content.Context
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -30,6 +33,10 @@ internal class WebsiteFavorites(
     private val library: OnlineContentRepository,
 ) {
     private val prefs = context.getSharedPreferences("website_favorites", Context.MODE_PRIVATE)
+    private val syncLocks = ConcurrentHashMap<String, Mutex>()
+
+    // A complete pass owns its baseline. Login changes and unsubscribes can still interrupt it.
+    private fun syncLock(id: String) = syncLocks.computeIfAbsent(id) { Mutex() }
 
     private fun key(id: String, account: String) = "$id\n$account"
 
@@ -118,65 +125,71 @@ internal class WebsiteFavorites(
         folder: String,
         enabled: Boolean,
     ) {
-        val baseline =
-            if (enabled) wholeFolder(id, session, folder).mapTo(mutableSetOf()) { it.sourceId }
-            else emptySet()
-        edit(id, session) { current ->
-            current.copy(
-                subscriptions =
-                    if (enabled) current.subscriptions + (folder to baseline)
-                    else current.subscriptions - folder
-            )
+        if (!enabled) {
+            edit(id, session) { it.copy(subscriptions = it.subscriptions - folder) }
+            return
+        }
+        // Re-subscribing must not make an earlier pass look current, even for an identical list.
+        syncLock(id).withLock {
+            requireAccount(id, session)
+            if (folder in preferences(id, session).subscriptions) return
+            val baseline = wholeFolder(id, session, folder).mapTo(mutableSetOf()) { it.sourceId }
+            edit(id, session) { it.copy(subscriptions = it.subscriptions + (folder to baseline)) }
         }
     }
 
     suspend fun sync(id: String, session: PluginSessionState, manual: Boolean): FavoriteSyncResult =
-        withContext(Dispatchers.IO) {
-            val prefs = preferences(id, session)
-            if (
-                prefs.subscriptions.isEmpty() ||
-                    (!manual && System.currentTimeMillis() - prefs.lastCheck < 6 * 60 * 60_000L)
-            )
-                return@withContext FavoriteSyncResult()
-            var added = 0
-            val failed = mutableSetOf<String>()
-            for ((folder, baseline) in prefs.subscriptions) {
-                val incoming =
-                    try {
-                        wholeFolder(id, session, folder).filterNot { it.sourceId in baseline }
-                    } catch (e: CancellationException) {
+        withContext(Dispatchers.IO) { syncLock(id).withLock { syncLocked(id, session, manual) } }
+
+    private suspend fun syncLocked(
+        id: String,
+        session: PluginSessionState,
+        manual: Boolean,
+    ): FavoriteSyncResult {
+        requireAccount(id, session)
+        val prefs = preferences(id, session)
+        if (
+            prefs.subscriptions.isEmpty() ||
+                (!manual && System.currentTimeMillis() - prefs.lastCheck < 6 * 60 * 60_000L)
+        )
+            return FavoriteSyncResult()
+        var added = 0
+        val failed = mutableSetOf<String>()
+        for ((folder, baseline) in prefs.subscriptions) {
+            val incoming =
+                try {
+                    wholeFolder(id, session, folder).filterNot { it.sourceId in baseline }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A broken folder must not block its siblings. A changed login stops all work.
+                    if (e is PluginRpcException && e.error.code == PluginErrorCode.AUTH_REQUIRED)
                         throw e
-                    } catch (e: Exception) {
-                        // A broken folder must not block its siblings. A changed login stops all
-                        // work.
-                        if (
-                            e is PluginRpcException && e.error.code == PluginErrorCode.AUTH_REQUIRED
-                        )
-                            throw e
-                        requireAccount(id, session)
-                        failed += folder
-                        continue
-                    }
-                if (incoming.isEmpty()) continue
-                // Only advance a complete snapshot after a successful local write. Never mirror
-                // removals.
-                edit(id, session) { current ->
-                    if (current.subscriptions[folder] != baseline) return@edit current
-                    added += library.addToShelf(id, incoming)
-                    current.copy(
-                        subscriptions =
-                            current.subscriptions +
-                                (folder to (baseline + incoming.map { it.sourceId }))
-                    )
+                    requireAccount(id, session)
+                    failed += folder
+                    continue
                 }
+            if (incoming.isEmpty()) continue
+            // Only advance after a successful local write. Never mirror removals.
+            edit(id, session) { current ->
+                if (folder !in current.subscriptions) return@edit current
+                added += library.addToShelf(id, incoming)
+                current.copy(
+                    subscriptions =
+                        current.subscriptions +
+                            (folder to (baseline + incoming.map { it.sourceId }))
+                )
             }
-            // Throttle completed passes even when one subscription is permanently unavailable.
-            // No failed folder advances its baseline; a manual retry bypasses the cooldown.
-            if (failed.size < prefs.subscriptions.size) {
-                edit(id, session) { it.copy(lastCheck = System.currentTimeMillis()) }
-            }
-            FavoriteSyncResult(added, failed)
         }
+        // Only a successful check of a still-subscribed folder earns a cooldown.
+        edit(id, session) { current ->
+            failed.retainAll(current.subscriptions.keys)
+            if (failed.size < current.subscriptions.size)
+                current.copy(lastCheck = System.currentTimeMillis())
+            else current
+        }
+        return FavoriteSyncResult(added, failed)
+    }
 
     suspend fun syncSubscribed(plugins: List<InstalledPlugin>) {
         for (plugin in plugins.filter { it.isUsable }) {
