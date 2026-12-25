@@ -193,7 +193,15 @@ fun ShelfScreen(
         } else library = false
     }
     BackHandler(library || searching) { back() }
-    val all = shelfState?.let { if (library) it.library else it.entries }
+    val hasProgress = !library && !shelfState?.resume.isNullOrEmpty()
+    val all =
+        shelfState?.let {
+            when {
+                library -> it.library
+                section == ShelfSection.RESUME -> it.resume
+                else -> it.entries
+            }
+        }
     val entries =
         remember(all, section, folderId, query) { all?.let { section.select(it, folderId, query) } }
 
@@ -392,7 +400,7 @@ fun ShelfScreen(
                     else if (section == ShelfSection.OWNED)
                         TextButton(onClick = { exportTree.launch(null) }) { Text("导出全部副本") }
                 }
-                if (!all.isNullOrEmpty() || section != ShelfSection.ALL) {
+                if (!all.isNullOrEmpty() || hasProgress || section != ShelfSection.ALL) {
                     Row(
                         Modifier.horizontalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp),
@@ -404,15 +412,12 @@ fun ShelfScreen(
                             else
                                 buildList {
                                     add(ShelfSection.ALL)
-                                    if (
-                                        section == ShelfSection.RESUME ||
-                                            all.orEmpty().any { it.readAt > 0 }
-                                    )
+                                    if (section == ShelfSection.RESUME || hasProgress)
                                         add(ShelfSection.RESUME)
                                     add(ShelfSection.UNREAD)
                                     if (
                                         section == ShelfSection.UPDATES ||
-                                            all.orEmpty().any { it.updateTime > 0 }
+                                            shelfState?.entries.orEmpty().any { it.updateTime > 0 }
                                     )
                                         add(ShelfSection.UPDATES)
                                 }
@@ -475,6 +480,8 @@ fun ShelfScreen(
                                 Text("没有符合条件的漫画")
                             } else if (library) {
                                 Button(onClick = { showAddSheet = true }) { Text("添加漫画") }
+                            } else if (hasProgress) {
+                                Button(onClick = { section = ShelfSection.RESUME }) { Text("继续阅读") }
                             } else if (filter.isDefault && !shelfState?.library.isNullOrEmpty()) {
                                 Button(onClick = { library = true }) { Text("从本地书库挑选漫画") }
                             } else
@@ -530,7 +537,10 @@ fun ShelfScreen(
                                                 if (target == null) onOpenOnlineComic(entry.record)
                                                 else onReadOnline(target)
                                             },
-                                            onLongClick = { pendingOnlineAction = entry },
+                                            onLongClick = {
+                                                if (entry.onShelf) pendingOnlineAction = entry
+                                                else onOpenOnlineComic(entry.record)
+                                            },
                                         )
                                 }
                             }

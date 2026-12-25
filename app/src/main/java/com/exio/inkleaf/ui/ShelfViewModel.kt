@@ -34,6 +34,7 @@ import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.db.OnlineComicGroupEntity
 import com.exio.inkleaf.data.fileNameForTitle
 import com.exio.inkleaf.plugin.OnlineComicRecord
+import com.exio.inkleaf.plugin.OnlineUserReference
 import com.exio.inkleaf.plugin.PluginChapterRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +62,7 @@ data class ScanState(
     val seriesConfirmations: List<SeriesScanConfirmation> = emptyList(),
 )
 
-internal fun observeOnlineBookmarked(
+internal fun observeOnlineRecords(
     revisions: Flow<Int>,
     read: suspend () -> List<OnlineComicRecord>,
 ): Flow<List<OnlineComicRecord>> =
@@ -151,9 +152,12 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
     }
 
     /** 阅读页覆盖书架时仍持续刷新在线快照，返回书架直接拿到最新记录。 */
-    private val onlineBookmarked =
-        observeOnlineBookmarked(onlineRepo.revision) { onlineRepo.listBookmarked() }
-            .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
+    private val onlineRecords =
+        observeOnlineRecords(onlineRepo.revision) {
+            onlineRepo.list().filter {
+                it.position != null || OnlineUserReference.BOOKMARK in it.references
+            }
+        }
 
     private val onlineMemberships: Flow<List<OnlineComicGroupEntity>> =
         repo.observeOnlineGroups().catch {
@@ -163,7 +167,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         }
 
     private val onlineEntries: SharedFlow<List<ShelfEntry.Online>> =
-        combine(onlineBookmarked, onlineMemberships, ::onlineShelfEntries)
+        combine(onlineRecords, onlineMemberships, ::onlineShelfEntries)
             .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
 
     val groups: StateFlow<List<GroupWithCount>?> =

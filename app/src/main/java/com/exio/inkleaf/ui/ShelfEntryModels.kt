@@ -10,6 +10,7 @@ import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.db.OnlineComicGroupEntity
 import com.exio.inkleaf.plugin.ChapterSummary
 import com.exio.inkleaf.plugin.OnlineComicRecord
+import com.exio.inkleaf.plugin.OnlineUserReference
 
 internal data class ShelfProgress(val currentPage: Int, val totalPages: Int)
 
@@ -21,29 +22,39 @@ internal sealed interface ShelfEntry {
     val key: String
     val title: String
     val sortTimeMs: Long
+    val onShelf: Boolean
 
     data class Local(val comic: ComicEntity, val chapters: List<ChapterEntity>) : ShelfEntry {
         override val key = "local:${comic.id}"
         override val title = comic.title
         override val sortTimeMs = maxOf(comic.lastReadAt, comic.addedAt)
+        override val onShelf = comic.onShelf
         val progress = if (comic.lastReadAt == 0L) null else wholeComicProgress(comic, chapters)
-        val currentChapter = if (comic.lastReadAt == 0L) null else chapters.firstOrNull {
-            !it.isMissing && it.chapterIndex == comic.lastReadChapterIndex
-        }
+        val currentChapter =
+            if (comic.lastReadAt == 0L) null
+            else
+                chapters.firstOrNull {
+                    !it.isMissing && it.chapterIndex == comic.lastReadChapterIndex
+                }
         val newChapterCount = chapters.count { it.isNew && !it.isMissing }
-        val nextUpdate = if (comic.isMissing) null else chapters.nextUpdate(currentChapter) {
-            it.isNew && !it.isMissing
-        }
+        val nextUpdate =
+            if (comic.isMissing) null
+            else chapters.nextUpdate(currentChapter) { it.isNew && !it.isMissing }
     }
 
     data class Online(val record: OnlineComicRecord, val groupId: Long?) : ShelfEntry {
         override val key = "online:${record.key.pluginId}:${record.key.sourceId}"
         override val title = record.detail?.title ?: record.key.sourceId
         override val sortTimeMs = record.lastSeenAtMs
+        override val onShelf = OnlineUserReference.BOOKMARK in record.references
     }
 }
 
-internal data class ShelfUiState(val entries: List<ShelfEntry>, val library: List<ShelfEntry.Local>)
+internal data class ShelfUiState(
+    val entries: List<ShelfEntry>,
+    val library: List<ShelfEntry.Local>,
+    val resume: List<ShelfEntry>,
+)
 
 internal enum class ShelfSection(val label: String) {
     ALL("全部"),
@@ -106,9 +117,14 @@ private inline fun <T> List<T>.nextUpdate(current: T?, isUpdate: (T) -> Boolean)
     return first
 }
 
-internal fun List<ChapterSummary>.nextOnlineUpdate(currentId: String?, newIds: Set<String>): ChapterSummary? {
+internal fun List<ChapterSummary>.nextOnlineUpdate(
+    currentId: String?,
+    newIds: Set<String>,
+): ChapterSummary? {
     if (newIds.isEmpty()) return null
-    return nextUpdate(firstOrNull { it.chapterId == currentId }) { it.available && it.chapterId in newIds }
+    return nextUpdate(firstOrNull { it.chapterId == currentId }) {
+        it.available && it.chapterId in newIds
+    }
 }
 
 internal fun OnlineComicRecord.resumeTarget(): OnlineReaderTarget? {
@@ -148,30 +164,29 @@ internal fun buildShelfEntries(
 ): ShelfUiState {
     val chaptersByComic = chapters.groupBy(ChapterEntity::comicId)
     val library =
-        comics.map { comic ->
-            ShelfEntry.Local(comic, chaptersByComic[comic.id].orEmpty())
-        }
-    val localEntries =
-        library.asSequence().filter {
-            it.comic.onShelf &&
-                filter.source != ShelfSourceFilter.ONLINE &&
-                filter.matchesGroup(it.comic.groupId)
-        }
-    val onlineEntries =
-        if (filter.source == ShelfSourceFilter.LOCAL) {
-            emptySequence()
-        } else {
-            online.asSequence().filter { filter.matchesGroup(it.groupId) }
+        comics.map { comic -> ShelfEntry.Local(comic, chaptersByComic[comic.id].orEmpty()) }
+    // Reading and shelving are independent. Both views still respect source and group filters.
+    val candidates =
+        buildList<ShelfEntry> {
+            if (filter.source != ShelfSourceFilter.ONLINE) {
+                library.filterTo(this) {
+                    (it.onShelf || it.readAt > 0) && filter.matchesGroup(it.comic.groupId)
+                }
+            }
+            if (filter.source != ShelfSourceFilter.LOCAL) {
+                online.filterTo(this) { filter.matchesGroup(it.groupId) }
+            }
         }
     val entries =
-        (localEntries + onlineEntries)
+        candidates
+            .filter { it.onShelf }
             .sortedWith(
                 compareByDescending<ShelfEntry>(ShelfEntry::sortTimeMs)
                     .thenBy(String.CASE_INSENSITIVE_ORDER, ShelfEntry::title)
                     .thenBy(ShelfEntry::key)
             )
-            .toList()
-    return ShelfUiState(entries, library)
+    val resume = candidates.filter { it.readAt > 0 }
+    return ShelfUiState(entries, library, resume)
 }
 
 private fun ShelfFilter.matchesGroup(groupId: Long?): Boolean =
@@ -252,7 +267,12 @@ internal fun withOnlineGroupCounts(
     online: List<ShelfEntry.Online>,
 ): List<GroupWithCount> {
     if (online.isEmpty()) return groups
-    val countsByGroup = online.mapNotNull(ShelfEntry.Online::groupId).groupingBy { it }.eachCount()
+    val countsByGroup =
+        online
+            .filter { it.onShelf }
+            .mapNotNull(ShelfEntry.Online::groupId)
+            .groupingBy { it }
+            .eachCount()
     return groups.map { item ->
         val onlineCount = countsByGroup[item.group.id] ?: 0
         if (onlineCount == 0) item else item.copy(comicCount = item.comicCount + onlineCount)
@@ -267,7 +287,8 @@ internal fun wholeComicProgress(comic: ComicEntity, chapters: List<ChapterEntity
             totalPages = comic.pageCount,
         )
     }
-    val currentOffset = chapters.indexOfFirst { !it.isMissing && it.chapterIndex == comic.lastReadChapterIndex }
+    val currentOffset =
+        chapters.indexOfFirst { !it.isMissing && it.chapterIndex == comic.lastReadChapterIndex }
     if (currentOffset < 0) return null
     val preceding = chapters.take(currentOffset)
     if (preceding.any { !it.isMissing && it.pageCount <= 0 }) return null
