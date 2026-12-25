@@ -55,6 +55,8 @@ fun SettingsScreen(
     themeSettings: ThemeSettings,
     onBack: () -> Unit,
     onOpenThemeSettings: () -> Unit,
+    onOpenSources: () -> Unit,
+    onOpenAccounts: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(),
     foldersViewModel: FoldersViewModel = viewModel(),
@@ -145,6 +147,15 @@ fun SettingsScreen(
                 trailingContent = { ForwardIcon() },
             )
 
+            SectionLabel("在线漫画")
+            InkleafActionListItem("漫画源", onOpenSources, trailingContent = { ForwardIcon() })
+            InkleafActionListItem(
+                "漫画源账号",
+                onOpenAccounts,
+                supporting = "管理登录、网站收藏与书架联动",
+                trailingContent = { ForwardIcon() },
+            )
+
             SectionLabel("存储")
             InkleafActionListItem(
                 headline = "阅读缓存上限",
@@ -165,14 +176,12 @@ fun SettingsScreen(
                     } else {
                         "预计可释放 ${formatBytes(cacheUsage.reclaimableOnlineBytes)}"
                     },
-                onClick = {
-                    if (!isClearingOnlineCache) showClearOnlineCacheDialog = true
-                },
+                onClick = { if (!isClearingOnlineCache) showClearOnlineCacheDialog = true },
             )
-            SectionLabel("漫画库")
+            SectionLabel("本地书库")
             InkleafActionListItem(
-                headline = "漫画库目录",
-                supporting = "管理扫描漫画的文件夹",
+                headline = "已关联的漫画文件夹",
+                supporting = "原地读取，解除关联会保留阅读记录",
                 onClick = { showFoldersSheet = true },
                 trailingContent = { ForwardIcon() },
             )
@@ -212,9 +221,7 @@ fun SettingsScreen(
     if (showClearOnlineCacheDialog) {
         ConfirmDialog(
             title = "清除在线漫画缓存？",
-            text =
-                "这会删除在线正文页和在线阅读缩略图。不会影响本地漫画、收藏、书签、" +
-                    "历史、阅读进度或插件登录状态。",
+            text = "这会删除在线正文页和在线阅读缩略图。不会影响本地漫画、收藏、书签、" + "历史、阅读进度或插件登录状态。",
             confirmLabel = "清除",
             onConfirm = {
                 showClearOnlineCacheDialog = false
@@ -294,10 +301,10 @@ fun SettingsScreen(
                 },
                 confirmButton = {
                     TextButton(
-                        onClick = {
-                            updateViewModel.downloadAndInstall(installPermissionLauncher)
-                        }
-                    ) { Text("下载更新") }
+                        onClick = { updateViewModel.downloadAndInstall(installPermissionLauncher) }
+                    ) {
+                        Text("下载更新")
+                    }
                 },
                 dismissButton = {
                     TextButton(onClick = { updateViewModel.dismissState() }) { Text("取消") }
@@ -306,7 +313,7 @@ fun SettingsScreen(
         }
         is AppUpdateState.Downloading -> {
             AlertDialog(
-                onDismissRequest = { },
+                onDismissRequest = {},
                 title = { Text("正在下载更新") },
                 text = {
                     LinearProgressIndicator(
@@ -314,7 +321,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 },
-                confirmButton = { },
+                confirmButton = {},
             )
         }
         is AppUpdateState.AwaitingInstallPermission -> {

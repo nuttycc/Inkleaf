@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +89,7 @@ import com.exio.inkleaf.plugin.PluginSettingDescriptor
 fun SourceDetailScreen(
     pluginId: String,
     onBack: () -> Unit,
+    openAccount: Boolean = false,
     modifier: Modifier = Modifier,
     viewModel: SourceDetailViewModel = viewModel(),
 ) {
@@ -107,7 +109,7 @@ fun SourceDetailScreen(
     var showResetConfirm by remember { mutableStateOf(false) }
     var editingDescriptor by remember { mutableStateOf<PluginSettingDescriptor?>(null) }
     var choosingSettingId by remember { mutableStateOf<String?>(null) }
-    var showAccountSheet by remember { mutableStateOf(false) }
+    var showAccountSheet by rememberSaveable(pluginId) { mutableStateOf(openAccount) }
 
     LaunchedEffect(pluginId) { viewModel.load(pluginId) }
 
@@ -158,10 +160,7 @@ fun SourceDetailScreen(
                         IconButton(onClick = { showMenu = true }, enabled = !busy) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
                         }
-                        DropdownMenu(
-                            expanded = showMenu,
-                            onDismissRequest = { showMenu = false },
-                        ) {
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text("恢复默认设置") },
                                 onClick = {
@@ -171,9 +170,7 @@ fun SourceDetailScreen(
                             )
                             HorizontalDivider()
                             DropdownMenuItem(
-                                text = {
-                                    Text("卸载此漫画源", color = MaterialTheme.colorScheme.error)
-                                },
+                                text = { Text("卸载此漫画源", color = MaterialTheme.colorScheme.error) },
                                 onClick = {
                                     showMenu = false
                                     showUninstallConfirm = true
@@ -271,9 +268,7 @@ fun SourceDetailScreen(
                     modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        StandardSheetTitle(descriptor.title)
-                    }
+                    Box(modifier = Modifier.weight(1f)) { StandardSheetTitle(descriptor.title) }
                     pickerActions.forEach { action ->
                         SourceAreaActionButton(
                             action = action,
@@ -326,9 +321,7 @@ fun SourceDetailScreen(
                     Text("确认恢复")
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showResetConfirm = false }) { Text("取消") }
-            },
+            dismissButton = { TextButton(onClick = { showResetConfirm = false }) { Text("取消") } },
         )
     }
 
@@ -439,8 +432,8 @@ private fun SectionHeader(text: String) {
 }
 
 /**
- * The heading of a named area. The presentation decides the title, whether the session status
- * rides under it, and which actions sit on the right. An area that owns an account row carries its
+ * The heading of a named area. The presentation decides the title, whether the session status rides
+ * under it, and which actions sit on the right. An area that owns an account row carries its
  * session state there instead, together with the sign-in and sign-out actions.
  */
 @Composable
@@ -531,9 +524,7 @@ private fun SourceIdentityCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         shape = MaterialTheme.shapes.large,
         colors =
-            CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            ),
+            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -598,9 +589,7 @@ private fun SourceIdentityCard(
                 ) {
                     HealthStatusBadge(pluginState = state)
                     if (state.health == PluginHealth.RUNTIME_UNHEALTHY) {
-                        FilledTonalButton(onClick = onRecover, enabled = !busy) {
-                            Text("恢复运行")
-                        }
+                        FilledTonalButton(onClick = onRecover, enabled = !busy) { Text("恢复运行") }
                     }
                 }
             }
@@ -692,11 +681,7 @@ private fun ActionGroupCard(
 
 /** The account row: the current session state and the entry to the account sheet. */
 @Composable
-private fun AccountSummaryRow(
-    session: PluginSessionState,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
+private fun AccountSummaryRow(session: PluginSessionState, enabled: Boolean, onClick: () -> Unit) {
     ListItem(
         supportingContent = {
             Text(
@@ -704,8 +689,7 @@ private fun AccountSummaryRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
-        modifier =
-            Modifier.then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
+        modifier = Modifier.then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     ) {
         Text("登录状态")
@@ -733,14 +717,13 @@ private fun AccountSheet(
     val signOutAction = actions.firstOrNull { it.isSignOut() }
     val fields = remember(area.settings) { area.settings.filter { it.isCredentialField() } }
     val canSubmit =
-        fields.filter { it.required }.all { descriptor ->
-            (values[descriptor.id] ?: descriptor.defaultValue.orEmpty()).isNotBlank()
-        }
+        fields
+            .filter { it.required }
+            .all { descriptor ->
+                (values[descriptor.id] ?: descriptor.defaultValue.orEmpty()).isNotBlank()
+            }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberExpandOnlySheetState(),
-    ) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberExpandOnlySheetState()) {
         SheetColumn(scrollable = true) {
             StandardSheetTitle(if (session.signedIn) "账户" else loginAction?.title ?: "登录")
             if (session.signedIn) {
@@ -751,6 +734,20 @@ private fun AccountSheet(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
                 signOutAction?.let { action ->
+                    if (area.actions.any { it.kind in PluginActionKind.signInKinds }) {
+                        TextButton(
+                            onClick = { onAction(action) },
+                            enabled = !busy && action.enabled,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("退出并切换账号")
+                        }
+                    }
+                    Text(
+                        "退出后仍会保留本机书架和阅读进度。",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                     Button(
                         onClick = {
                             onDismiss()
@@ -846,9 +843,11 @@ private fun CredentialField(
     )
 }
 
-private fun accountStatusText(session: PluginSessionState): String =
+internal fun accountStatusText(session: PluginSessionState): String =
     if (session.signedIn) {
         session.account?.let { "已登录：$it" } ?: "已登录"
+    } else if (session.expired) {
+        "登录已失效，请重新登录"
     } else {
         "未登录"
     }
@@ -909,14 +908,10 @@ private fun SettingControl(
         // A single-choice setting keeps its options behind a sheet: a source can discover a dozen
         // mirrors, and listing them all inline would dominate the card.
         "radio" -> {
-            val selectedTitle =
-                descriptor.options.firstOrNull { it.id == value }?.title ?: "未选择"
+            val selectedTitle = descriptor.options.firstOrNull { it.id == value }?.title ?: "未选择"
             ListItem(
                 supportingContent = {
-                    Text(
-                        text = selectedTitle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(text = selectedTitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 },
                 modifier =
                     Modifier.then(
@@ -942,10 +937,7 @@ private fun SettingControl(
                 }
             ListItem(
                 supportingContent = {
-                    Text(
-                        text = displayValue,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(text = displayValue, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 },
                 trailingContent = {
                     IconButton(onClick = onEditProtectedSetting, enabled = enabled) {
@@ -1045,11 +1037,7 @@ private fun ProtectedSettingEditDialog(
 }
 
 @Composable
-private fun ActionRow(
-    action: PluginActionDescriptor,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
+private fun ActionRow(action: PluginActionDescriptor, enabled: Boolean, onClick: () -> Unit) {
     ListItem(
         modifier = Modifier.then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),

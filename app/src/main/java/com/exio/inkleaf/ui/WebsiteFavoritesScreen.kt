@@ -1,0 +1,363 @@
+package com.exio.inkleaf.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.exio.inkleaf.InkleafApplication
+import com.exio.inkleaf.plugin.ComicSummary
+import com.exio.inkleaf.plugin.FavoritePreferences
+import com.exio.inkleaf.plugin.PluginActionKind
+import com.exio.inkleaf.plugin.PluginFilterOption
+import com.exio.inkleaf.plugin.PluginSessionState
+import com.exio.inkleaf.plugin.folders
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private class WebsiteFavoritesModel(private val app: InkleafApplication, private val id: String) :
+    ViewModel() {
+    private val repository = app.websiteFavorites
+    private var job: Job? = null
+    private var cursor by mutableStateOf<String?>(null)
+    var account by mutableStateOf<PluginSessionState?>(null)
+    var preferences by mutableStateOf(FavoritePreferences())
+    var folders by mutableStateOf(emptyList<PluginFilterOption>())
+    var folder by mutableStateOf(PluginFilterOption("", "全部"))
+    var comics by mutableStateOf(emptyList<ComicSummary>())
+    var onShelf by mutableStateOf(emptySet<String>())
+    var selection by mutableStateOf(emptySet<String>())
+    var busy by mutableStateOf(false)
+    var canChooseDefault by mutableStateOf(false)
+    var message by mutableStateOf<String?>(null)
+    var error by mutableStateOf<String?>(null)
+    val hasMore
+        get() = cursor != null
+
+    init {
+        viewModelScope.launch {
+            app.sourceSessionHint.observe(id).distinctUntilChanged().collect { next ->
+                job?.cancel()
+                account = next
+                preferences = FavoritePreferences()
+                folders = emptyList()
+                comics = emptyList()
+                selection = emptySet()
+                message = null
+                error = null
+                busy = false
+                cursor = null
+                if (next.signedIn) load(PluginFilterOption("", "全部"))
+            }
+        }
+        viewModelScope.launch {
+            app.onlineContentRepository.revision.collectLatest {
+                onShelf =
+                    withContext(Dispatchers.IO) {
+                        app.onlineContentRepository
+                            .listBookmarked()
+                            .filter { it.key.pluginId == id }
+                            .mapTo(mutableSetOf()) { it.key.sourceId }
+                    }
+                selection -= onShelf
+            }
+        }
+    }
+
+    private fun perform(block: suspend (PluginSessionState) -> Unit) {
+        val session = account ?: return
+        if (busy || !session.signedIn) return
+        busy = true
+        error = null
+        job =
+            viewModelScope.launch {
+                try {
+                    block(session)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error =
+                        if (e is IllegalStateException) e.message ?: "收藏夹已变更"
+                        else e.toContentLoadError().message
+                } finally {
+                    if (session == account) busy = false
+                }
+            }
+    }
+
+    fun load(target: PluginFilterOption, append: Boolean = false) = perform { session ->
+        if (!append) {
+            folder = target
+            cursor = null
+            comics = emptyList()
+            selection = emptySet()
+            preferences = repository.preferences(id, session)
+            canChooseDefault =
+                app.pluginCatalog.describe(id).actions.any {
+                    it.enabled &&
+                        it.kind == PluginActionKind.FAVORITE &&
+                        !it.destructive &&
+                        it.optionTitle != null
+                }
+        }
+        val page = repository.page(id, session, target.id, cursor)
+        if (!append) {
+            // The source's aggregate folder is a browse filter, never a write target.
+            folders = listOf(PluginFilterOption("", "全部")) + page.folders.filterNot { it.id == "0" }
+            check(folders.any { it.id == target.id }) { "收藏夹已变更，请重新选择" }
+        }
+        check(cursor == null || page.nextCursor != cursor) { "网站没有返回下一页" }
+        cursor = page.nextCursor
+        comics = (comics + page.items).distinctBy { it.sourceId }
+    }
+
+    fun chooseDefault() = perform { session ->
+        repository.edit(id, session) { it.copy(defaultFolder = folder) }
+        preferences = repository.preferences(id, session)
+        message = "已设为默认收藏夹"
+    }
+
+    fun subscribe(folderId: String, enabled: Boolean) = perform { session ->
+        repository.subscribe(id, session, folderId, enabled)
+        preferences = repository.preferences(id, session)
+        message = if (enabled) "已记录现有收藏，仅自动加入之后新增的漫画" else "已停止自动导入，书架不变"
+    }
+
+    fun sync() = perform { session ->
+        val added = repository.sync(id, session, manual = true)
+        preferences = repository.preferences(id, session)
+        message = "已检查订阅，新增 $added 本"
+    }
+
+    fun add(all: Boolean) = perform { session ->
+        val requested =
+            if (all) repository.wholeFolder(id, session, folder.id)
+            else comics.filter { it.sourceId in selection }
+        val added = repository.addToShelf(id, session, requested)
+        selection = emptySet()
+        message = "已加入 $added 本，跳过 ${requested.size - added} 本已有漫画"
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun WebsiteFavoritesScreen(
+    pluginId: String,
+    onBack: () -> Unit,
+    onAccount: () -> Unit,
+    onOpen: (ComicSummary) -> Unit,
+) {
+    val app = LocalContext.current.applicationContext as InkleafApplication
+    val model: WebsiteFavoritesModel =
+        viewModel(key = pluginId) { WebsiteFavoritesModel(app, pluginId) }
+    val messages = remember { SnackbarHostState() }
+    val session = model.account
+    var confirmAll by remember(session, model.folder) { mutableStateOf(false) }
+    SnackbarMessageEffect(model.message, messages) { model.message = null }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("网站收藏") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                },
+                actions = {
+                    if (session?.signedIn == true) {
+                        if (model.selection.isNotEmpty())
+                            TextButton(onClick = { model.add(false) }, enabled = !model.busy) {
+                                Text("加入书架 (${model.selection.size})")
+                            }
+                        else
+                            TextButton(
+                                onClick = { model.load(model.folder) },
+                                enabled = !model.busy,
+                            ) {
+                                Text("刷新")
+                            }
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(messages) },
+    ) { padding ->
+        LazyColumn(Modifier.padding(padding)) {
+            if (model.busy || session == null)
+                item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (session == null) return@LazyColumn
+            if (!session.signedIn) {
+                item {
+                    InkleafActionListItem(
+                        accountStatusText(session),
+                        onAccount,
+                        supporting = "登录后查看网站收藏，本机书架不受影响。",
+                        trailingContent = { ForwardIcon() },
+                    )
+                }
+                return@LazyColumn
+            }
+            item { SheetSectionLabel(session.account ?: pluginId) }
+            if (model.folders.size > 1)
+                item {
+                    LazyRow(
+                        Modifier.padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(model.folders, key = { it.id }) { folder ->
+                            FilterChip(
+                                selected = folder.id == model.folder.id,
+                                enabled = !model.busy,
+                                onClick = { model.load(folder) },
+                                label = { Text(folder.title) },
+                            )
+                        }
+                    }
+                }
+            if (session.account != null) {
+                if (model.folder.id.isNotEmpty() && model.canChooseDefault)
+                    item {
+                        val chosen = model.preferences.defaultFolder?.id == model.folder.id
+                        TextButton(
+                            enabled = !model.busy && !chosen,
+                            onClick = model::chooseDefault,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                            Text(if (chosen) "默认收藏夹" else "设为默认收藏夹")
+                        }
+                    }
+                item {
+                    InkleafInfoListItem(
+                        "自动加入「${model.folder.title}」的新增漫画",
+                        supporting = "回到书架时每 6 小时检查一次。已有收藏和网站删除操作不会影响书架。",
+                        trailingContent = {
+                            Switch(
+                                checked = model.folder.id in model.preferences.subscriptions,
+                                enabled = !model.busy && model.folders.isNotEmpty(),
+                                onCheckedChange = { model.subscribe(model.folder.id, it) },
+                            )
+                        },
+                    )
+                }
+                if (model.preferences.subscriptions.isNotEmpty())
+                    item {
+                        TextButton(
+                            onClick = model::sync,
+                            enabled = !model.busy,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                            Text("立即检查新增收藏")
+                        }
+                    }
+                if (model.folders.isNotEmpty())
+                    model.preferences.subscriptions.keys
+                        .filterNot { id -> model.folders.any { it.id == id } }
+                        .forEach { id ->
+                            item {
+                                TextButton(
+                                    onClick = { model.subscribe(id, false) },
+                                    enabled = !model.busy,
+                                ) {
+                                    Text("停止订阅失效的收藏夹 $id")
+                                }
+                            }
+                        }
+            }
+            model.error?.let { error ->
+                item {
+                    InkleafActionListItem(
+                        "刷新网站收藏",
+                        { model.load(model.folder) },
+                        supporting = error,
+                    )
+                }
+            }
+            if (model.comics.isEmpty() && !model.busy && model.error == null)
+                item { InkleafInfoListItem("这个收藏夹还没有漫画") }
+            if (model.comics.isNotEmpty())
+                item {
+                    TextButton(
+                        onClick = { confirmAll = true },
+                        enabled = !model.busy,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) {
+                        Text("将「${model.folder.title}」全部加入书架")
+                    }
+                }
+            items(model.comics, key = { it.sourceId }) { comic ->
+                val id = comic.sourceId
+                InkleafActionListItem(
+                    comic.title,
+                    { onOpen(comic) },
+                    supporting = comic.subtitle,
+                    leadingContent = { ComicCover(comic.cover, null, Modifier.size(46.dp, 64.dp)) },
+                    trailingContent = {
+                        if (id in model.onShelf) Text("已在书架")
+                        else
+                            Checkbox(
+                                checked = id in model.selection,
+                                enabled = !model.busy,
+                                onCheckedChange = { checked ->
+                                    model.selection =
+                                        if (checked) model.selection + id else model.selection - id
+                                },
+                            )
+                    },
+                )
+            }
+            if (model.hasMore)
+                item {
+                    Button(
+                        onClick = { model.load(model.folder, append = true) },
+                        enabled = !model.busy,
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    ) {
+                        Text("加载更多")
+                    }
+                }
+        }
+    }
+    if (confirmAll)
+        ConfirmDialog(
+            "全部加入书架",
+            "将读取「${model.folder.title}」的所有分页，跳过已有漫画。不会更改网站收藏。",
+            "加入书架",
+            {
+                confirmAll = false
+                model.add(true)
+            },
+            { confirmAll = false },
+        )
+}

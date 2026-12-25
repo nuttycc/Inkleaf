@@ -121,6 +121,7 @@ private const val LOAD_MORE_PREFETCH = 6
 fun PluginDiscoverScreen(
     onOpenComic: (String, ComicSummary) -> Unit = { _, _ -> },
     onOpenSources: () -> Unit = {},
+    onOpenAccounts: () -> Unit = {},
     onOpenSource: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: DiscoverViewModel = viewModel(),
@@ -400,6 +401,7 @@ fun PluginDiscoverScreen(
                         onSearch = { viewModel.enterSearch() },
                         onOpenLayout = { showLayoutSheet = true },
                         onOpenSources = onOpenSources,
+                        onOpenAccounts = onOpenAccounts,
                     )
                 }
 
@@ -579,6 +581,7 @@ private fun DiscoverBrowseTopBar(
     onSearch: () -> Unit,
     onOpenLayout: () -> Unit,
     onOpenSources: () -> Unit,
+    onOpenAccounts: () -> Unit,
 ) {
     var sourceMenuExpanded by remember { mutableStateOf(false) }
     val currentName = sources.firstOrNull { it.pluginId == currentPluginId }?.pluginName
@@ -635,6 +638,7 @@ private fun DiscoverBrowseTopBar(
             }
         },
         actions = {
+            if (sources.isNotEmpty()) TextButton(onClick = onOpenAccounts) { Text("账号") }
             IconButton(onClick = onSearch) {
                 Icon(
                     painter =
@@ -1268,7 +1272,7 @@ private fun DiscoverComicRow(
 
 /** 封面图。网格卡片和信息行共用：插件封面往往需要 Referer 或自定义请求头才能取到图， 这段逻辑复制两份就迟早会改一处漏一处。 */
 @Composable
-private fun ComicCover(
+internal fun ComicCover(
     cover: PageImage?,
     contentDescription: String?,
     modifier: Modifier = Modifier,

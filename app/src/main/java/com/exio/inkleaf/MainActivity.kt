@@ -76,6 +76,8 @@ import com.exio.inkleaf.ui.SavedScreen
 import com.exio.inkleaf.ui.SettingsScreen
 import com.exio.inkleaf.ui.ShelfScreen
 import com.exio.inkleaf.ui.SourceDetailScreen
+import com.exio.inkleaf.ui.SourceAccountsScreen
+import com.exio.inkleaf.ui.WebsiteFavoritesScreen
 import com.exio.inkleaf.ui.SourceListMode
 import com.exio.inkleaf.ui.SourceListScreen
 import com.exio.inkleaf.ui.ThemeSettingsScreen
@@ -116,7 +118,11 @@ import timber.log.Timber
 
 @Serializable data object SourcesRoute
 
-@Serializable data class SourceDetailRoute(val pluginId: String)
+@Serializable data class SourceDetailRoute(val pluginId: String, val openAccount: Boolean = false)
+
+@Serializable data object SourceAccountsRoute
+
+@Serializable data class WebsiteFavoritesRoute(val pluginId: String)
 
 @Serializable data object PluginRepoRoute
 
@@ -570,6 +576,7 @@ class MainActivity : AppCompatActivity() {
                                     }
                                     composable<PluginDiscoverRoute> {
                                         PluginDiscoverScreen(
+                                            onOpenAccounts = { outerNavController.navigate(SourceAccountsRoute) },
                                             onOpenComic = { pluginId, comic ->
                                                 outerNavController.navigate(
                                                     OnlineComicRoute(
@@ -654,6 +661,8 @@ class MainActivity : AppCompatActivity() {
                         }
                         composable<SettingsRoute> {
                             SettingsScreen(
+                                onOpenSources = { outerNavController.navigate(SourcesRoute) },
+                                onOpenAccounts = { outerNavController.navigate(SourceAccountsRoute) },
                                 themeSettings = themeSettings,
                                 onBack = { outerNavController.popBackStack() },
                                 onOpenThemeSettings = {
@@ -714,10 +723,32 @@ class MainActivity : AppCompatActivity() {
                                 },
                             )
                         }
+                        composable<SourceAccountsRoute> {
+                            SourceAccountsScreen(
+                                onBack = { outerNavController.popBackStack() },
+                                onAccount = { outerNavController.navigate(SourceDetailRoute(it, openAccount = true)) },
+                                onFavorites = { outerNavController.navigate(WebsiteFavoritesRoute(it)) },
+                            )
+                        }
+                        composable<WebsiteFavoritesRoute> { entry ->
+                            val id = entry.toRoute<WebsiteFavoritesRoute>().pluginId
+                            WebsiteFavoritesScreen(
+                                pluginId = id,
+                                onBack = { outerNavController.popBackStack() },
+                                onAccount = { outerNavController.navigate(SourceDetailRoute(id, openAccount = true)) },
+                                onOpen = { comic ->
+                                    outerNavController.navigate(OnlineComicRoute(
+                                        id, comic.sourceId, comic.opaqueContext?.toString(),
+                                        PluginContentCodec.json.encodeToString(comic.toRouteSeed()),
+                                    ))
+                                },
+                            )
+                        }
                         composable<SourceDetailRoute> { entry ->
                             val route = entry.toRoute<SourceDetailRoute>()
                             SourceDetailScreen(
                                 pluginId = route.pluginId,
+                                openAccount = route.openAccount,
                                 onBack = { outerNavController.popBackStack() },
                             )
                         }
@@ -753,7 +784,7 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 },
                                 onOpenSource = {
-                                    outerNavController.navigate(SourceDetailRoute(route.pluginId))
+                                    outerNavController.navigate(SourceDetailRoute(route.pluginId, openAccount = true))
                                 },
                             )
                         }
