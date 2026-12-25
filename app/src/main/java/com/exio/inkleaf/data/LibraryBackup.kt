@@ -230,20 +230,12 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 progress("正在合并书架和阅读数据")
                 ComicRepository.syncMutex.withLock {
                     albumFileMutex.withLock {
-                        val resolved = mutableMapOf<Long, String>()
-                        // A device/inode pair may refer to a different download on another device.
-                        for (comic in snapshot.archives) {
-                            val existing = db.comicDao().getByFileKey(comic.fileKey) ?: continue
-                            val key = archiveKeys.getValue(comic.id)
-                            if (
-                                existing.sourceType != BookSourceType.IMPORTED_ARCHIVE ||
-                                    (existing.fileKey != key &&
-                                        archive(existing.fileKey).isFile &&
-                                        archiveKey(archive(existing.fileKey)) != key)
-                            ) {
-                                resolved[comic.id] = key
+                        val resolved =
+                            snapshot.archives.associate { comic ->
+                                comic.id to
+                                    resolveArchiveKey(comic.fileKey, archiveKeys.getValue(comic.id))
                             }
-                        }
+                        currentCoroutineContext().ensureActive()
                         withContext(NonCancellable) { merge(snapshot, files, resolved) }
                     }
                 }
@@ -251,6 +243,23 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 stage.deleteRecursively()
             }
         }
+
+    // A converted link may keep its original document key. That key alone cannot identify
+    // the same book on another device. Only reuse it when the two copies agree byte for byte.
+    private suspend fun resolveArchiveKey(original: String, content: String): String {
+        if (original != content) {
+            val legacy = db.comicDao().getByFileKey(original)
+            if (legacy?.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
+                val file = archive(original)
+                if (file.isFile && archiveKey(file) == content) return original
+            }
+        }
+        val owned = archive(content)
+        check(!owned.exists() || (owned.isFile && archiveKey(owned) == content)) {
+            "已有副本与备份内容不一致，已保留原文件"
+        }
+        return content
+    }
 
     private suspend fun merge(
         snapshot: LibrarySnapshot,
@@ -270,9 +279,70 @@ internal class LibraryBackup(private val app: InkleafApplication) {
             snapshot.pages
                 .mapIndexed { i, page -> page to files[archives.size + i] }
                 .groupBy { it.first.comicId }
+        val albums = snapshot.comics.filter { it.sourceType == BookSourceType.CREATED_ALBUM }
+        require(pages.keys == albums.map { it.id }.toSet())
+        require(snapshot.pages.distinctBy { it.id }.size == snapshot.pages.size)
+        for (page in snapshot.pages) {
+            require(
+                page.id == UUID.fromString(page.id).toString() && extension.matches(page.extension)
+            )
+        }
+        fun restorePage(
+            id: Long,
+            page: AlbumPageEntity,
+            source: File,
+            position: Int,
+        ): AlbumPageEntity {
+            val path = AlbumRepository.albumRelativePath(id, page.id, page.extension)
+            publish(source, resolveAlbumPageFile(app.filesDir, path))
+            return page.copy(comicId = id, position = position, relativePath = path)
+        }
         val dao = db.comicDao()
         val local = mutableMapOf<String, ComicEntity>()
         val ids = mutableMapOf<Long, Long>()
+        val albumPositions = mutableMapOf<String, Map<Int, Int>>()
+        val albumPagePositions = mutableMapOf<String, Int>()
+
+        suspend fun mergeAlbum(
+            existing: ComicEntity,
+            comic: ComicEntity,
+            content: List<Pair<AlbumPageEntity, File>>,
+        ) {
+            // Keep local ordering; append pages added on the other device once.
+            val pageDao = db.albumPageDao()
+            val localPages = pageDao.getByComicId(existing.id).associateBy { it.id }
+            val additions = mutableListOf<AlbumPageEntity>()
+            val positions = mutableMapOf<Int, Int>()
+            for ((page, source) in content) {
+                val current = localPages[page.id]
+                val position = current?.position ?: (localPages.size + additions.size)
+                if (current != null) {
+                    val file = resolveAlbumPageFile(app.filesDir, current.relativePath)
+                    if (!file.exists()) publish(source, file)
+                } else {
+                    additions += restorePage(existing.id, page, source, position)
+                }
+                positions[page.position] = position
+                albumPagePositions[page.id] = position
+            }
+            if (additions.isNotEmpty()) {
+                pageDao.insertAll(additions)
+                dao.updatePageCount(existing.id, localPages.size + additions.size)
+            }
+            albumPositions[comic.fileKey] = positions
+            if (comic.lastReadAt > existing.lastReadAt) {
+                val page =
+                    content.firstOrNull { it.first.id == comic.lastReadPageId }?.first
+                        ?: content[comic.lastReadPage].first
+                dao.updateAlbumProgress(
+                    existing.id,
+                    positions.getValue(page.position),
+                    page.id,
+                    comic.lastReadAt,
+                )
+            }
+        }
+
         var linked = 0
         try {
             db.withTransaction {
@@ -296,49 +366,52 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                             comic.lastReadChapterIndex >= 0
                     )
                     val album = comic.sourceType == BookSourceType.CREATED_ALBUM
-                    val content = pages[comic.id].orEmpty()
+                    val content = pages[comic.id].orEmpty().sortedBy { it.first.position }
+                    require(content.indices.all { content[it].first.position == it })
                     val group = groups[comic.groupId]
                     // Album keys include a local row ID. Match by page UUID across devices instead.
                     val existing =
                         if (album) {
-                            require(content.isNotEmpty())
                             content
                                 .firstNotNullOfOrNull { db.albumPageDao().getById(it.first.id) }
                                 ?.let { dao.getById(it.comicId) }
                         } else dao.getByFileKey(comic.fileKey)
                     val saved =
                         if (existing != null) {
+                            // A link may have been converted to an owned copy since this backup.
+                            val converted =
+                                comic.sourceType == BookSourceType.EXTERNAL_ARCHIVE &&
+                                    existing.sourceType == BookSourceType.IMPORTED_ARCHIVE
+                            require(existing.sourceType == comic.sourceType || converted) {
+                                "备份与本机的漫画类型冲突"
+                            }
                             if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE) {
-                                require(existing.sourceType == comic.sourceType)
                                 val file = archive(existing.fileKey)
                                 if (!file.exists()) publish(archives.getValue(comic.id), file)
                                 if (existing.isMissing) dao.setMissing(listOf(existing.id), false)
                             }
-                            require(album == (existing.sourceType == BookSourceType.CREATED_ALBUM))
                             if (comic.onShelf) dao.setOnShelf(existing.id, true)
                             if (existing.groupId == null && group != null)
                                 dao.updateGroup(existing.id, group)
-                            if (comic.lastReadAt > existing.lastReadAt) {
-                                if (album)
-                                    dao.updateAlbumProgress(
-                                        existing.id,
-                                        comic.lastReadPage,
-                                        comic.lastReadPageId,
-                                        comic.lastReadAt,
-                                    )
-                                else
-                                    dao.updateProgress(
-                                        existing.id,
-                                        comic.lastReadChapterIndex,
-                                        comic.lastReadPage,
-                                        comic.lastReadAt,
-                                    )
+                            if (album) {
+                                mergeAlbum(existing, comic, content)
+                            } else if (comic.lastReadAt > existing.lastReadAt) {
+                                dao.updateProgress(
+                                    existing.id,
+                                    comic.lastReadChapterIndex,
+                                    comic.lastReadPage,
+                                    comic.lastReadAt,
+                                )
                             }
-                            existing
+                            checkNotNull(dao.getById(existing.id))
                         } else {
                             val file =
                                 archives[comic.id]?.let { source ->
-                                    archive(comic.fileKey).also { publish(source, it) }
+                                    // An interrupted import may already have published verified
+                                    // bytes.
+                                    archive(comic.fileKey).also {
+                                        if (!it.exists()) publish(source, it)
+                                    }
                                 }
                             val missing = !album && file == null
                             if (missing) linked++
@@ -354,6 +427,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                             if (album) "album:pending:$token" else comic.fileKey,
                                         groupId = group,
                                         folderId = null,
+                                        pageCount = if (album) content.size else comic.pageCount,
                                         isMissing = missing,
                                         coverPath = null,
                                     )
@@ -367,22 +441,8 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                 )
                                 db.albumPageDao()
                                     .insertAll(
-                                        content.map { (page, source) ->
-                                            require(
-                                                page.id == UUID.fromString(page.id).toString() &&
-                                                    extension.matches(page.extension)
-                                            )
-                                            val path =
-                                                AlbumRepository.albumRelativePath(
-                                                    id,
-                                                    page.id,
-                                                    page.extension,
-                                                )
-                                            publish(
-                                                source,
-                                                resolveAlbumPageFile(app.filesDir, path),
-                                            )
-                                            page.copy(comicId = id, relativePath = path)
+                                        content.mapIndexed { index, (page, source) ->
+                                            restorePage(id, page, source, index)
                                         }
                                     )
                             }
@@ -397,8 +457,16 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                             bookmark.chapterIndex >= 0 &&
                             bookmark.pageIndex >= 0
                     )
+                    val position = albumPagePositions[bookmark.pageIdentity]
                     db.bookmarkDao()
-                        .insert(bookmark.copy(id = 0, comicId = ids.getValue(bookmark.comicId)))
+                        .insert(
+                            bookmark.copy(
+                                id = 0,
+                                comicId = ids.getValue(bookmark.comicId),
+                                globalPageIndex = position ?: bookmark.globalPageIndex,
+                                pageIndex = position ?: bookmark.pageIndex,
+                            )
+                        )
                 }
                 snapshot.history.forEach { row ->
                     ReadingSessionMapping.toCompleted(row)
@@ -414,7 +482,11 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 snapshot.favorites.forEachIndexed { index, favorite ->
                     val comic = local[favorite.sourceFileKey]
                     val key = comic?.fileKey ?: favorite.sourceFileKey
-                    if (db.favoriteDao().getBySourcePage(key, favorite.pageIndex) == null) {
+                    val page =
+                        albumPositions[favorite.sourceFileKey]?.get(favorite.pageIndex)
+                            ?: favorite.pageIndex
+                    require(page >= 0)
+                    if (db.favoriteDao().getBySourcePage(key, page) == null) {
                         require(extension.matches(favorite.imagePath))
                         val target =
                             File(
@@ -428,6 +500,11 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                     id = 0,
                                     sourceComicId = comic?.id ?: 0,
                                     sourceFileKey = key,
+                                    pageIndex = page,
+                                    pageCount =
+                                        if (comic?.sourceType == BookSourceType.CREATED_ALBUM)
+                                            comic.pageCount
+                                        else favorite.pageCount,
                                     imagePath = target.absolutePath,
                                     thumbnailPath = null,
                                 )
