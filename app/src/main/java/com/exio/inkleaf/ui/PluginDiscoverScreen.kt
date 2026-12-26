@@ -454,6 +454,7 @@ fun PluginDiscoverScreen(
                     pageFilters.forEach { row ->
                         BrowseDynamicFilterRow(
                             row = row,
+                            showTitle = pageFilters.size > 1,
                             onSelected = { optionId ->
                                 viewModel.selectBrowseFilter(row.filter.id, optionId)
                             },
@@ -1411,6 +1412,7 @@ private fun SearchEmptyState(modifier: Modifier = Modifier) {
 @Composable
 private fun BrowseDynamicFilterRow(
     row: BrowsePageFilter,
+    showTitle: Boolean,
     onSelected: (String) -> Unit,
 ) {
     val filter = row.filter
@@ -1419,15 +1421,17 @@ private fun BrowseDynamicFilterRow(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = filter.title,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, end = 4.dp),
-        )
+        if (showTitle) {
+            Text(
+                text = filter.title,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, end = 4.dp),
+            )
+        }
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(end = 16.dp),
+            contentPadding = PaddingValues(start = if (showTitle) 0.dp else 16.dp, end = 16.dp),
             modifier = Modifier.weight(1f),
         ) {
             items(filter.options, key = { it.id }) { option ->
