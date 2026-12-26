@@ -3,6 +3,7 @@
 从一个用户动作找到它能到达的页面、页内状态和退出路径。这里记录 `app/src/main` 的实现；
 设计取舍见 [PRODUCT.md](PRODUCT.md) 和 [DESIGN.md](DESIGN.md)，阅读术语见 [CONTEXT.md](CONTEXT.md)。
 依据是路由和界面代码。屏幕实际呈现、手势冲突、动画和状态恢复需要在设备上另行验证。
+走查时按 [UI-REVIEW.md](UI-REVIEW.md) 选路径，查重和跟进见 [UI-ISSUES.md](UI-ISSUES.md)。
 
 | 我想走一遍… | 从这里开始 | 还要看哪里 |
 | --- | --- | --- |
@@ -40,7 +41,7 @@
 | 长按本地封面 | 按文件类型及状态提供上架或移除、读新章、分组、重新关联、恢复或导出副本、编辑或分享图册。删除书库记录、应用内副本、图册各有确认文案。 |
 | 点在线封面 | 有续读目标 → 在线阅读；否则 → 在线详情。在架长按可看详情、分组或确认移除；非在架长按进详情。移除保留网站收藏和阅读记录。 |
 
-**添加漫画**有三条路。外部打开和书架内选文件的第一步不同：
+**添加漫画**有三个书架入口。下面也列出从其他应用打开或分享文件的路径：
 
 | 入口 | 路径 | 中断或完成 |
 | --- | --- | --- |
@@ -58,7 +59,7 @@
 
 | 入口 | 浏览与操作 | 异常与返回 |
 | --- | --- | --- |
-| 历史（`HistoryRoute` · [HistoryScreen](app/src/main/java/com/exio/inkleaf/ui/HistoryScreen.kt)） | 骨架 → 空态或按日期分组的会话；全部／本地／在线。点记录直达相应阅读器。 | 内容不可用、定位中、原内容改变后确认近似位置。单条删除可撤销；清空历史另行确认，范围是全部会话。 |
+| 历史（`HistoryRoute` · [HistoryScreen](app/src/main/java/com/exio/inkleaf/ui/HistoryScreen.kt)） | 骨架 → 空态或按日期分组的会话；全部／本地／在线。筛选无结果与全部为空共用提示。点记录直达相应阅读器。 | 内容不可用、定位中、原内容改变后确认近似位置。单条删除可撤销；清空历史另行确认，范围是全部会话。 |
 | 已保存（`FavoritesRoute` · [SavedScreen](app/src/main/java/com/exio/inkleaf/ui/SavedScreen.kt)）→ 书签 | 按书分组，缩略图和位置；点行或菜单跳转，移除可撤销。 | 空态、原书或来源不可用、本地内容变化确认近似页。可用的在线书签直达在线阅读。 |
 | 已保存 → [收藏](app/src/main/java/com/exio/inkleaf/ui/FavoritesScreen.kt) | 本地和在线图片同一网格。本地 → 收藏图片查看器；在线 → 在线阅读，卡片菜单可取消收藏。 | 空态、在线来源不可用、本地查看器回传消息。消息经外壳传回已保存，消费后清除。 |
 
@@ -104,7 +105,7 @@
 | 正文 | 横滑或点左右区域翻页，随阅读方向变化；双击缩放，放大后可平移，侧边点按不翻页。控件隐藏且无临时消息时，普通页显示页码，多章附章名。 | 点中央切换控件；无活动面板时系统返回退出阅读。 |
 | 顶栏和页码 | 顶栏返回、标题、按需显示保存或缩放复位。底部胶片横滑浏览、点图跳页；拖滑杆预览页码，松手跳转。 | 点中央收起，顶栏返回退出。点底部工具切换附加面板。 |
 | [章节](app/src/main/java/com/exio/inkleaf/ui/ReaderChaptersSheet.kt) | 至少两章才有入口。看当前章、不可用章和章节列表。 | 选章后收起；本地跳到章首，在线交给章节导航。 |
-| [书签](app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt) | 本书空态或列表，标记当前页、移除与撤销、不可用提示、内容变化确认。 | 选择后收起并定位；在线可跨章。 |
+| [书签](app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt) | 本书空态或列表，标记当前页、移除与撤销、不可用提示、内容变化确认。临时预览仍有入口，缺少标记动作。 | 选择后收起并定位；在线可跨章。 |
 | [工具](app/src/main/java/com/exio/inkleaf/ui/ReaderToolsPanel.kt) | 收藏图片、保存到相册、按条件设为封面。 | 执行可用操作后收起；留意结果消息。 |
 | [设置](app/src/main/java/com/exio/inkleaf/ui/ReaderSettingsPanel.kt) | 翻页方向、背景（默认黑色，可选深灰或米白）、页码位置与字体颜色。 | 可留在面板内连续调整。 |
 
@@ -146,4 +147,4 @@
 | 标记对象或章节位置不对 | 本地与在线阅读、书签列表、已保存 | [ReaderMarks](app/src/main/java/com/exio/inkleaf/ui/ReaderMarks.kt)、[ReaderPresentationModels](app/src/main/java/com/exio/inkleaf/ui/ReaderPresentationModels.kt)、[ReaderChapterWindow](app/src/main/java/com/exio/inkleaf/ui/ReaderChapterWindow.kt)。 |
 | 源列表状态或动作不同 | 设备列表与仓库同一个源 | [SourceLifecycleModels](app/src/main/java/com/exio/inkleaf/ui/SourceLifecycleModels.kt)、[SourceRowComponents](app/src/main/java/com/exio/inkleaf/ui/SourceRowComponents.kt)。 |
 
-维护时从 `MainActivity.kt` 的 `composable<…>` 核对路由，再查页内条件、操作回调和返回处理。入口、能力、退出路径或共享组件变化时更新对应行。每轮走查的设备、截图和问题进度另记。
+维护时从 `MainActivity.kt` 的 `composable<…>` 核对路由，再查页内条件、操作回调和返回处理。入口、能力、退出路径或共享组件变化时更新对应行。
