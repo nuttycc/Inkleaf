@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "io.inkleaf.source.picacg",
   "name": "哔咔漫画",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "apiVersion": "1.3",
   "capabilities": ["search", "detail", "chapters", "pages", "browse", "filters", "settings", "login"],
   "description": "哔咔漫画 (PicACG) 在线漫画源。请先在源设置中登录哔咔账号。",
