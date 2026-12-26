@@ -170,8 +170,8 @@ function Get-NextPluginVersion($Entries, [string]$PluginId, [DateTime]$Date) {
         $version = [string]$entry['version']
         if ($version -match $LegacyVersionPattern) { continue }
         $parts = Get-CalendarVersionParts $version
-        if ($null -eq $parts) { throw "Invalid published version for ${PluginId}: $version" }
-        if ($parts.Date -gt $Date.Date) { throw "${PluginId}: the index already advertises the newer $version" }
+        if ($null -eq $parts) { throw "Invalid existing version for ${PluginId}: $version" }
+        if ($parts.Date -gt $Date.Date) { throw "${PluginId}: existing version $version is newer than the selected date" }
         if ($parts.Date -eq $Date.Date) {
             $lastSequence = [bigint]::Max($lastSequence, $parts.Sequence)
         }

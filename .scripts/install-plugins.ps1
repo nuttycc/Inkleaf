@@ -175,19 +175,31 @@ function Send-InstallBroadcast(
     return $detail
 }
 
-function Install-PluginPackage([string]$Adb, [string]$Device, [string]$PackageId, $Plugin, [string]$Output) {
-    $package = New-PluginPackage $Plugin $Output
+function Install-PluginPackage(
+    [string]$Adb, [string]$Device, [string]$PackageId, $Plugin, [string]$Output, [DateTime]$Date
+) {
+    $common = @('--es', 'session', [guid]::NewGuid().ToString('N'))
+    $ready = Send-InstallBroadcast $Adb $Device $PackageId ($common + @(
+        '--es', 'operation', 'begin', '--es', 'expectedPluginId', $Plugin.Id
+    ))
+    # Older receivers only understand SemVer and return a plain READY.
+    if ($ready -cmatch '\AREADY\|(?<latest>[^|]*)\z') {
+        $installed = @()
+        if ($Matches.latest) { $installed += @{ id = $Plugin.Id; version = $Matches.latest } }
+        $nextVersion = Get-NextPluginVersion $installed $Plugin.Id $Date
+        $Plugin = Set-PluginVersion $Plugin $nextVersion
+    } elseif ($ready -cne 'READY') {
+        throw "Unexpected response from the install receiver: $ready"
+    }
 
     # Command-line-safe chunks stay below both Windows and Binder limits.
-    $session = [guid]::NewGuid().ToString('N')
+    $package = New-PluginPackage $Plugin $Output
     $data = [IO.File]::ReadAllBytes($package)
     $encoded = [Convert]::ToBase64String($data)
-    $common = @('--es', 'session', $session)
     $chunkSize = 12 * 1024
     $chunkCount = [int][Math]::Ceiling($encoded.Length / [double]$chunkSize)
     Write-Host "[info] Starting ADB installation in $PackageId"
     Write-Host "[info] Sending payload in $chunkCount chunk(s)"
-    Send-InstallBroadcast $Adb $Device $PackageId (@($common) + @('--es', 'operation', 'begin')) | Out-Null
     for ($offset = 0; $offset -lt $encoded.Length; $offset += $chunkSize) {
         $length = [Math]::Min($chunkSize, $encoded.Length - $offset)
         Send-InstallBroadcast $Adb $Device $PackageId (@($common) + @(
@@ -218,10 +230,11 @@ function Deploy-Plugins([object[]]$Plugins, [string]$Serial, [string]$Output, [s
     Start-InkleafApp $adb $device $PackageId
 
     Write-Host "[info] Installing $($Plugins.Count) plugin(s) in $PackageId"
+    $date = Resolve-ReleaseDate
     $failures = [System.Collections.Generic.List[string]]::new()
     foreach ($plugin in $Plugins) {
         try {
-            Install-PluginPackage $adb $device $PackageId $plugin $Output
+            Install-PluginPackage $adb $device $PackageId $plugin $Output $date
         } catch {
             $failures.Add("$($plugin.Name): $($_.Exception.Message)")
         }
@@ -253,7 +266,9 @@ try {
 .DESCRIPTION
     Plugin source lives at plugin-sources/<name>/src/main.js. Each ZIP is built by
     plugin-toolkit.psm1 and streamed to the debug app's ADB install receiver, which
-    exists only in debug builds.
+    exists only in debug builds. The device's highest installed calendar version
+    determines the next local version for each plugin. This never updates the
+    published index. Older receivers use the source manifest's SemVer.
 
     Packaging writes below plugin-sources/dist; ADB installs go to
     com.exio.inkleaf.debug unless -PackageId says otherwise.

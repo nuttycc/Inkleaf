@@ -64,7 +64,7 @@ class AdbPluginInstallReceiver : BroadcastReceiver() {
                         require(stale.delete()) { "Unable to clear a stale transfer file" }
                     }
                 encodedFile.writeText("", StandardCharsets.US_ASCII)
-                "READY"
+                readyMessage(app, intent)
             }
             OPERATION_APPEND -> {
                 require(encodedFile.isFile) { "Transfer session has not started" }
@@ -81,6 +81,18 @@ class AdbPluginInstallReceiver : BroadcastReceiver() {
             OPERATION_COMMIT -> install(app, encodedFile, directory, intent)
             else -> error("Unsupported transfer operation")
         }
+    }
+
+    private fun readyMessage(app: InkleafApplication, intent: Intent): String {
+        val id = intent.getStringExtra(EXTRA_EXPECTED_PLUGIN_ID) ?: return "READY"
+        require(PluginIds.isValid(id)) { "Invalid plugin id" }
+        // A rollback can leave a newer version on disk. Reusing it would conflict at commit.
+        val installed = app.pluginManager.installed().firstOrNull { it.state.pluginId == id }
+        val latest =
+            installed?.state?.versions.orEmpty()
+                .mapNotNull { PluginVersion.parse(it.version) as? PluginVersion.Calendar }
+                .maxOrNull()
+        return "READY|${latest ?: ""}"
     }
 
     private suspend fun install(
