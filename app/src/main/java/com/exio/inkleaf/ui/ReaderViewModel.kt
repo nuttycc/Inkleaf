@@ -37,6 +37,8 @@ import com.exio.inkleaf.data.saveImageBytesToGallery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -95,7 +97,7 @@ class ReaderViewModel(
      * 2. 预热协程由 viewModelScope 托管，退出阅读页自动取消；
      * 3. 预热与按需加载在同一处去重，不会重复解码。
      *
-     * 占用账：RGB_565 下每张约 80KB，400 页约 32MB，可接受； 超过 PREWARM_MAX_PAGES 的书不做全量预热（见 prewarmThumbnails）。
+     * 预热只补当前页附近的空缺；达到预热上限后，胶片条和书签仍可按需加载任意页。
      */
     val thumbnails = mutableStateMapOf<Int, ImageBitmap>()
     val bookmarkPages = mutableStateMapOf<Int, BookmarkEntity>()
@@ -112,6 +114,9 @@ class ReaderViewModel(
     /** 正在加载中的页码集合，配合 Mutex 实现去重 */
     private val thumbInFlight = mutableSetOf<Int>()
     private val thumbMutex = Mutex()
+    private val thumbnailDecodeDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private var thumbnailPrewarmJob: Job? = null
+    private var pendingPrewarmPage: Int? = null
     private val bookmarkMutationMutex = Mutex()
     private var coverInFlight = false
     private var galleryExportInFlight = false
@@ -229,8 +234,7 @@ class ReaderViewModel(
                     currentPage = safeStartPage
                     sessionRecorder?.pageVisible(positionSnapshot(opened, safeStartPage))
                     attachProcessLifecycle()
-                    // 后台预热胶片缩略图：呼出工具栏时大概率已全部就绪
-                    prewarmThumbnails(opened, safeStartPage)
+                    scheduleThumbnailPrewarm(safeStartPage)
                     ReaderUiState.Ready(
                         volume = opened,
                         // 原文件可能被换成页数更少的版本，夹紧防止越界
@@ -264,9 +268,11 @@ class ReaderViewModel(
      * UI 仍使用全局页码；内部按 (章节, 页) 落库。
      */
     fun saveProgress(globalPage: Int) {
+        val pageChanged = currentPage != globalPage
         currentPage = globalPage
         val opened = volume
         if (opened != null && globalPage in 0 until opened.totalPageCount) {
+            if (pageChanged) scheduleThumbnailPrewarm(globalPage)
             sessionRecorder?.pageVisible(positionSnapshot(opened, globalPage))
         }
         val progress = opened?.globalToChapterPage(globalPage) ?: ChapterProgress(0, globalPage)
@@ -298,6 +304,7 @@ class ReaderViewModel(
     fun endReadingSession(reason: ReadingSessionEndReason = ReadingSessionEndReason.LEFT_READER) {
         if (sessionEnded) return
         sessionEnded = true
+        thumbnailPrewarmJob?.cancel()
         detachProcessLifecycle()
         persistCurrentProgressInApplicationScope()
         sessionRecorder?.end(reason, null)
@@ -391,17 +398,27 @@ class ReaderViewModel(
     }
 
     /**
-     * 后台预热：从当前页向后到结尾、再从当前页向前到开头。 顺序串行——loadThumbnail 逐个 suspend 完成，天然不会挤爆 IO； 用户滑到未预热区域时
-     * requestThumbnail 并发插队，zip 锁自动排队。
+     * 只保留最新页码。翻页时丢弃旧窗口剩余的任务，但让正在加载的一张完成，
+     * 因为胶片条或书签可能已通过 thumbInFlight 复用了这次加载。
      */
-    private fun prewarmThumbnails(volume: ComicVolume, startPage: Int) {
-        // 超大书全量预热会吃掉过多内存（每张约 80KB），只走按需加载。
-        // 这是个有意的覆盖上限：手动浏览仍然能加载任何页
-        if (volume.totalPageCount > PREWARM_MAX_PAGES) return
-        viewModelScope.launch {
-            for (page in startPage until volume.totalPageCount) loadThumbnail(page)
-            for (page in startPage - 1 downTo 0) loadThumbnail(page)
-        }
+    private fun scheduleThumbnailPrewarm(page: Int) {
+        if (sessionEnded || thumbnails.size >= THUMB_PREWARM_CACHE_LIMIT) return
+        pendingPrewarmPage = page
+        if (thumbnailPrewarmJob?.isActive == true) return
+
+        thumbnailPrewarmJob =
+            viewModelScope.launch {
+                while (true) {
+                    val center = pendingPrewarmPage ?: break
+                    pendingPrewarmPage = null
+                    delay(THUMB_PREWARM_DELAY_MS)
+                    for (offset in THUMB_PREWARM_OFFSETS) {
+                        if (pendingPrewarmPage != null) break
+                        if (thumbnails.size >= THUMB_PREWARM_CACHE_LIMIT) return@launch
+                        loadThumbnail(center + offset, onlyIfIdle = true)
+                    }
+                }
+            }
     }
 
     private fun observeFavorites(sourceFileKey: String) {
@@ -475,10 +492,11 @@ class ReaderViewModel(
         )
     }
 
-    private suspend fun loadThumbnail(page: Int) {
+    private suspend fun loadThumbnail(page: Int, onlyIfIdle: Boolean = false) {
         val opened = volume ?: return
         if (page !in 0 until opened.totalPageCount) return
         thumbMutex.withLock {
+            if (onlyIfIdle && thumbInFlight.isNotEmpty()) return
             if (thumbnails.containsKey(page) || page in thumbInFlight) return
             thumbInFlight += page
         }
@@ -493,9 +511,11 @@ class ReaderViewModel(
                 return
             }
 
-            // Let each volume choose its cheapest thumbnail path. Albums can
-            // sample local files directly without loading full images into byte arrays.
-            val rendered = opened.renderThumbnail(page, THUMB_TARGET_WIDTH) ?: return
+            // 图册可直接采样文件；ZIP 和 PDF 读取字节后在调用方解码，需避开主线程。
+            val rendered =
+                withContext(thumbnailDecodeDispatcher) {
+                    opened.renderThumbnail(page, THUMB_TARGET_WIDTH)
+                } ?: return
             thumbnails[page] = rendered
             ReaderCache.writeThumbnail(
                 app,
@@ -504,6 +524,8 @@ class ReaderViewModel(
                 pageIdentity,
                 rendered.asAndroidBitmap(),
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // 单页缩略图失败只影响胶片上一个格子，静默跳过；
             // 不缓存失败结果，下次该格子可见时会自动重试
@@ -592,8 +614,11 @@ class ReaderViewModel(
         /** 缩略图解码目标宽度（px）：56dp 格子在 3x 屏上约 168px */
         private const val THUMB_TARGET_WIDTH = 168
 
-        /** 全量预热的页数上限，超过则只按需加载（内存保险） */
-        private const val PREWARM_MAX_PAGES = 400
+        private const val THUMB_PREWARM_DELAY_MS = 350L
+        private val THUMB_PREWARM_OFFSETS = intArrayOf(0, 1, -1)
+
+        /** 限制长时间阅读时预热累积的位图，不淘汰按需加载的缩略图。 */
+        private const val THUMB_PREWARM_CACHE_LIMIT = 24
 
         /** 进度写库的节流窗口 */
         private const val PROGRESS_WRITE_INTERVAL_MS = 500L
