@@ -3,6 +3,7 @@ package com.exio.inkleaf.data
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
@@ -33,6 +34,7 @@ private constructor(
     private val thumbZipFile: ZipFile,
     private val pageEntries: List<ZipEntry>,
     val sourceRevision: String,
+    private val cachePin: Closeable?,
 ) {
     internal val archiveFile: File
         get() = File(zipFile.name)
@@ -68,6 +70,7 @@ private constructor(
     fun close() {
         runCatching { zipFile.close() }
         runCatching { thumbZipFile.close() }
+        cachePin?.close()
     }
 
     companion object {
@@ -86,49 +89,65 @@ private constructor(
             uri: Uri,
             comicId: Long,
             expectedContentKey: String? = null,
-        ): ComicBook =
-            withContext(Dispatchers.IO) {
-                try {
-                    // 查不到元数据（个别 provider）时 size=0，视为不可校验，
-                    // 走"每次重新复制"的保守路径，行为退化为旧版
-                    val doc = DocumentFile.fromSingleUri(context, uri)
-                    val sourceSize = doc?.length() ?: 0L
-                    val sourceMtime = doc?.lastModified() ?: 0L
-                    val cacheFile =
-                        ReaderCache.cachedZipFile(
-                            context,
-                            comicId,
-                            sourceSize,
-                            sourceMtime,
-                            expectedContentKey,
-                        )
-                    val reused = comicId > 0 && sourceSize > 0 && cacheFile.exists()
-                    if (!reused) {
+        ): ComicBook {
+            var opened: ComicBook? = null
+            try {
+                return withContext(Dispatchers.IO) {
+                    openCached(context, uri, comicId, expectedContentKey).also { opened = it }
+                }
+            } catch (e: CancellationException) {
+                // Dispatch back to the caller can be cancelled after both ZIPs have opened.
+                opened?.close()
+                throw e
+            }
+        }
+
+        private suspend fun openCached(
+            context: Context,
+            uri: Uri,
+            comicId: Long,
+            expectedContentKey: String?,
+        ): ComicBook {
+            val pin = ReaderCache.pinBook(context, comicId)
+            try {
+                // 查不到元数据（个别 provider）时 size=0，视为不可校验，每次重新复制。
+                val doc = DocumentFile.fromSingleUri(context, uri)
+                val sourceSize = doc?.length() ?: 0L
+                val sourceMtime = doc?.lastModified() ?: 0L
+                val cacheFile =
+                    ReaderCache.cachedZipFile(
+                        context,
+                        comicId,
+                        sourceSize,
+                        sourceMtime,
+                        expectedContentKey,
+                    )
+                val reused = comicId > 0 && sourceSize > 0 && cacheFile.exists()
+                if (!reused) {
+                    ReaderCache.wipeBook(context, comicId)
+                    copyToCache(context, uri, cacheFile, expectedContentKey)
+                }
+
+                cacheFile.setLastModified(System.currentTimeMillis())
+                val zipFile =
+                    try {
+                        ZipFile(cacheFile)
+                    } catch (e: ZipException) {
+                        if (!reused) throw e
                         ReaderCache.wipeBook(context, comicId)
                         copyToCache(context, uri, cacheFile, expectedContentKey)
+                        ZipFile(cacheFile)
                     }
-
-                    cacheFile.setLastModified(System.currentTimeMillis())
-                    ReaderCache.enforceBudget(context, keep = cacheFile)
-                    val zipFile =
-                        try {
-                            ZipFile(cacheFile)
-                        } catch (e: ZipException) {
-                            if (!reused) throw ComicOpenException("不是有效的漫画压缩包", e)
-                            ReaderCache.wipeBook(context, comicId)
-                            copyToCache(context, uri, cacheFile, expectedContentKey)
-                            try {
-                                ZipFile(cacheFile)
-                            } catch (e2: ZipException) {
-                                throw ComicOpenException("不是有效的漫画压缩包", e2)
-                            }
-                        }
-                    createFromZip(zipFile, sourceSize, sourceMtime)
-                } catch (e: Throwable) {
+                return createFromZip(zipFile, sourceSize, sourceMtime, pin)
+            } catch (e: Throwable) {
+                try {
                     if (e !is CancellationException) ReaderCache.wipeBook(context, comicId)
-                    throw asComicOpenException(e)
+                } finally {
+                    pin.close()
                 }
+                throw asComicOpenException(e)
             }
+        }
 
         suspend fun openOwned(file: File): ComicBook =
             withContext(Dispatchers.IO) {
@@ -144,6 +163,7 @@ private constructor(
             zipFile: ZipFile,
             sourceSize: Long,
             sourceMtime: Long,
+            cachePin: Closeable? = null,
         ): ComicBook {
             var thumbZipFile: ZipFile? = null
             try {
@@ -162,6 +182,7 @@ private constructor(
                     thumbZipFile = thumbnailZip,
                     pageEntries = pages,
                     sourceRevision = calculateSourceRevision(sourceSize, sourceMtime, pages),
+                    cachePin = cachePin,
                 )
             } catch (e: Throwable) {
                 runCatching { zipFile.close() }
@@ -214,6 +235,8 @@ private constructor(
                 if (!tmp.renameTo(dest)) {
                     throw ComicOpenException("缓存副本写入失败")
                 }
+                // A cache hit changes only recency. Queue maintenance only when publishing bytes.
+                ReaderCache.scheduleBudgetEnforcement(context)
             } catch (e: Throwable) {
                 tmp.delete()
                 throw e

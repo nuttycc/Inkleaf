@@ -182,7 +182,7 @@ class ReaderViewModel(
                                 .also { it.begin() }
                     }
                     observeFavorites(comic.fileKey)
-                    val opened = withContext(Dispatchers.IO) { repo.openBook(comic) }
+                    val opened = openVolume(comic)
                     volume = opened
                     observeBookmarks(opened)
                     readerMarks =
@@ -258,6 +258,17 @@ class ReaderViewModel(
                     }
                     ReaderUiState.Error(plainContentLoadError(hint).recordFailure("Open local comic", e))
                 }
+        }
+    }
+
+    private suspend fun openVolume(comic: ComicEntity): ComicVolume {
+        var pending: ComicVolume? = null
+        try {
+            return withContext(Dispatchers.IO) { repo.openBook(comic).also { pending = it } }
+        } catch (e: CancellationException) {
+            // onCleared cannot close a volume still in transit from IO to the main thread.
+            pending?.let { opened -> applicationScope.launch { opened.close() } }
+            throw e
         }
     }
 

@@ -4,10 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.exio.inkleaf.replaceFileAtomically
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +35,7 @@ object ReaderCache {
     private val onlineThumbnailWriteMutex = Mutex()
     private val onlineThumbnailGeneration = AtomicLong()
     private val onlinePageCacheLock = Any()
+    private val openBookCounts = mutableMapOf<Long, Int>()
     private val budgetEnforcementMutex = Mutex()
     private val maintenanceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val budgetRequests = Channel<Context>(Channel.CONFLATED)
@@ -98,6 +101,28 @@ object ReaderCache {
     }
 
     fun booksDir(context: Context): File = File(context.cacheDir, BOOKS_DIR).apply { mkdirs() }
+
+    /** Pin all revisions and shared thumbnails before checking whether the ZIP already exists. */
+    internal fun pinBook(context: Context, comicId: Long): Closeable {
+        val appContext = context.applicationContext
+        synchronized(openBookCounts) {
+            openBookCounts[comicId] = (openBookCounts[comicId] ?: 0) + 1
+        }
+        val released = AtomicBoolean()
+        return Closeable {
+            if (!released.compareAndSet(false, true)) return@Closeable
+            synchronized(openBookCounts) {
+                val count = openBookCounts.getValue(comicId)
+                if (count > 1) {
+                    openBookCounts[comicId] = count - 1
+                    return@Closeable
+                }
+                openBookCounts.remove(comicId)
+            }
+            // A book can exceed the budget on its own. Retry once the last reader lets go.
+            scheduleBudgetEnforcement(appContext)
+        }
+    }
 
     /** Never reuse an unverified link cache for a converted copy with identical size and mtime. */
     fun cachedZipFile(
@@ -312,73 +337,75 @@ object ReaderCache {
 
                 val pageCache = onlinePageCache(context)
                 val thumbsRoot = File(context.cacheDir, THUMBS_DIR)
-                val keptComicId = keep?.name?.substringBefore('-')?.toLongOrNull()
+                val protectedComicIds =
+                    synchronized(openBookCounts) { openBookCounts.keys.toMutableSet() }
+                keep?.cachedComicId()?.let(protectedComicIds::add)
                 val candidates =
                     buildList {
-                        booksDir(context)
-                            .listFiles()
-                            .orEmpty()
-                            .filter { it.isFile && it != keep }
-                            .forEach { add(EvictionEntry(it, EvictionKind.LOCAL_COPY)) }
+                        for (file in booksDir(context).listFiles().orEmpty()) {
+                            if (!file.isFile || file == keep || file.name.endsWith(".tmp")) continue
+                            val comicId = file.cachedComicId()
+                            if (comicId != null && comicId in protectedComicIds) continue
+                            add(EvictionEntry(file, comicId, isLocalCopy = true))
+                        }
                         pageCache.pageFiles()
                             .filterNot(pageCache::isProtected)
-                            .forEach { add(EvictionEntry(it, EvictionKind.FILE)) }
+                            .forEach { add(EvictionEntry(it)) }
                         pageCache.manifestFiles()
                             .filterNot(pageCache::isProtected)
-                            .forEach { add(EvictionEntry(it, EvictionKind.FILE)) }
-                        thumbsRoot
-                            .walkTopDown()
-                            .filter(File::isFile)
-                            .filterNot { it.name.endsWith(".tmp") }
-                            .filterNot { file ->
-                                val topDirectory =
-                                    runCatching {
-                                            file.relativeTo(thumbsRoot)
-                                                .invariantSeparatorsPath
-                                                .substringBefore('/')
-                                        }
-                                        .getOrNull()
-                                (keptComicId != null && topDirectory == keptComicId.toString()) ||
-                                    pageCache.isProtectedOnlineThumbnail(file)
+                            .forEach { add(EvictionEntry(it)) }
+                        for (directory in thumbsRoot.listFiles().orEmpty()) {
+                            val comicId = directory.name.toLongOrNull()
+                            if (comicId != null && comicId in protectedComicIds) continue
+                            for (file in directory.walkTopDown()) {
+                                if (!file.isFile || file.name.endsWith(".tmp")) continue
+                                if (comicId == null && pageCache.isProtectedOnlineThumbnail(file)) continue
+                                add(EvictionEntry(file, comicId))
                             }
-                            .forEach { add(EvictionEntry(it, EvictionKind.FILE)) }
+                        }
                     }
-                    .sortedBy { it.file.lastModified() }
+                    .sortedBy { it.lastModified }
 
                 for (entry in candidates) {
                     if (total <= budget) break
                     if (!entry.file.exists()) continue
-                    val reclaimed =
-                        when (entry.kind) {
-                            EvictionKind.FILE -> {
-                                val length = entry.file.length()
-                                if (entry.file.delete()) length else 0L
-                            }
-
-                            EvictionKind.LOCAL_COPY -> {
-                                val comicId = entry.file.name.substringBefore('-').toLongOrNull()
-                                val thumbnailDirectory = comicId?.let { thumbsDir(context, it) }
-                                val derivedBefore =
-                                    thumbnailDirectory?.let(::directorySize) ?: 0L
-                                val length = entry.file.length()
-                                if (!entry.file.delete()) 0L
-                                else {
-                                    thumbnailDirectory?.deleteRecursively()
-                                    val derivedAfter =
-                                        thumbnailDirectory?.let(::directorySize) ?: 0L
-                                    length + (derivedBefore - derivedAfter).coerceAtLeast(0L)
-                                }
-                            }
-                        }
-                    total = (total - reclaimed).coerceAtLeast(0L)
-                    deleteEmptyParents(entry.file.parentFile, context.cacheDir)
+                    total = (total - evict(context, entry)).coerceAtLeast(0L)
                 }
             }
         }
     }
 
-    private fun scheduleBudgetEnforcement(context: Context) {
+    internal fun scheduleBudgetEnforcement(context: Context) {
         budgetRequests.trySend(context.applicationContext)
+    }
+
+    private fun File.cachedComicId(): Long? {
+        // Preview and validation IDs can be negative, including Long.MIN_VALUE.
+        val separator = name.indexOf('-', startIndex = 1)
+        return if (separator < 0) null else name.substring(0, separator).toLongOrNull()
+    }
+
+    private fun evict(context: Context, entry: EvictionEntry): Long {
+        val comicId = entry.comicId
+        var reclaimed = entry.file.length()
+        if (!deleteIfIdle(entry.file, comicId)) return 0L
+        if (entry.isLocalCopy && comicId != null) {
+            for (file in thumbsDir(context, comicId).walkBottomUp()) {
+                val bytes = if (file.isFile) file.length() else 0L
+                if (deleteIfIdle(file, comicId)) reclaimed += bytes
+            }
+        } else {
+            deleteEmptyParents(entry.file.parentFile, context.cacheDir)
+        }
+        return reclaimed
+    }
+
+    private fun deleteIfIdle(file: File, comicId: Long?): Boolean {
+        if (comicId == null) return file.delete()
+        // A reader may have opened since candidate selection. Never hold this lock for a tree walk.
+        return synchronized(openBookCounts) {
+            comicId !in openBookCounts && file.delete()
+        }
     }
 
     suspend fun clearOnlineCache(context: Context): Long {
@@ -420,10 +447,12 @@ object ReaderCache {
             .forEach(File::delete)
     }
 
-    private fun directorySize(directory: File): Long =
-        directory.walkTopDown().filter(File::isFile).sumOf(File::length)
-
-    private data class EvictionEntry(val file: File, val kind: EvictionKind)
-
-    private enum class EvictionKind { LOCAL_COPY, FILE }
+    private class EvictionEntry(
+        val file: File,
+        val comicId: Long? = null,
+        val isLocalCopy: Boolean = false,
+    ) {
+        // Sorting should only stat each candidate once.
+        val lastModified = file.lastModified()
+    }
 }
