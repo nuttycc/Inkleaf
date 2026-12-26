@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Preview')]
 param(
     [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
     [string[]]$Plugins,
@@ -11,7 +11,10 @@ param(
     [Parameter()]
     [string]$Message,
 
-    [Parameter()]
+    [Parameter(ParameterSetName = 'Preview')]
+    [string]$Date,
+
+    [Parameter(ParameterSetName = 'Publish')]
     [switch]$Push,
 
     [Parameter()]
@@ -93,7 +96,7 @@ function Initialize-PluginRepository([string]$Repository) {
     if ($branch -ne $PluginRepositoryBranch) {
         throw "Plugin repository must be on $PluginRepositoryBranch, found ${branch}: $Repository"
     }
-    $status = (Invoke-Git $Repository @('status', '--porcelain') $false).Output
+    $status = (Invoke-Git $Repository @('status', '--porcelain')).Output
     if ($status) {
         throw "Plugin repository has uncommitted changes: $Repository"
     }
@@ -108,29 +111,11 @@ function Initialize-PluginRepository([string]$Repository) {
 # Recorded per release: copycomic 0.4.3 shipped from a dirty tree and matched no commit.
 function Assert-CommittedSource($Plugin) {
     $relative = [IO.Path]::GetRelativePath($RepositoryRoot, $Plugin.Root) -replace '\\', '/'
-    $status = (Invoke-Git $RepositoryRoot @('status', '--porcelain', '--', $relative) $false).Output
+    $status = (Invoke-Git $RepositoryRoot @('status', '--porcelain', '--', $relative)).Output
     if ($status) {
         throw "${relative} has uncommitted changes; commit them before publishing $($Plugin.Name)"
     }
     return (Invoke-Git $RepositoryRoot @('rev-parse', 'HEAD')).Output.Trim()
-}
-
-function Get-VersionKey([string]$Version) {
-    $parts = $Version.Split('.')
-    if ($parts.Count -eq 0 -or @($parts | Where-Object { $_ -notmatch '^\d+$' }).Count -gt 0) {
-        throw "Cannot compare plugin version '${Version}' (expected dotted numbers)"
-    }
-    return ,([long[]]@($parts | ForEach-Object { [long]$_ }))
-}
-
-function Compare-VersionKey([long[]]$Left, [long[]]$Right) {
-    $shared = [Math]::Min($Left.Length, $Right.Length)
-    for ($index = 0; $index -lt $shared; $index++) {
-        if ($Left[$index] -ne $Right[$index]) {
-            return $Left[$index].CompareTo($Right[$index])
-        }
-    }
-    return $Left.Length.CompareTo($Right.Length)
 }
 
 # --- index ---------------------------------------------------------------
@@ -365,7 +350,10 @@ function Test-PublishedPackages($Entries) {
 
 # --- publish -------------------------------------------------------------
 
-function Publish-Plugins([object[]]$Plugins, [string]$RepositoryValue, [string]$CommitMessage, [bool]$PushRelease, [bool]$Replace) {
+function Publish-Plugins(
+    [object[]]$Plugins, [string]$RepositoryValue, [string]$CommitMessage,
+    [bool]$PushRelease, [bool]$Replace, [string]$PreviewDate
+) {
     if ($null -eq $Plugins -or $Plugins.Count -eq 0) {
         throw 'Select at least one plugin to publish'
     }
@@ -377,28 +365,21 @@ function Publish-Plugins([object[]]$Plugins, [string]$RepositoryValue, [string]$
     $entries = Get-IndexEntries $index
     Assert-IndexPackages $repository $entries
 
+    # Use one Shanghai date for the batch. Only origin/main records a published sequence.
+    $releaseDate = Resolve-ReleaseDate $PreviewDate
+    $selectedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $pending = [ordered]@{}
     $published = [System.Collections.Generic.List[object]]::new()
     $sourceCommit = ''
-    foreach ($plugin in $Plugins) {
-        $sourceCommit = Assert-CommittedSource $plugin
+    foreach ($source in $Plugins) {
+        if (-not $selectedIds.Add($source.Id)) { throw "Duplicate plugin id: $($source.Id)" }
+        $sourceCommit = Assert-CommittedSource $source
+        $nextVersion = Get-NextPluginVersion $entries $source.Id $releaseDate
+        $plugin = Set-PluginVersion $source $nextVersion
         $packagePath = New-PluginPackage $plugin $null
         $packageName = Split-Path -Leaf $packagePath
         $data = [IO.File]::ReadAllBytes($packagePath)
         $entry = New-IndexEntry $plugin $packageName $data
-        $previous = $entries | Where-Object { $_['id'] -eq $entry['id'] } | Select-Object -First 1
-        if ($null -ne $previous -and -not $Replace) {
-            $publishedVersion = [string]$previous['version']
-            if ((Compare-VersionKey (Get-VersionKey $publishedVersion) (Get-VersionKey $plugin.Version)) -gt 0) {
-                throw "$($plugin.Name): the index already advertises the newer $publishedVersion"
-            }
-            if ($publishedVersion -eq $plugin.Version) {
-                if ([string]$previous['sha256'] -ne $entry['sha256']) {
-                    throw "$($plugin.Name) $($plugin.Version) is already published with different content; bump the version so installs can tell them apart"
-                }
-                throw "$($plugin.Name) $($plugin.Version) is already published and unchanged"
-            }
-        }
         $staged = Join-Path $repository $PluginRepositoryPackages $packageName
         if ((Test-Path -LiteralPath $staged -PathType Leaf) -and -not $Replace) {
             if ((Get-Sha256Hex ([IO.File]::ReadAllBytes($staged))) -ne (Get-Sha256Hex $data)) {
@@ -444,7 +425,8 @@ try {
         $RepoDir `
         $Message `
         ([bool]$Push) `
-        ([bool]$Force)
+        ([bool]$Force) `
+        $Date
 } catch {
     [Console]::Error.WriteLine("error: $($_.Exception.Message)")
     exit 1
@@ -454,9 +436,9 @@ try {
 .SYNOPSIS
     Build plugins, update the plugin repository index, and optionally publish.
 .DESCRIPTION
-    Packages each plugin with plugin-toolkit.psm1, rewrites index.json in the
-    nuttycc/inkleaf-plugins clone, and refuses to publish a version that already
-    exists with different content. Without -Push the plan is only printed.
+    Derives YYYY.MM.DD.N from the Shanghai date and each plugin's published
+    index entry. Only the packaged manifest receives the version. Without
+    -Push, the ZIPs and index diff are previews and consume no numbers.
 .PARAMETER Plugins
     Directory names below plugin-sources.
 .PARAMETER RepoDir
@@ -464,10 +446,12 @@ try {
     sibling of this repository.
 .PARAMETER Message
     Commit subject for the release.
+.PARAMETER Date
+    Preview a date in yyyy-MM-dd or yyyy.MM.dd format. Cannot be used with -Push.
 .PARAMETER Push
     Write, commit, and push the release; without this the plan is only printed.
 .PARAMETER Force
-    Replace an already published version instead of refusing it.
+    Allow replacing a conflicting ZIP at the computed path. Version selection is unchanged.
 .EXAMPLE
     ./.scripts/publish-plugins.ps1 wnacg
 .EXAMPLE

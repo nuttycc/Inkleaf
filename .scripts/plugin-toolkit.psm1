@@ -21,6 +21,12 @@ $Utf8NoBom = [Text.UTF8Encoding]::new($false)
 
 $PluginNamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]*$'
 $PackageVersionPattern = '^[A-Za-z0-9][A-Za-z0-9._+-]*$'
+$CalendarVersionPattern = '^(?<date>[0-9]{4}\.[0-9]{2}\.[0-9]{2})\.(?<release>[1-9][0-9]*)\z'
+# Match the host's legacy SemVer parser, including the ban on zero-padded numeric prereleases.
+$PrereleaseIdentifier = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+$LegacyVersionPattern = '^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}' +
+    "(?:-$PrereleaseIdentifier(?:\.$PrereleaseIdentifier)*)?" +
+    '(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z'
 
 # --- paths ---------------------------------------------------------------
 
@@ -116,6 +122,63 @@ function Read-JsonObject([string]$Path, [string]$Label) {
     return $value
 }
 
+# --- release versions -----------------------------------------------------
+
+function Get-ShanghaiDate {
+    $timeZoneId = if ($IsWindows) { 'China Standard Time' } else { 'Asia/Shanghai' }
+    $timeZone = [TimeZoneInfo]::FindSystemTimeZoneById($timeZoneId)
+    return [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $timeZone).Date
+}
+
+function Resolve-ReleaseDate([string]$Value) {
+    if ([string]::IsNullOrWhiteSpace($Value)) { return Get-ShanghaiDate }
+    try {
+        return [DateTime]::ParseExact(
+            $Value,
+            [string[]]@('yyyy-MM-dd', 'yyyy.MM.dd'),
+            [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None
+        ).Date
+    } catch {
+        throw "Release date must use yyyy-MM-dd or yyyy.MM.dd: $Value"
+    }
+}
+
+function Get-CalendarVersion([DateTime]$Date, [bigint]$Sequence) {
+    if ($Sequence -lt 1) { throw "Release sequence must be positive: $Sequence" }
+    return $Date.ToString('yyyy.MM.dd', [Globalization.CultureInfo]::InvariantCulture) + ".$Sequence"
+}
+
+function Get-CalendarVersionParts([string]$Version) {
+    $match = [regex]::Match($Version, $CalendarVersionPattern)
+    if (-not $match.Success) { return $null }
+    try {
+        $date = Resolve-ReleaseDate $match.Groups['date'].Value
+    } catch {
+        return $null
+    }
+    return [pscustomobject]@{
+        Date = $date
+        Sequence = [bigint]::Parse($match.Groups['release'].Value)
+    }
+}
+
+function Get-NextPluginVersion($Entries, [string]$PluginId, [DateTime]$Date) {
+    $lastSequence = [bigint]::Zero
+    foreach ($entry in $Entries) {
+        if ([string]$entry['id'] -ne $PluginId) { continue }
+        $version = [string]$entry['version']
+        if ($version -match $LegacyVersionPattern) { continue }
+        $parts = Get-CalendarVersionParts $version
+        if ($null -eq $parts) { throw "Invalid published version for ${PluginId}: $version" }
+        if ($parts.Date -gt $Date.Date) { throw "${PluginId}: the index already advertises the newer $version" }
+        if ($parts.Date -eq $Date.Date) {
+            $lastSequence = [bigint]::Max($lastSequence, $parts.Sequence)
+        }
+    }
+    return Get-CalendarVersion $Date.Date ($lastSequence + 1)
+}
+
 # --- plugin discovery ----------------------------------------------------
 
 function Get-BuildStrategy($Plugin) {
@@ -168,15 +231,30 @@ function Get-Plugin([string]$Directory) {
     }
 
     return [pscustomobject]@{
-        Name         = $name
-        Root         = $Directory
-        Source       = $source
-        ManifestPath = $manifestPath
-        Manifest     = $manifest
-        Runtime      = $runtime
-        Id           = [string]$manifest['id']
-        Version      = [string]$manifest['version']
+        Name             = $name
+        Root             = $Directory
+        Source           = $source
+        ManifestPath     = $manifestPath
+        Manifest         = $manifest
+        Runtime          = $runtime
+        Id               = [string]$manifest['id']
+        Version          = [string]$manifest['version']
+        ManifestOverride = $false
     }
+}
+
+function Set-PluginVersion($Plugin, [string]$Version) {
+    if ($null -eq (Get-CalendarVersionParts $Version)) { throw "Invalid calendar version: $Version" }
+    $manifest = [ordered]@{}
+    foreach ($field in $Plugin.Manifest.Keys) {
+        $manifest[$field] = $Plugin.Manifest[$field]
+    }
+    $manifest['version'] = $Version
+    $versioned = $Plugin.PSObject.Copy()
+    $versioned.Manifest = $manifest
+    $versioned.Version = $Version
+    $versioned.ManifestOverride = $true
+    return $versioned
 }
 
 function Get-Plugins {
@@ -218,7 +296,7 @@ function Find-Plugin([string]$Name, [object[]]$Plugins = $null) {
 
 function Select-Plugins([string[]]$Names, [object[]]$Available) {
     $selected = [System.Collections.Generic.List[object]]::new()
-    $seen = [System.Collections.Generic.HashSet[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in $Names) {
         if ($seen.Add($name)) {
             $selected.Add((Find-Plugin $name $Available))
@@ -284,7 +362,12 @@ function Stage-Plugin($Plugin) {
     }
     $null = [IO.Directory]::CreateDirectory($staging)
 
-    Copy-Item -LiteralPath $Plugin.ManifestPath -Destination (Join-Path $staging 'manifest.json') -Force
+    $stagedManifest = Join-Path $staging 'manifest.json'
+    if ($Plugin.ManifestOverride) {
+        Write-TextFile $stagedManifest (ConvertTo-Json -Depth 20 -InputObject $Plugin.Manifest)
+    } else {
+        Copy-Item -LiteralPath $Plugin.ManifestPath -Destination $stagedManifest -Force
+    }
     $sourceText = [IO.File]::ReadAllText($Plugin.Source)
     if ($Plugin.Runtime) {
         $runtimeText = [IO.File]::ReadAllText($Plugin.Runtime)
@@ -357,4 +440,6 @@ function Get-Sha256Hex([byte[]]$Data) {
     return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Data)).ToLowerInvariant()
 }
 
-Export-ModuleMember -Function Get-Plugins, Find-Plugin, Select-Plugins, New-PluginPackage, Get-Sha256Hex, Write-TextFile, Assert-PlainDirectory
+Export-ModuleMember -Function Get-Plugins, Find-Plugin, Select-Plugins, New-PluginPackage,
+    Get-Sha256Hex, Write-TextFile, Assert-PlainDirectory, Resolve-ReleaseDate,
+    Get-CalendarVersion, Get-CalendarVersionParts, Get-NextPluginVersion, Set-PluginVersion
