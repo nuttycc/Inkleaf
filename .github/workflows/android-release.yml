@@ -18,6 +18,8 @@ jobs:
     name: Build and publish release APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      CALENDAR_TAG_PATTERN: '^v(?<date>[0-9]{4}\.[0-9]{2}\.[0-9]{2})\.(?<sequence>[1-9][0-9]*)(-r[0-9]+-a[0-9]+)?$'
 
     steps:
       - name: Checkout
@@ -74,8 +76,16 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Single time-based version: YYYY.MMDD.HHMM in Asia/Shanghai, e.g. 2026.1013.1345.
-          VERSION_NAME="$(TZ=Asia/Shanghai date '+%Y.%m%d.%H%M')"
+          # Only a published release consumes a daily sequence number.
+          DATE="$(TZ=Asia/Shanghai date '+%Y.%m.%d')"
+          RELEASES="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -c 'add // []')"
+          MAX_SEQUENCE="$(
+            jq -er --arg date "$DATE" --arg pattern "$CALENDAR_TAG_PATTERN" '[
+              .[] | select(.draft == false) | .tag_name | capture($pattern)
+              | select(.date == $date) | .sequence | tonumber
+            ] | max // 0' <<< "$RELEASES"
+          )"
+          VERSION_NAME="${DATE}.$((MAX_SEQUENCE + 1))"
           TAG="v${VERSION_NAME}"
 
           # versionCode is a strictly increasing release counter, hidden from users. It must
@@ -88,28 +98,31 @@ jobs:
               --jq '.content' 2>/dev/null | base64 -d 2>/dev/null
           )"
           if ! PREV_MAX="$(
-            jq -er '[(.release.versionCode // 0), (.stable.versionCode // 0), (.preview.versionCode // 0)] | max' \
+            jq -er '[.release.versionCode, .stable.versionCode, .preview.versionCode] | max | select(type == "number" and . == floor)' \
               <<< "$PREV_MANIFEST" 2>/dev/null
           )"; then
             echo "Unable to read the release manifest from release-manifest." >&2
             exit 1
           fi
+          # A release can be live even if the subsequent manifest write failed.
+          PUBLISHED_MAX="$(
+            jq -er --arg pattern "$CALENDAR_TAG_PATTERN" '[
+              .[] | select(.draft == false and (.tag_name | test($pattern)))
+              | (.body // "") | capture("(?:^|\n)- Version code: `(?<code>[0-9]+)`").code | tonumber
+            ] | max // 0' <<< "$RELEASES"
+          )"
+          if (( PUBLISHED_MAX > PREV_MAX )); then PREV_MAX=$PUBLISHED_MAX; fi
           MIN_VERSION_CODE=1000000
           VERSION_CODE=$(( (PREV_MAX > MIN_VERSION_CODE ? PREV_MAX : MIN_VERSION_CODE) + 1 ))
 
-          # The tag must be unique; a same-minute rebuild appends the run identity.
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+          # Preserve an orphan tag or draft without skipping the available version.
+          if git show-ref --verify --quiet "refs/tags/$TAG" ||
+             jq -e --arg tag "$TAG" 'any(.[]; .tag_name == $tag)' <<< "$RELEASES" >/dev/null; then
             TAG="${TAG}-r${GITHUB_RUN_NUMBER}-a${GITHUB_RUN_ATTEMPT}"
           fi
 
           NOTES_BASE="$(
-            gh release list \
-              --repo "$GITHUB_REPOSITORY" \
-              --exclude-drafts \
-              --exclude-pre-releases \
-              --limit 1 \
-              --json tagName \
-              --jq '.[0].tagName // ""' 2>/dev/null || echo ''
+            jq -r 'map(select(.draft == false and .prerelease == false)) | max_by(.published_at).tag_name // ""' <<< "$RELEASES"
           )"
 
           {
@@ -402,10 +415,10 @@ jobs:
               "repos/$GITHUB_REPOSITORY/releases?per_page=100"
           )"
           OLD_TAGS_OUTPUT="$(
-            jq -r '[
+            jq -r --arg pattern "$CALENDAR_TAG_PATTERN" '[
               (add // [])[] | select(
                 .draft == false
-                and (.tag_name | test("^v[0-9]{4}\\.[0-9]{4}\\.[0-9]{4}(-r[0-9]+-a[0-9]+)?$"))
+                and (.tag_name | test($pattern) or test("^v[0-9]{4}\\.[0-9]{4}\\.[0-9]{4}(-r[0-9]+-a[0-9]+)?$"))
               )
             ] | sort_by(.published_at) | reverse | .[8:] | .[].tag_name' \
               <<< "$RELEASE_PAGES"
