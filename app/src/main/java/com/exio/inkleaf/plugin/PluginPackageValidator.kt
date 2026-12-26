@@ -33,6 +33,7 @@ enum class PluginIssueCode {
     INVALID_ID,
     INVALID_NAME,
     INVALID_VERSION,
+    LEGACY_VERSION,
     INVALID_API_VERSION,
     API_MAJOR_MISMATCH,
     API_MINOR_TOO_NEW,
@@ -274,13 +275,22 @@ class PluginPackageValidator(
                     "Plugin name must contain 1..128 characters",
                 )
         }
-        if (SemVer.parse(manifest.version) == null) {
-            issues +=
-                issue(
-                    PluginIssueKind.ERROR,
-                    PluginIssueCode.INVALID_VERSION,
-                    "Plugin version must be strict SemVer",
-                )
+        when (PluginVersion.parse(manifest.version)) {
+            null ->
+                issues +=
+                    issue(
+                        PluginIssueKind.ERROR,
+                        PluginIssueCode.INVALID_VERSION,
+                        "Plugin version must use YYYY.MM.DD.N",
+                    )
+            is PluginVersion.LegacySemVer ->
+                issues +=
+                    issue(
+                        PluginIssueKind.WARNING,
+                        PluginIssueCode.LEGACY_VERSION,
+                        "Legacy plugin version; new releases must use YYYY.MM.DD.N",
+                    )
+            is PluginVersion.Calendar -> Unit
         }
 
         val apiVersion = ApiVersion.parse(manifest.apiVersion)

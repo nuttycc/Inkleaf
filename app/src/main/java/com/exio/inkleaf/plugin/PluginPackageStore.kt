@@ -197,8 +197,8 @@ class PluginPackageStore(
         val directory = pluginDirectory(manifest.id)
         val state = readState(directory) ?: PluginState(pluginId = manifest.id)
         val activeVersion = state.activeVersion
-        val parsedVersion = requireNotNull(SemVer.parse(manifest.version))
-        val parsedActiveVersion = activeVersion?.let(SemVer::parse)
+        val parsedVersion = requireNotNull(PluginVersion.parse(manifest.version))
+        val parsedActiveVersion = activeVersion?.let(PluginVersion::parse)
         if (parsedActiveVersion != null && parsedVersion < parsedActiveVersion) {
             return PluginInstallResult(
                 status = PluginInstallStatus.REJECTED,
@@ -274,13 +274,7 @@ class PluginPackageStore(
                 )
             val nextState =
                 state.copy(
-                    versions =
-                        (state.versions + record).sortedWith(
-                            compareByDescending<PluginVersionRecord> {
-                                    requireNotNull(SemVer.parse(it.version))
-                                }
-                                .thenByDescending { it.installedAtMs }
-                        ),
+                    versions = (state.versions + record).sortedWith(newestVersionFirst),
                     updatedAtMs = clockMs(),
                 )
             writeStateAtomically(directory, nextState)
@@ -394,16 +388,9 @@ class PluginPackageStore(
         val keep = linkedSetOf<String>()
         state.activeVersion?.let(keep::add)
         state.previousVersion?.let(keep::add)
-        state.versions
-            .sortedWith(
-                compareByDescending<PluginVersionRecord> {
-                        requireNotNull(SemVer.parse(it.version))
-                    }
-                    .thenByDescending { it.installedAtMs }
-            )
-            .forEach { version ->
-                if (keep.size < PluginStorageLimits.MAX_RETAINED_VERSIONS) keep += version.version
-            }
+        state.versions.sortedWith(newestVersionFirst).forEach { version ->
+            if (keep.size < PluginStorageLimits.MAX_RETAINED_VERSIONS) keep += version.version
+        }
         val toRemove = state.versions.map { it.version }.filter { it !in keep }
         toRemove.forEach { versionDirectory(directory, it).deleteRecursively() }
         if (toRemove.isEmpty()) return state
@@ -479,7 +466,7 @@ class PluginPackageStore(
 
     private fun normalizeVersionReferences(directory: File, state: PluginState): PluginState {
         fun validReference(version: String?): String? {
-            if (version == null || SemVer.parse(version) == null) return null
+            if (version == null || PluginVersion.parse(version) == null) return null
             val record = state.versions.firstOrNull { it.version == version }
             if (record?.compatible != true) return null
             val versionDirectory = versionDirectory(directory, version)
@@ -600,13 +587,19 @@ class PluginPackageStore(
     }
 
     private fun requireValidVersion(version: String) {
-        require(SemVer.parse(version) != null) { "Invalid plugin version: $version" }
+        require(PluginVersion.parse(version) != null) { "Invalid plugin version: $version" }
     }
 
     private companion object {
         const val STATE_FILE = "state.json"
         const val MAX_FATAL_FAILURES = 3
         const val HEALTH_WINDOW_MS = 10L * 60L * 1000L
+        val newestVersionFirst =
+            compareByDescending<PluginVersionRecord> {
+                    requireNotNull(PluginVersion.parse(it.version))
+                }
+                .thenByDescending { it.installedAtMs }
+
         val defaultJson = Json {
             encodeDefaults = true
             ignoreUnknownKeys = true
