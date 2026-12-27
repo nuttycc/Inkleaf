@@ -41,6 +41,10 @@ object ChapterSync {
         lastReadChapterIndex: Int? = null,
     ): ChapterDiff {
         require(!reconnect || completeScan)
+        val reservedTokens = existing.mapTo(mutableSetOf()) { BookmarkPageIdentity.pdfToken(it) }
+        val hasConflicts = reservedTokens.size != existing.size
+        // No old bookmark can tell us which of two already identical tokens it belongs to.
+        check(!reconnect || !hasConflicts) { "原有 PDF 章节标识重复，无法安全地重新关联" }
         val existingByKey =
             if (reconnect && existing.isNotEmpty()) matchRelocated(existing, scanned)
             else existing.associateBy { it.fileKey }
@@ -67,7 +71,7 @@ object ChapterSync {
                         size = pdf.size,
                         lastModified = pdf.lastModified,
                         isNew = existing.isNotEmpty(),
-                        pageToken = BookmarkPageIdentity.pdfToken(pdf.fileKey),
+                        pageToken = reserveToken(pdf.fileKey, reservedTokens),
                     )
                 )
             } else {
@@ -86,7 +90,7 @@ object ChapterSync {
                         size = pdf.size ?: cur.size,
                         lastModified = pdf.lastModified ?: cur.lastModified,
                         pageCount = if (contentChanged) 0 else cur.pageCount,
-                        pageToken = cur.pageToken ?: BookmarkPageIdentity.pdfToken(cur.fileKey),
+                        pageToken = BookmarkPageIdentity.pdfToken(cur),
                     )
                 if (updated != cur) toUpdate.add(updated)
                 if (completeScan && cur.isMissing) toRestore.add(cur.id)
@@ -103,7 +107,7 @@ object ChapterSync {
         // Keep the last position's missing candidates and any token that cannot be rebuilt
         // from the current document ID. Otherwise a later return loses its original bookmarks.
         val toDelete =
-            if (completeScan && !reconnect) {
+            if (completeScan && !reconnect && !hasConflicts) {
                 existing
                     .filter {
                         it.isMissing &&
@@ -120,6 +124,15 @@ object ChapterSync {
         return ChapterDiff(toInsert, toUpdate, toRestore, toMarkMissing, toDelete)
     }
 
+    private fun reserveToken(fileKey: String, reserved: MutableSet<String>): String {
+        var token = BookmarkPageIdentity.pdfToken(fileKey)
+        var ordinal = 0
+        while (!reserved.add(token)) {
+            token = BookmarkPageIdentity.alternatePdfToken(fileKey, ++ordinal)
+        }
+        return token
+    }
+
     /**
      * Match stable document IDs first. A restored row only has its original token; a different
      * provider needs a unique relative path on both sides and corroborating metadata. Do not let
@@ -131,19 +144,24 @@ object ChapterSync {
     ): Map<String, ChapterEntity> {
         val byKey = existing.associateBy { it.fileKey }
         val byToken = existing.associateBy { BookmarkPageIdentity.pdfToken(it) }
+        // Claim *all* current document IDs before considering any historic token. A second
+        // file at the original location must never take the relocated chapter's bookmarks.
         val matches = mutableMapOf<String, ChapterEntity>()
-        val claimed = mutableSetOf<Long>()
         for (file in scanned) {
-            val direct = byKey[file.fileKey]
-            val original = byToken[BookmarkPageIdentity.pdfToken(file.fileKey)]
-            check(direct == null || original == null || direct.id == original.id) {
-                "PDF 章节身份冲突，请检查目录"
-            }
-            val chapter = direct ?: original ?: continue
-            check(claimed.add(chapter.id)) { "目录里有同一章的多个副本，请只保留一份后重试" }
-            check(direct != null || !metadataChanged(chapter.size, file.size)) {
+            matches[file.fileKey] = byKey[file.fileKey] ?: continue
+        }
+        val claimed = matches.values.mapTo(mutableSetOf()) { it.id }
+        for (file in scanned) {
+            if (file.fileKey in matches) continue
+            val chapter = byToken[BookmarkPageIdentity.pdfToken(file.fileKey)] ?: continue
+            if (chapter.id in claimed) continue
+            // Restored rows have no current document ID. If this path was reused, only the
+            // path + metadata checks below can distinguish the files after restoring a backup.
+            if (BookmarkPageIdentity.alternatePdfToken(file.fileKey, 1) in byToken) continue
+            check(!metadataChanged(chapter.size, file.size)) {
                 "《${chapter.title}》的文件大小与原记录不符，请检查目录"
             }
+            claimed.add(chapter.id)
             matches[file.fileKey] = chapter
         }
 

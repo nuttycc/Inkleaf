@@ -22,6 +22,10 @@ internal object BookmarkPageIdentity {
     fun pdfToken(fileKey: String): String =
         ReaderPageCacheKey.sourceRevision(listOf("pdf-chapter", fileKey))
 
+    /** A relocated chapter still owns the original token when its old path is reused. */
+    fun alternatePdfToken(fileKey: String, ordinal: Int): String =
+        ReaderPageCacheKey.sourceRevision(listOf("pdf-chapter", fileKey, ordinal.toString()))
+
     fun pdfToken(chapter: ChapterEntity): String = chapter.pageToken ?: pdfToken(chapter.fileKey)
 
     fun pdf(chapter: ChapterEntity, pageIndex: Int): String = pdfPage(pdfToken(chapter), pageIndex)

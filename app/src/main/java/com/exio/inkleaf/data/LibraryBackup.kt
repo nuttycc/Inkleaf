@@ -141,6 +141,9 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         isNew = chapter.isNew,
                     )
                 }
+        check(chapters.distinctBy { it.comicId to it.pageToken }.size == chapters.size) {
+            "存在重复的 PDF 章节标识，无法创建可恢复的备份"
+        }
         val favorites = db.favoriteDao().observeAll().first()
         val records =
             online.list().filter {
