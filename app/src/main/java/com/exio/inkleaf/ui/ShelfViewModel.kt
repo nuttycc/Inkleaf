@@ -333,7 +333,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
             val msg =
                 try {
                     when (val outcome = repo.addFolderAndSync(uri)) {
-                        is AddFolderOutcome.Duplicate -> "该目录已在漫画库中"
+                        AddFolderOutcome.Duplicate -> "该目录已在漫画库中"
+                        is AddFolderOutcome.Rejected -> outcome.message
                         is AddFolderOutcome.Added ->
                             summarize(outcome.scan)
                                 ?: if (outcome.scan.alreadyInLibrary > 0) {

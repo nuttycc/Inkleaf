@@ -45,8 +45,10 @@ class FoldersViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 // 编排（插库 → 首扫 → 补封面）在 Repository，这里只映射消息；
                 // 添加成功不弹提示——列表里新行和计数本身就是反馈
-                if (repo.addFolderAndSync(uri) is AddFolderOutcome.Duplicate) {
-                    message = "该目录已在漫画库中"
+                when (val outcome = repo.addFolderAndSync(uri)) {
+                    AddFolderOutcome.Duplicate -> message = "该目录已在漫画库中"
+                    is AddFolderOutcome.Rejected -> message = outcome.message
+                    is AddFolderOutcome.Added -> Unit
                 }
             } catch (e: SecurityException) {
                 // 树权限拿不到则扫描必然失败，必须明确告知

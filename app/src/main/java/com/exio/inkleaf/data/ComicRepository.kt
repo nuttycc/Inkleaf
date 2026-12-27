@@ -53,11 +53,13 @@ data class SeriesScanConfirmation(
     val allowLargeScan: Boolean = true,
 )
 
-/** addFolderAndSync 的结果：目录是新加入的（携带首扫汇总）还是已存在 */
+/** 添加库目录的首扫结果，或未添加的原因。 */
 sealed interface AddFolderOutcome {
     data class Added(val scan: ScanResult) : AddFolderOutcome
 
     data object Duplicate : AddFolderOutcome
+
+    data class Rejected(val message: String) : AddFolderOutcome
 }
 
 /** addOrGetComic 的结果：单本是新加入、已存在，还是从失效状态恢复 */
@@ -833,33 +835,31 @@ class ComicRepository(context: Context) {
 
     fun observeFolders(): Flow<List<FolderWithCount>> = folderDao.observeFoldersWithCount()
 
-    /** 添加库目录。树权限拿不到时扫描必然失败，所以这里不吞 SecurityException， 让调用方提示用户。返回 false 表示目录已存在。 */
-    suspend fun addFolder(
-        treeUri: Uri,
-        type: LibraryFolderType = LibraryFolderType.LIBRARY,
-    ): Boolean =
-        syncMutex.withLock {
-            appContext.contentResolver.takePersistableUriPermission(
-                treeUri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-            val treeUriString = treeUri.toString()
-            if (folderDao.getByTreeUri(treeUriString) != null) return@withLock false
-
-            val name = DocumentFile.fromTreeUri(appContext, treeUri)?.name ?: "未命名目录"
-            db.withTransaction {
-                if (folderDao.getByTreeUri(treeUriString) != null) return@withTransaction false
-                folderDao.insert(
-                    LibraryFolderEntity(
-                        treeUri = treeUriString,
-                        displayName = name,
-                        addedAt = System.currentTimeMillis(),
-                        type = type,
-                    )
-                )
-                true
-            }
+    /** Do not occupy a detached PDF tree with an empty ZIP library. Mixed folders are valid. */
+    private suspend fun detachedSeriesConflict(treeUri: Uri): AddFolderOutcome.Rejected? {
+        val key = ComicIdentity.folderKey(treeUri)
+        val comic = dao.getByUri(treeUri.toString()) ?: dao.getByFileKey(key) ?: return null
+        if (
+            comic.sourceType != BookSourceType.PDF_SERIES ||
+                comic.folderId != null ||
+                !comic.isMissing
+        ) {
+            return null
         }
+        // A series moved elsewhere can still have the original folder key.
+        if (
+            !comic.uri.startsWith("inkleaf://restore/") &&
+                ComicIdentity.folderKey(comic.uri.toUri()) != key
+        ) {
+            return null
+        }
+        try {
+            if (scanner.scanFolder(treeUri).isNotEmpty()) return null
+        } catch (_: LibraryScanner.FolderAccessException) {
+            return AddFolderOutcome.Rejected("无法访问该目录，请重新选择文件夹")
+        }
+        return AddFolderOutcome.Rejected("请在本地书库长按原漫画，选择“重新关联 PDF 文件夹”")
+    }
 
     /** Keep the same comic IDs so that reauthorizing a tree reconnects bookmarks and history. */
     suspend fun removeFolder(folder: LibraryFolderEntity) {
@@ -877,7 +877,30 @@ class ComicRepository(context: Context) {
      * SecurityException（树权限拿不到）原样上抛，由调用方提示用户
      */
     suspend fun addFolderAndSync(treeUri: Uri): AddFolderOutcome {
-        val added = addFolder(treeUri)
+        val added =
+            syncMutex.withLock {
+                val uri = treeUri.toString()
+                val existing = folderDao.getByTreeUri(uri)
+                if (existing == null) detachedSeriesConflict(treeUri)?.let { return it }
+                // An already registered tree may only need its permission renewed.
+                appContext.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                if (existing != null) return@withLock false
+                val name = DocumentFile.fromTreeUri(appContext, treeUri)?.name ?: "未命名目录"
+                db.withTransaction {
+                    if (folderDao.getByTreeUri(uri) != null) return@withTransaction false
+                    folderDao.insert(
+                        LibraryFolderEntity(
+                            treeUri = uri,
+                            displayName = name,
+                            addedAt = System.currentTimeMillis(),
+                        )
+                    )
+                    true
+                }
+            }
         val result = syncAllFolders()
         backfillCovers()
         if (!added && result.restored == 0 && result.added == 0 && result.failedFolders.isEmpty())
