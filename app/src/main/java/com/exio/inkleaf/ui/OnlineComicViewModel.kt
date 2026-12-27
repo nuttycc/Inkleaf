@@ -88,6 +88,7 @@ internal data class OnlineComicActionFeedback(
     val message: String,
     val isError: Boolean,
     val offerFavorite: Boolean = false,
+    val fromShelf: Boolean = false,
 )
 
 internal enum class FavoriteSheetAction {
@@ -111,6 +112,7 @@ internal data class OnlineFavoriteSheetState(
     val favorited: Boolean = false,
     val isLoading: Boolean = false,
     val runningAction: FavoriteSheetAction? = null,
+    val userConfirmed: Boolean = false,
     val errorMessage: String? = null,
     val authRequired: Boolean = false,
     val missingFolder: Boolean = false,
@@ -226,7 +228,14 @@ internal class OnlineComicViewModel(
             if (pendingBookmark == null && persistedBookmarkState && !bookmarked) {
                 // An external removal also supersedes any pending automatic website favorite.
                 bookmarkMutationVersion++
-                if (_favoriteSheet.value?.fromShelf == true) dismissFavoriteSheet()
+                if (_actionFeedback.value?.fromShelf == true) _actionFeedback.value = null
+                val sheet = _favoriteSheet.value
+                if (sheet?.fromShelf == true) {
+                    // The explicit request or its failure can arrive before this shelf read.
+                    if (sheet.userConfirmed) {
+                        _favoriteSheet.value = sheet.copy(fromShelf = false, rememberChoice = false)
+                    } else dismissFavoriteSheet()
+                }
             }
             persistedBookmarkState = bookmarked
             observedBookmarkRevision = revision
@@ -357,8 +366,7 @@ internal class OnlineComicViewModel(
             state.value.comicActions.firstOrNull {
                 it.enabled && it.kind == PluginActionKind.FAVORITE && !it.destructive
             }
-        _actionFeedback.value =
-            OnlineComicActionFeedback("已加入书架", false, add != null && !expected.signedIn)
+        shelfFeedback("已加入书架", offerFavorite = add != null && !expected.signedIn)
         if (add == null || !expected.signedIn) return
         val prefs = readPreferences(expected)
         if (
@@ -366,6 +374,7 @@ internal class OnlineComicViewModel(
         )
             return
         if (prefs.linked != true) {
+            if (!confirmShelfForFavorite(version)) return
             showFavoriteSheet(expected, true, prefs)
             return
         }
@@ -374,9 +383,9 @@ internal class OnlineComicViewModel(
                 if (add.optionTitle != null) {
                     val options =
                         application.sourceActionRunner.options(pluginId, add, sourceId, expected)
-                    if (version != bookmarkMutationVersion || expected != session.value) return
+                    if (!confirmShelfForFavorite(version) || expected != session.value) return
                     if (options.applied) {
-                        _actionFeedback.value = OnlineComicActionFeedback("已加入书架，网站已收藏", false)
+                        shelfFeedback("已加入书架，网站已收藏")
                         return
                     }
                     // Never silently substitute a different folder after the original disappears.
@@ -385,39 +394,52 @@ internal class OnlineComicViewModel(
                 } else null
             if (version != bookmarkMutationVersion || expected != session.value) return
             application.sourceActionRunner.run(pluginId, add, sourceId, folder?.id, expected) {
-                stillOnShelf(expected, version)
+                confirmShelfForFavorite(version) && expected == session.value
             }
-            if (version != bookmarkMutationVersion || expected != session.value) return
-            _actionFeedback.value = OnlineComicActionFeedback("已加入书架并收藏到网站", false)
+            if (!confirmShelfForFavorite(version) || expected != session.value) return
+            shelfFeedback("已加入书架并收藏到网站")
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            currentCoroutineContext().ensureActive()
-            if (version != bookmarkMutationVersion) return
+            if (!confirmShelfForFavorite(version)) return
             val current = session.value
-            _actionFeedback.value =
-                when {
-                    current.expired ->
-                        OnlineComicActionFeedback("已加入书架，网站登录已过期", true, offerFavorite = true)
-                    current != expected -> OnlineComicActionFeedback("已加入书架，网站账号已变更", false)
-                    else -> OnlineComicActionFeedback("已加入书架，网站收藏失败", true, offerFavorite = true)
-                }
+            when {
+                current.expired -> shelfFeedback("已加入书架，网站登录已过期", true, offerFavorite = true)
+                current != expected -> shelfFeedback("已加入书架，网站账号已变更")
+                else -> shelfFeedback("已加入书架，网站收藏失败", true, offerFavorite = true)
+            }
         }
     }
 
+    private fun shelfFeedback(
+        message: String,
+        isError: Boolean = false,
+        offerFavorite: Boolean = false,
+    ) {
+        _actionFeedback.value =
+            OnlineComicActionFeedback(message, isError, offerFavorite, fromShelf = true)
+    }
+
     // A removal can already be on disk while the revision collector is still reading it.
-    private suspend fun stillOnShelf(expected: PluginSessionState, version: Int): Boolean {
-        if (version != bookmarkMutationVersion || expected != session.value) return false
+    private suspend fun confirmShelfForFavorite(version: Int): Boolean {
+        currentCoroutineContext().ensureActive()
+        if (version != bookmarkMutationVersion) return false
         val shelf = application.onlineContentRepository
         val revision = shelf.revision.value
         if (observedBookmarkRevision == revision) return persistedBookmarkState
-        val record = withContext(Dispatchers.IO) { shelf.get(pluginId, sourceId) }
-        if (version != bookmarkMutationVersion || expected != session.value) return false
+        val bookmarked =
+            runCatchingStorage {
+                val record = shelf.get(pluginId, sourceId)
+                record?.references?.contains(OnlineUserReference.BOOKMARK) == true
+            }
+        currentCoroutineContext().ensureActive()
+        if (version != bookmarkMutationVersion) return false
         val latest = shelf.revision.value
         if (observedBookmarkRevision == latest) return persistedBookmarkState
+        if (revision == latest && bookmarked != null) return bookmarked
         // Offer a retry instead of repeatedly reading storage under the source action lock.
-        check(revision == latest) { "书架已变更，请重试" }
-        return record?.references?.contains(OnlineUserReference.BOOKMARK) == true
+        shelfFeedback("暂时无法确认书架状态，请检查网站收藏", true, offerFavorite = true)
+        return false
     }
 
     fun dismissFavoriteSheet() {
@@ -468,7 +490,8 @@ internal class OnlineComicViewModel(
                 sheet.options.firstOrNull { it.id == sheet.selectedOptionId } ?: return
             } else null
         favoriteJob?.cancel()
-        _favoriteSheet.value = sheet.copy(runningAction = operation, errorMessage = null)
+        _favoriteSheet.value =
+            sheet.copy(runningAction = operation, userConfirmed = true, errorMessage = null)
         favoriteJob =
             viewModelScope.launch {
                 try {
@@ -485,8 +508,7 @@ internal class OnlineComicViewModel(
                     _favoriteSheet.value = null
                     val feedback =
                         if (adding) {
-                            (if (sheet.fromShelf) "已加入书架，" else "") +
-                                (folder?.let { "网站已收藏到「${it.title}」" } ?: message)
+                            folder?.let { "网站已收藏到「${it.title}」" } ?: message
                         } else "$message，书架不变"
                     _actionFeedback.value = OnlineComicActionFeedback(feedback, isError = false)
                     if (adding && sheet.rememberChoice) saveChoice(sheet, true)
@@ -534,7 +556,7 @@ internal class OnlineComicViewModel(
         val sheet = _favoriteSheet.value ?: return
         if (sheet.fromShelf && result.applied) {
             _favoriteSheet.value = null
-            _actionFeedback.value = OnlineComicActionFeedback("已加入书架，网站已收藏", false)
+            shelfFeedback("已加入书架，网站已收藏")
             return
         }
         val preferred = sheet.preferred
