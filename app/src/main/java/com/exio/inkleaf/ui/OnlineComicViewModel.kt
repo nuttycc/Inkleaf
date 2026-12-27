@@ -362,7 +362,9 @@ internal class OnlineComicViewModel(
                         ?: return showFavoriteSheet(expected, true, prefs, options)
                 } else null
             if (version != bookmarkMutationVersion || expected != session.value) return
-            application.sourceActionRunner.run(pluginId, add, sourceId, folder?.id, expected)
+            application.sourceActionRunner.run(pluginId, add, sourceId, folder?.id, expected) {
+                version == bookmarkMutationVersion && expected == session.value
+            }
             if (version != bookmarkMutationVersion || expected != session.value) return
             _actionFeedback.value = OnlineComicActionFeedback("已加入书架并收藏到网站", false)
         } catch (e: CancellationException) {

@@ -1,6 +1,7 @@
 package com.exio.inkleaf.plugin
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -59,12 +60,15 @@ internal class SourceActionRunner(
         sourceId: String? = null,
         optionId: String? = null,
         expectedSession: PluginSessionState? = null,
+        isCurrent: () -> Boolean = { true },
     ): String =
         actionLock(pluginId).withLock {
             check(action.enabled) { "此操作暂时不可用" }
             if (action.kind == PluginActionKind.FAVORITE)
                 check(expectedSession?.signedIn == true) { "请先登录网站" }
             expectedSession?.let { sessionHint.requireCurrent(pluginId, it) }
+            // Both acquiring the source lock and checking the account can suspend.
+            if (!isCurrent()) throw CancellationException("Source action superseded")
             val result = invoke(pluginId, request(action, sourceId, optionId))
             sessionHint.applyOutcome(pluginId, action, result)
             invalidateDerivedData(pluginId)
