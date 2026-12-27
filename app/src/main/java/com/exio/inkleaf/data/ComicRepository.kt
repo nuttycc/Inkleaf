@@ -1435,15 +1435,7 @@ class ComicRepository(context: Context) {
     ): Int {
         val chapterDao = db.chapterDao()
         val existing = chapterDao.getByComicId(comic.id)
-        if (reconnect && existing.isNotEmpty() && comic.lastReadAt > 0) {
-            check(
-                existing.count {
-                    !it.wasMissingBeforeRestore && it.chapterIndex == comic.lastReadChapterIndex
-                } == 1
-            ) {
-                "无法确定上次阅读的章节，已保留原关联"
-            }
-        }
+        val lastReadIndex = comic.lastReadChapterIndex.takeIf { comic.lastReadAt > 0 }
         val diff =
             ChapterSync.computeDiff(
                 existing = existing,
@@ -1452,17 +1444,19 @@ class ComicRepository(context: Context) {
                 titleOf = ::titleFromFileName,
                 completeScan = completeScan,
                 reconnect = reconnect,
+                lastReadChapterIndex = lastReadIndex,
             )
+        val newIndex = lastReadIndex?.let { ChapterSync.resolveChapterIndex(existing, diff, it) }
+        if (reconnect && existing.isNotEmpty() && lastReadIndex != null) {
+            check(newIndex != null) { "无法确定上次阅读的章节，已保留原关联" }
+        }
         chapterDao.applyDiff(diff)
         if (existing.isNotEmpty() && diff.addedCount > 0) {
             dao.markUpdated(comic.id, System.currentTimeMillis())
         }
 
-        if (comic.lastReadAt > 0) {
-            ChapterSync.remapChapterIndex(existing, diff, comic.lastReadChapterIndex)?.let {
-                newIndex ->
-                dao.updateLastReadChapterIndex(comic.id, newIndex)
-            }
+        if (newIndex != null && newIndex != lastReadIndex) {
+            dao.updateLastReadChapterIndex(comic.id, newIndex)
         }
 
         return diff.addedCount

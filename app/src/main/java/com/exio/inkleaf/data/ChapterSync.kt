@@ -38,6 +38,7 @@ object ChapterSync {
         titleOf: (String) -> String,
         completeScan: Boolean = true,
         reconnect: Boolean = false,
+        lastReadChapterIndex: Int? = null,
     ): ChapterDiff {
         require(!reconnect || completeScan)
         val existingByKey =
@@ -99,12 +100,19 @@ object ChapterSync {
             } else {
                 emptyList()
             }
-        // 之前已失效、扫描仍没找到 → 直接删（避免索引长期被 dead 行占用，
-        // 旧版按 chapterIndex 范围删是错的：重排后 dead 行的索引可能落在
-        // 保留区间内，永远清不掉，还成为撞索引的来源）
+        // Keep the last position's missing candidates and any token that cannot be rebuilt
+        // from the current document ID. Otherwise a later return loses its original bookmarks.
         val toDelete =
             if (completeScan && !reconnect) {
-                existing.filter { it.isMissing && it.id !in matchedIds }.map { it.id }
+                existing
+                    .filter {
+                        it.isMissing &&
+                            it.id !in matchedIds &&
+                            it.chapterIndex != lastReadChapterIndex &&
+                            (it.pageToken == null ||
+                                it.pageToken == BookmarkPageIdentity.pdfToken(it.fileKey))
+                    }
+                    .map { it.id }
             } else {
                 emptyList()
             }
@@ -233,21 +241,22 @@ object ChapterSync {
     /**
      * 计算章节重排后，旧阅读进度索引 [ComicEntity.lastReadChapterIndex] 应映射到的新索引。
      *
-     * 缺失章节可能与可读章节重用同一个旧索引，只跟踪当时可读的章节。
+     * 可读章节优先。若旧索引只剩一个缺失章节，必须在本次扫描中确认它已恢复。
+     * 返回 null 表示无法确定原章节（含缺失或有歧义），索引未变时返回原索引。
      *
      * 这覆盖"中间插章"和"删中间章"场景：用户读到第 3 章，前面插入新章后 第 3 章变成第 4 章，重映射让进度继续指向同一章节内容，而不是错位到 新插入的章节。
      */
-    fun remapChapterIndex(
+    fun resolveChapterIndex(
         existing: List<ChapterEntity>,
         diff: ChapterDiff,
         oldChapterIndex: Int,
     ): Int? {
-        val oldChapter =
-            existing.singleOrNull {
-                it.chapterIndex == oldChapterIndex && !it.wasMissingBeforeRestore
-            } ?: return null
-        val reindexed = diff.toUpdate.find { it.id == oldChapter.id } ?: return null
-        return if (reindexed.chapterIndex != oldChapterIndex) reindexed.chapterIndex else null
+        val candidates = existing.filter { it.chapterIndex == oldChapterIndex }
+        val readable = candidates.filterNot { it.wasMissingBeforeRestore }
+        val chapter = readable.ifEmpty { candidates }.singleOrNull() ?: return null
+        if (chapter.isMissing && chapter.id !in diff.toRestore) return null
+        if (chapter.id in diff.toMarkMissing) return null
+        return diff.toUpdate.find { it.id == chapter.id }?.chapterIndex ?: oldChapterIndex
     }
 }
 
