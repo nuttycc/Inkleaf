@@ -220,6 +220,7 @@ internal data class ReaderPresentationActions(
     val onImport: (() -> Unit)? = null,
     val isImporting: Boolean = false,
     val onPageChanged: (ComicVolume, Int) -> Unit,
+    val onPageReady: (() -> Unit)? = null,
     val onPageDirectionChanged: (ReaderPageDirection) -> Unit,
     val onStageBackgroundChanged: (ReaderStageBackground) -> Unit,
     val onPageStatusPositionChanged: (ReaderPageStatusPosition) -> Unit,

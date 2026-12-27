@@ -669,8 +669,9 @@ class ComicRepository(context: Context) {
         }
     }
 
-    /** 首次成功打开后回填真实页数和封面；Room Flow 会自动刷新书架 */
+    /** Runs on reader IO after the first page is ready. Persist counts before any large reads. */
     suspend fun backfillMetadata(comic: ComicEntity, volume: ComicVolume) {
+        backfillPageCounts(comic, volume)
         if (
             comic.sourceType == BookSourceType.IMPORTED_ARCHIVE &&
                 comic.archiveContentKey == null &&
@@ -685,78 +686,102 @@ class ComicRepository(context: Context) {
                 }
             if (key != null) dao.rememberArchiveContentKey(comic.id, comic.uri, key)
         }
-        val needCover = comic.coverPath == null || !File(comic.coverPath).exists()
+        currentCoroutineContext().ensureActive()
+        if (comic.coverPath != null && File(comic.coverPath).exists()) return
         val cover =
-            if (needCover) {
-                if (comic.sourceType == BookSourceType.CREATED_ALBUM) {
-                    val pages = db.albumPageDao().getByComicId(comic.id)
-                    val page =
-                        pages.firstOrNull { it.id == comic.coverPageId } ?: pages.firstOrNull()
-                    page?.let {
-                        runCatching {
-                                Covers.createCoverFile(
-                                    appContext,
-                                    comic.id,
-                                    resolveAlbumPageFile(appContext.filesDir, it.relativePath),
-                                )
-                            }
-                            .getOrNull()
-                    }
-                } else {
-                    val pageBytes = runCatching { volume.loadPageBytes(0) }.getOrNull()
-                    pageBytes?.let { Covers.createCoverFile(appContext, comic.id, it) }
-                }
-            } else {
+            try {
+                val page = comic.coverPageId?.let(volume::findPageByIdentity) ?: 0
+                Covers.createReaderCover(appContext, comic.id, volume, page)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: OutOfMemoryError) {
+                // The reader is already displaying a bitmap; leave the cover for a later open.
+                return
+            } catch (_: Exception) {
                 null
             }
-        if (comic.pageCount != volume.totalPageCount) {
-            dao.updatePageCount(comic.id, volume.totalPageCount)
-        }
-        // PDF 目录需回填各章节页数；单文件漫画（zip/cbz）chapterCount=1，没有章节行，
-        // 直接跳过这次 DB 查询，避免每次开书都白跑一趟。
-        if (comic.sourceType == BookSourceType.PDF_SERIES && volume.chapterCount > 1) {
-            val chapters = db.chapterDao().getReadableByComicId(comic.id)
-            chapters.forEach { chapter ->
-                val actual = volume.chapterPageCount(chapter.chapterIndex)
-                if (actual > 0 && chapter.pageCount != actual) {
-                    db.chapterDao().updatePageCount(chapter.id, actual)
-                }
-            }
-        }
         if (cover != null) {
             applyGeneratedCover(comic, cover)
-        } else if (needCover && comic.coverPath != null) {
+        } else if (comic.coverPath != null) {
             dao.updateCoverIfUnchanged(comic.id, comic.coverPath, null)
         }
     }
 
-    suspend fun setCoverFromPage(comicId: Long, volume: ComicVolume, page: Int) {
+    private suspend fun backfillPageCounts(comic: ComicEntity, volume: ComicVolume) {
+        val total = volume.totalPageCount
+        val chapters = (volume as? PdfComicVolume)?.chapters.orEmpty()
+        val changes =
+            chapters.mapIndexedNotNull { index, chapter ->
+                val count = volume.chapterPageCount(index)
+                if (count > 0 && count != chapter.pageCount) chapter.id to count else null
+            }
+        if (comic.pageCount == total && changes.isEmpty()) return
+
+        // A scan may have replaced or reordered chapters while the first page was decoding.
+        // Use the opened rows' IDs and validate the snapshot in the same transaction as the writes.
+        db.withTransaction {
+            val current = dao.getById(comic.id) ?: return@withTransaction
+            if (
+                current.uri != comic.uri || current.fileKey != comic.fileKey ||
+                    current.sourceType != comic.sourceType || current.pageCount != comic.pageCount
+            ) return@withTransaction
+            if (chapters.isNotEmpty()) {
+                val rows = db.chapterDao().getByComicId(comic.id)
+                if (rows.size != chapters.size) return@withTransaction
+                rows.forEachIndexed { index, row ->
+                    // Saving progress can clear isNew without changing the source.
+                    val opened = chapters[index]
+                    if (row != opened && row != opened.copy(isNew = row.isNew)) return@withTransaction
+                }
+            }
+            if (current.pageCount != total) dao.updatePageCount(comic.id, total)
+            changes.forEach { (id, count) -> db.chapterDao().updatePageCount(id, count) }
+        }
+    }
+
+    suspend fun setCoverFromPage(
+        comicId: Long,
+        volume: ComicVolume,
+        page: Int,
+    ): Unit = withContext(Dispatchers.IO) {
         if (page !in 0 until volume.totalPageCount) {
             throw IllegalArgumentException("页码超出范围")
         }
-        val comic = dao.getById(comicId) ?: throw IllegalStateException("书架记录不存在")
-        if (comic.sourceType == BookSourceType.CREATED_ALBUM) {
-            val pageId =
-                db.albumPageDao().getIdByPosition(comicId, page)
-                    ?: throw IllegalStateException("图册页面不存在")
-            val albumPage =
-                db.albumPageDao().getById(pageId) ?: throw IllegalStateException("图册页面不存在")
-            val cover =
-                Covers.createCoverFile(
-                    appContext,
-                    comicId,
-                    resolveAlbumPageFile(appContext.filesDir, albumPage.relativePath),
-                ) ?: throw IllegalStateException("封面生成失败")
-            dao.updateAlbumCover(comicId, cover.absolutePath, pageId)
-            comic.coverPath?.let(::File)?.takeIf { it.absolutePath != cover.absolutePath }?.delete()
-        } else {
-            val bytes = volume.loadPageBytes(page)
-            val cover =
-                Covers.createCoverFile(appContext, comicId, bytes)
-                    ?: throw IllegalStateException("封面生成失败")
-            dao.updateCover(comicId, cover.absolutePath)
-            comic.coverPath?.let(::File)?.takeIf { it.absolutePath != cover.absolutePath }?.delete()
+        val cover =
+            try {
+                Covers.createReaderCover(appContext, comicId, volume, page) ?: error("封面生成失败")
+            } catch (e: OutOfMemoryError) {
+                throw ComicOpenException("内存不足，无法生成封面", e)
+            }
+        // A background cover can land while this page decodes. Read the path we actually replace
+        // inside the write transaction, otherwise that file becomes an orphan.
+        withContext(NonCancellable) {
+            val previous =
+                try {
+                    replaceReaderCover(comicId, volume, page, cover)
+                } catch (error: Throwable) {
+                    cover.delete()
+                    throw error
+                }
+            if (previous != null && previous != cover.absolutePath) File(previous).delete()
         }
+    }
+
+    private suspend fun replaceReaderCover(
+        comicId: Long,
+        volume: ComicVolume,
+        page: Int,
+        cover: File,
+    ): String? = db.withTransaction {
+        val comic = dao.getById(comicId) ?: error("书架记录不存在")
+        if (comic.sourceType == BookSourceType.CREATED_ALBUM) {
+            val pageId = volume.pageIdentity(page) ?: error("图册页面不存在")
+            check(db.albumPageDao().getById(pageId)?.comicId == comicId) { "图册页面不存在" }
+            dao.updateAlbumCover(comicId, cover.absolutePath, pageId)
+        } else {
+            dao.updateCover(comicId, cover.absolutePath)
+        }
+        comic.coverPath
     }
 
     /** Permanent removal from the library. Shelf removal must only call setOnShelf. */
@@ -1609,9 +1634,15 @@ class ComicRepository(context: Context) {
 
     /** 自动生成的封面落库。updateCoverIfUnchanged 只在行内 coverPath 仍是 快照值时生效——期间用户手动换过封面则放弃并删掉刚生成的文件 */
     private suspend fun applyGeneratedCover(comic: ComicEntity, cover: File) {
-        val updated = dao.updateCoverIfUnchanged(comic.id, comic.coverPath, cover.absolutePath)
-        if (updated == 0) {
-            cover.delete()
+        // Once the file exists, finish the conditional update or discard this exact file even
+        // if the reader closes. Never mask cancellation during page decoding or archive hashing.
+        withContext(NonCancellable) {
+            var applied = false
+            try {
+                applied = dao.updateCoverIfUnchanged(comic.id, comic.coverPath, cover.absolutePath) > 0
+            } finally {
+                if (!applied) cover.delete()
+            }
         }
     }
 

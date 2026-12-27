@@ -3,13 +3,38 @@ package com.exio.inkleaf.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.asAndroidBitmap
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** 封面缩略图生成工具 */
 object Covers {
     private const val TARGET_WIDTH = 400
+    private const val MAX_COVER_HEIGHT = TARGET_WIDTH * 4
+
+    /** A private decode on reader IO, independent of the displayed bitmap and its LRU. */
+    internal suspend fun createReaderCover(
+        context: Context,
+        comicId: Long,
+        volume: ComicVolume,
+        page: Int,
+    ): File? {
+        // Bound the extra allocation while the reader holds a full viewport. This also avoids
+        // rendering PDF to PNG or buffering a whole ZIP entry just to sample it again.
+        val request =
+            PageRenderRequest(
+                maxWidthPx = TARGET_WIDTH,
+                maxHeightPx = MAX_COVER_HEIGHT,
+                maxPixels = TARGET_WIDTH.toLong() * MAX_COVER_HEIGHT,
+                maxDimensionPx = MAX_COVER_HEIGHT,
+            )
+        val bitmap = volume.loadPageBitmap(page, request)?.asAndroidBitmap() ?: return null
+        currentCoroutineContext().ensureActive()
+        return saveCoverBitmap(context, comicId, bitmap)
+    }
 
     /** 把一页漫画的原始字节缩小保存为封面 JPEG，返回封面文件；失败返回 null （封面只是锦上添花，任何失败都不应影响阅读功能）。 */
     suspend fun createCoverFile(context: Context, comicId: Long, pageBytes: ByteArray): File? =
@@ -74,11 +99,17 @@ object Covers {
     private fun saveCoverBitmap(context: Context, comicId: Long, bitmap: Bitmap): File {
         try {
             val dir = File(context.filesDir, "covers").apply { mkdirs() }
-            val file = File(dir, "$comicId-${System.currentTimeMillis()}.jpg")
-            file.outputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            // Automatic backfill and a manual cover change can finish in the same millisecond.
+            val file = File.createTempFile("$comicId-cover-", ".jpg", dir)
+            try {
+                file.outputStream().use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out))
+                }
+                return file
+            } catch (e: Throwable) {
+                file.delete()
+                throw e
             }
-            return file
         } finally {
             bitmap.recycle()
         }

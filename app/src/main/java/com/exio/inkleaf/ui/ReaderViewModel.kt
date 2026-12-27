@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 
 /** 阅读页状态机：打开中 / 失败 / 就绪（带恢复的起始页码） */
 sealed interface ReaderUiState {
@@ -121,6 +122,7 @@ class ReaderViewModel(
     private val thumbnailDecodeDispatcher = Dispatchers.Default.limitedParallelism(1)
     private var thumbnailPrewarmJob: Job? = null
     private var pendingPrewarmPage: Int? = null
+    private var metadataBackfillJob: Job? = null
     private val bookmarkMutationMutex = Mutex()
     private var coverInFlight = false
     private var galleryExportInFlight = false
@@ -188,25 +190,6 @@ class ReaderViewModel(
                     observeFavorites(comic.fileKey)
                     val opened = openVolume(comic)
                     volume = opened
-                    observeBookmarks(opened)
-                    readerMarks =
-                        OfflineReaderMarks(
-                            bookmarks = bookmarkRepo,
-                            favorites = favoriteRepo,
-                            comic = comic,
-                            volume = opened,
-                            favoriteAt = { favoritePages[it] },
-                            bookmarkMutationMutex = bookmarkMutationMutex,
-                        )
-                    if (!isPreview) {
-                        withContext(Dispatchers.IO) { repo.backfillMetadata(comic, opened) }
-                    }
-                    // 全章都打不开（损坏/加密/权限全失效）→ 给清晰提示而非崩在
-                    // coerceIn(0, -1)。spec：corrupt/encrypted PDF 不崩溃。
-                    if (opened.totalPageCount <= 0) {
-                        opened.close()
-                        throw ComicOpenException("无法打开任何章节，PDF 文件可能已损坏或加密")
-                    }
                     val persistedPage =
                         comic
                             .takeIf { it.lastReadAt > 0L }
@@ -236,6 +219,16 @@ class ReaderViewModel(
                         )
                     val safeStartPage = startPage.coerceIn(0, opened.totalPageCount - 1)
                     currentPage = safeStartPage
+                    observeBookmarks(opened)
+                    readerMarks =
+                        OfflineReaderMarks(
+                            bookmarks = bookmarkRepo,
+                            favorites = favoriteRepo,
+                            comic = comic,
+                            volume = opened,
+                            favoriteAt = { favoritePages[it] },
+                            bookmarkMutationMutex = bookmarkMutationMutex,
+                        )
                     sessionRecorder?.pageVisible(positionSnapshot(opened, safeStartPage))
                     attachProcessLifecycle()
                     scheduleThumbnailPrewarm(safeStartPage)
@@ -268,14 +261,39 @@ class ReaderViewModel(
     private suspend fun openVolume(comic: ComicEntity): ComicVolume {
         var pending: ComicVolume? = null
         try {
-            return withContext(Dispatchers.IO) { repo.openBook(comic).also { pending = it } }
-        } catch (e: CancellationException) {
+            return withContext(Dispatchers.IO) {
+                val opened = repo.openBook(comic).also { pending = it }
+                // Resolve unknown PDF chapter sizes here. Both restore and Pager need the full
+                // layout on Main, even when the book has no metadata to write back.
+                if (opened.totalPageCount <= 0) {
+                    throw ComicOpenException("无法打开任何章节，PDF 文件可能已损坏或加密")
+                }
+                opened
+            }
+        } catch (e: Throwable) {
             // Keep in-transit cleanup inside readerJob, so preview deletion also waits for it.
             pending?.let { opened ->
                 withContext(NonCancellable) { withContext(Dispatchers.IO) { opened.close() } }
             }
             throw e
         }
+    }
+
+    /** Only a decoded current page can start maintenance. Keep the completed job across rotation. */
+    internal fun onPageReady() {
+        if (isPreview || sessionEnded || metadataBackfillJob != null) return
+        val source = comic ?: return
+        val opened = volume ?: return
+        metadataBackfillJob =
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    repo.backfillMetadata(source, opened)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "Could not backfill comic metadata")
+                }
+            }
     }
 
     /**
@@ -321,6 +339,7 @@ class ReaderViewModel(
     fun endReadingSession(reason: ReadingSessionEndReason = ReadingSessionEndReason.LEFT_READER) {
         if (sessionEnded) return
         sessionEnded = true
+        metadataBackfillJob?.cancel()
         thumbnailPrewarmJob?.cancel()
         pageBitmaps.close()
         detachProcessLifecycle()
@@ -372,6 +391,8 @@ class ReaderViewModel(
             try {
                 repo.setCoverFromPage(comicId, opened, page)
                 readerMessage = "已设为封面"
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 readerMessage = e.message?.let { "设置封面失败：$it" } ?: "设置封面失败"
             } finally {

@@ -77,6 +77,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -245,6 +246,7 @@ fun ReaderScreen(
             onImport = if (isPreview) { { confirmImport = true } } else null,
             isImporting = viewModel.isImporting,
             onPageChanged = { _, page -> viewModel.saveProgress(page) },
+            onPageReady = if (isPreview) null else viewModel::onPageReady,
             onPageDirectionChanged = settingsViewModel::setPageDirection,
             onStageBackgroundChanged = settingsViewModel::setStageBackground,
             onPageStatusPositionChanged = settingsViewModel::setPageStatusPosition,
@@ -726,6 +728,7 @@ private fun ComicPager(
                     zoom = zoom.takeIf { pageStateKey == currentPageStateKey },
                     cacheKeyPrefix = cacheKeyPrefix,
                     pageBitmaps = pageBitmaps,
+                    onPageReady = actions.onPageReady,
                     initialViewportSize = initialSize,
                     thumbnail = features.thumbnails[page],
                     onVolumeTaskStarted = actions.onVolumeTaskStarted,
@@ -1657,6 +1660,7 @@ private fun ComicPage(
     onVolumeTaskStarted: (ComicVolume) -> Boolean,
     onVolumeTaskFinished: (ComicVolume) -> Unit,
     pageBitmaps: ReaderPageBitmaps? = null,
+    onPageReady: (() -> Unit)? = null,
     initialViewportSize: IntSize = IntSize.Zero,
     modifier: Modifier = Modifier,
 ) {
@@ -1941,6 +1945,14 @@ private fun ComicPage(
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize(),
                                 )
+                                if (isCurrentPage && imageReady && onPageReady != null) {
+                                    // Give the decoded image a frame before maintenance can use
+                                    // the archive or PDF renderer. Placeholders never qualify.
+                                    LaunchedEffect(pageStateKey) {
+                                        withFrameNanos {}
+                                        onPageReady()
+                                    }
+                                }
                             }
                         }
                     }

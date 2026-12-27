@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
  */
 class PdfComicVolume(
     context: Context,
-    private val chapters: List<ChapterEntity>,
+    internal val chapters: List<ChapterEntity>,
     private val pfdResolver: (String) -> ParcelFileDescriptor?,
 ) : ComicVolume {
 
