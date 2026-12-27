@@ -310,53 +310,70 @@ internal class BrowseSessions(
      */
     private fun loadFirstPage(force: Boolean): Job? {
         val next = target ?: return null
-        val key = next.key ?: return null
+        var key = next.key ?: return null
         val feedId = next.feedId ?: return null
-        val filters = next.filters
+        var filters = next.filters
         val loadGeneration = ++generation
         browseJob?.cancel()
         val job = scope.launch {
             _state.value = _state.value.copy(isBrowsing = true, error = null)
             failure = null
             try {
-                val cached =
-                    source.readFirstPage(key)?.takeIf {
-                        it.cacheGeneration == source.cacheGeneration(key.pluginId)
+                while (true) {
+                    val cached =
+                        source.readFirstPage(key)?.takeIf {
+                            it.cacheGeneration == source.cacheGeneration(key.pluginId)
+                        }
+                    if (loadGeneration != generation || key != target?.key) return@launch
+
+                    val cachedFilters =
+                        cached?.let { normalizePageFilters(filters, it.page.filters) }
+                    if (cachedFilters != null && cachedFilters != filters) {
+                        filters = cachedFilters
+                        key = replaceTargetFilters(filters) ?: return@launch
+                        continue
                     }
-                if (loadGeneration != generation || key != target?.key) return@launch
 
-                val session = sessions[key]
-                if (
-                    cached != null &&
-                        (cached.revision != session?.firstPageRevision ||
-                            cached.cacheGeneration != session.cacheGeneration)
-                ) {
-                    publishFirstPage(key, cached)
-                }
-                if (!force && cached != null && source.isFresh(cached.fetchedAtMs)) {
-                    return@launch
-                }
-
-                val refreshed =
-                    source.refreshFirstPage(
-                        key = key,
-                        request = PluginBrowseRequest(feedId = feedId, filters = filters),
-                        expectedRevision = cached?.revision,
-                        force = force,
-                    )
-                if (loadGeneration == generation && key == target?.key) {
+                    val session = sessions[key]
                     if (
-                        refreshed.cacheGeneration == source.cacheGeneration(key.pluginId)
+                        cached != null &&
+                            (!_state.value.ready ||
+                                cached.revision != session?.firstPageRevision ||
+                                cached.cacheGeneration != session.cacheGeneration)
                     ) {
-                        publishFirstPage(key, refreshed)
-                    } else {
+                        publishFirstPage(key, cached)
+                    }
+                    if (!force && cached != null && source.isFresh(cached.fetchedAtMs)) {
+                        return@launch
+                    }
+
+                    val refreshed =
+                        source.refreshFirstPage(
+                            key = key,
+                            request = PluginBrowseRequest(feedId = feedId, filters = filters),
+                            expectedRevision = cached?.revision,
+                            force = force,
+                        )
+                    if (loadGeneration != generation || key != target?.key) return@launch
+                    if (refreshed.cacheGeneration != source.cacheGeneration(key.pluginId)) {
                         _state.value =
                             _state.value.copy(
                                 error = "内容源版本已更新，请重试",
                                 ready = true,
                             )
                         failure = Failure.FIRST_PAGE
+                        return@launch
                     }
+
+                    val refreshedFilters = normalizePageFilters(filters, refreshed.page.filters)
+                    if (refreshedFilters != filters) {
+                        filters = refreshedFilters
+                        key = replaceTargetFilters(filters) ?: return@launch
+                        continue
+                    }
+
+                    publishFirstPage(key, refreshed)
+                    return@launch
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -378,6 +395,44 @@ internal class BrowseSessions(
         }
         browseJob = job
         return job
+    }
+
+    /** Repoints the active session to normalized filters without publishing the stale page. */
+    private fun replaceTargetFilters(filters: Map<String, String>): PluginBrowseCacheKey? {
+        val current = target ?: return null
+        val oldKey = current.key ?: return null
+        val nextKey = oldKey.copy(filters = filters)
+        target = current.copy(key = nextKey, filters = filters)
+        current.sessionKey?.let { filtersByFeed[it] = filters }
+        sessions.remove(oldKey)
+        pageFilters = emptyList()
+        _state.value =
+            _state.value.copy(
+                items = emptyList(),
+                nextCursor = null,
+                filters = filters,
+                pageFilters = emptyList(),
+                ready = false,
+            )
+        return nextKey
+    }
+
+    /** Drops stale page choices and the page's implicit first option before a request is reused. */
+    private fun normalizePageFilters(
+        filters: Map<String, String>,
+        offered: List<PluginFilterDescriptor>,
+    ): Map<String, String> {
+        val current = target ?: return filters
+        val offeredById = offered.associateBy { it.id }
+        return filters.filter { (id, optionId) ->
+            if (id in current.declaredFilterIds) {
+                true
+            } else {
+                val pageFilter = offeredById[id] ?: return@filter false
+                optionId != pageFilter.options.firstOrNull()?.id &&
+                    pageFilter.options.any { it.id == optionId }
+            }
+        }
     }
 
     private fun publishFirstPage(key: PluginBrowseCacheKey, snapshot: PluginBrowseCacheSnapshot) {
@@ -435,12 +490,7 @@ internal class BrowseSessions(
         val current = target ?: return
         val sessionKey = current.sessionKey ?: return
         val remembered = filtersByFeed[sessionKey] ?: return
-        val offered = pageFilters.associateBy { it.id }
-        val kept =
-            remembered.filter { (id, optionId) ->
-                id in current.declaredFilterIds ||
-                    offered[id]?.options?.any { it.id == optionId } == true
-            }
+        val kept = normalizePageFilters(remembered, pageFilters)
         if (kept != remembered) filtersByFeed[sessionKey] = kept
     }
 
