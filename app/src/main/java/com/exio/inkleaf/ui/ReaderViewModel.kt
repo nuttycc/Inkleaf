@@ -449,9 +449,10 @@ class ReaderViewModel(
 
     private fun launchThumbnailJob(block: suspend () -> Unit) {
         if (sessionEnded) return
-        val job = viewModelScope.launch { block() }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { block() }
         synchronized(thumbnailJobs) { thumbnailJobs += job }
         job.invokeOnCompletion { synchronized(thumbnailJobs) { thumbnailJobs -= job } }
+        job.start()
     }
 
     fun acquireThumbnail(page: Int, owner: Any) {
