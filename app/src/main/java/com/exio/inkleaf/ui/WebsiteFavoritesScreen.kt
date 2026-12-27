@@ -41,6 +41,7 @@ import com.exio.inkleaf.plugin.PluginActionKind
 import com.exio.inkleaf.plugin.PluginFilterOption
 import com.exio.inkleaf.plugin.PluginSessionState
 import com.exio.inkleaf.plugin.folders
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +64,7 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
     var folderReady by mutableStateOf(false)
     var comics by mutableStateOf(emptyList<ComicSummary>())
     var onShelf by mutableStateOf(emptySet<String>())
+    var shelfReadFailed by mutableStateOf(false)
     var selection by mutableStateOf(emptySet<String>())
     var busy by mutableStateOf(false)
     var canChooseDefault by mutableStateOf(false)
@@ -95,12 +97,19 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
         viewModelScope.launch {
             app.onlineContentRepository.revision.collectLatest {
                 onShelf =
-                    withContext(Dispatchers.IO) {
-                        app.onlineContentRepository
-                            .listBookmarked()
-                            .filter { it.key.pluginId == id }
-                            .mapTo(mutableSetOf()) { it.key.sourceId }
+                    try {
+                        withContext(Dispatchers.IO) {
+                            app.onlineContentRepository
+                                .listBookmarked()
+                                .filter { it.key.pluginId == id }
+                                .mapTo(mutableSetOf()) { it.key.sourceId }
+                        }
+                    } catch (_: IOException) {
+                        // Keep the last known membership and retry on the next shelf revision.
+                        shelfReadFailed = true
+                        return@collectLatest
                     }
+                shelfReadFailed = false
                 selection -= onShelf
             }
         }
@@ -258,6 +267,8 @@ internal fun WebsiteFavoritesScreen(
                 return@LazyColumn
             }
             item { SheetSectionLabel(session.account ?: pluginId) }
+            if (model.shelfReadFailed)
+                item { InkleafInfoListItem("暂时无法读取书架，漫画的书架状态可能不准确。") }
             if (model.folders.size > 1)
                 item {
                     LazyRow(
