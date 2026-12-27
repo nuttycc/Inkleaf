@@ -25,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +38,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -75,7 +77,7 @@ fun HistoryScreen(
     modifier: Modifier = Modifier,
     viewModel: HistoryViewModel = viewModel(),
 ) {
-    val items by viewModel.timeline.collectAsStateWithLifecycle()
+    val timelineState by viewModel.timeline.collectAsStateWithLifecycle()
     val selectedSource by viewModel.selectedSource.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
@@ -128,7 +130,13 @@ fun HistoryScreen(
         }
     }
 
-    val hasItems = items.orEmpty().any { it !is HistoryListItem.DateHeader }
+    val items = timelineState.items
+    val hasItems = items.any { it !is HistoryListItem.DateHeader }
+    val onlineIncluded = selectedSource != HistorySourceFilter.LOCAL
+    val waitingForOnline =
+        onlineIncluded &&
+            timelineState.onlineState is OnlineHistoryLoadState.Loading &&
+            !hasItems
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -174,21 +182,41 @@ fun HistoryScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         when {
-            items == null ->
+            waitingForOnline ->
                 HistorySkeletonList(modifier = Modifier.fillMaxSize().padding(innerPadding))
-            !hasItems -> HistoryEmpty(modifier = Modifier.fillMaxSize().padding(innerPadding))
-            else ->
-                HistoryTimelineList(
-                    items = items.orEmpty(),
-                    resolvingSessionId = viewModel.resolvingSessionId,
-                    onOpen = viewModel::continueReading,
-                    onDelete = { viewModel.deleteSession(it.id) },
-                    onOpenOnline = { session ->
-                        viewModel.openOnlineSession(session, onOpenOnlineComic)
-                    },
-                    onDeleteOnline = viewModel::deleteOnlineSession,
+            !hasItems ->
+                HistoryEmpty(
                     modifier = Modifier.fillMaxSize().padding(innerPadding),
+                    selectedSource = selectedSource,
+                    localCount = timelineState.localCount,
+                    onlineCount = timelineState.onlineCount,
+                    onlineState = timelineState.onlineState,
+                    onRetryOnline = viewModel::retryOnlineHistory,
                 )
+            else -> {
+                Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    when (timelineState.onlineState) {
+                        is OnlineHistoryLoadState.Loading ->
+                            if (onlineIncluded) HistoryOnlineLoadingBanner()
+                        is OnlineHistoryLoadState.Failed ->
+                            if (onlineIncluded) {
+                                HistoryOnlineFailureBanner(onRetry = viewModel::retryOnlineHistory)
+                            }
+                        is OnlineHistoryLoadState.Ready -> Unit
+                    }
+                    HistoryTimelineList(
+                        items = items,
+                        resolvingSessionId = viewModel.resolvingSessionId,
+                        onOpen = viewModel::continueReading,
+                        onDelete = { viewModel.deleteSession(it.id) },
+                        onOpenOnline = { session ->
+                            viewModel.openOnlineSession(session, onOpenOnlineComic)
+                        },
+                        onDeleteOnline = viewModel::deleteOnlineSession,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    )
+                }
+            }
         }
     }
 
@@ -560,7 +588,33 @@ private fun HistoryCover(
 }
 
 @Composable
-private fun HistoryEmpty(modifier: Modifier = Modifier) {
+private fun HistoryEmpty(
+    modifier: Modifier = Modifier,
+    selectedSource: HistorySourceFilter,
+    localCount: Int,
+    onlineCount: Int,
+    onlineState: OnlineHistoryLoadState,
+    onRetryOnline: () -> Unit,
+) {
+    val onlineFailed =
+        selectedSource != HistorySourceFilter.LOCAL && onlineState is OnlineHistoryLoadState.Failed
+    val title =
+        when {
+            onlineFailed -> "在线历史暂时无法读取"
+            selectedSource == HistorySourceFilter.LOCAL && onlineCount > 0 -> "没有本地阅读历史"
+            selectedSource == HistorySourceFilter.ONLINE && localCount > 0 -> "没有在线阅读历史"
+            else -> "还没有阅读历史"
+        }
+    val supporting =
+        when {
+            onlineFailed && localCount > 0 -> "本地历史仍然保留，可切换到“本地”查看。"
+            onlineFailed -> "在线历史暂时无法读取，请稍后重试。"
+            selectedSource == HistorySourceFilter.LOCAL && onlineCount > 0 ->
+                "当前只有在线阅读历史，切换到“全部”查看。"
+            selectedSource == HistorySourceFilter.ONLINE && localCount > 0 ->
+                "当前只有本地阅读历史，切换到“全部”查看。"
+            else -> "在书架打开漫画阅读后，记录会出现在这里。"
+        }
     Column(
         modifier = modifier.padding(32.dp),
         verticalArrangement = Arrangement.Center,
@@ -570,21 +624,74 @@ private fun HistoryEmpty(modifier: Modifier = Modifier) {
             painter = painterResource(R.drawable.ic_history),
             contentDescription = null,
             modifier = Modifier.size(48.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint =
+                if (onlineFailed) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            text = "还没有阅读历史",
+            text = title,
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "在书架打开漫画阅读后，记录会出现在这里。",
+            text = supporting,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
+        if (onlineFailed) {
+            Spacer(Modifier.height(16.dp))
+            FilledTonalButton(onClick = onRetryOnline) { Text("重试") }
+        }
+    }
+}
+
+@Composable
+private fun HistoryOnlineLoadingBanner() {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text(
+                text = "正在加载在线历史…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HistoryOnlineFailureBanner(onRetry: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "在线历史暂时无法读取，本地历史仍然保留。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRetry) { Text("重试") }
+        }
     }
 }
 

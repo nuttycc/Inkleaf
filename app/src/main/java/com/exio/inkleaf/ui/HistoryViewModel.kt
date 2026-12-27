@@ -61,6 +61,25 @@ enum class HistorySourceFilter {
     ONLINE,
 }
 
+internal sealed interface OnlineHistoryLoadState {
+    val sessions: List<OnlineHistorySessionUi>
+
+    data class Loading(override val sessions: List<OnlineHistorySessionUi> = emptyList()) :
+        OnlineHistoryLoadState
+
+    data class Ready(override val sessions: List<OnlineHistorySessionUi>) : OnlineHistoryLoadState
+
+    data class Failed(override val sessions: List<OnlineHistorySessionUi>) :
+        OnlineHistoryLoadState
+}
+
+internal data class HistoryTimelineState(
+    val items: List<HistoryListItem>,
+    val localCount: Int,
+    val onlineCount: Int,
+    val onlineState: OnlineHistoryLoadState,
+)
+
 data class HistorySessionUi(
     val id: String,
     val title: String,
@@ -102,7 +121,9 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     private val eventChannel = Channel<HistoryEvent>(Channel.BUFFERED)
     private val todayRefresh = MutableStateFlow(0)
     private val sourceFilter = MutableStateFlow(HistorySourceFilter.ALL)
-    private val onlineHistory = MutableStateFlow<List<OnlineHistorySessionUi>?>(null)
+    private val onlineHistory =
+        MutableStateFlow<OnlineHistoryLoadState>(OnlineHistoryLoadState.Loading())
+    private val onlineReload = MutableStateFlow(0)
     private var lastRefreshDate: LocalDate? = null
 
     /** Session id currently resolving for continue-reading; null when idle. */
@@ -117,39 +138,67 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
-            onlineRepository.revision.collectLatest {
+            onlineRepository.revision.combine(onlineReload) { _, _ -> Unit }.collectLatest {
+                val previous = onlineHistory.value.sessions
+                onlineHistory.value = OnlineHistoryLoadState.Loading(previous)
                 try {
-                    onlineHistory.value =
+                    val sessions =
                         withContext(Dispatchers.IO) {
-                            onlineRepository
-                                .list()
-                                .flatMap(OnlineComicRecord::toOnlineHistorySessions)
+                            onlineRepository.list().flatMap(OnlineComicRecord::toOnlineHistorySessions)
                         }
+                    onlineHistory.value = OnlineHistoryLoadState.Ready(sessions)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    eventChannel.send(HistoryEvent.Message("加载在线阅读历史失败"))
+                    // Keep the last readable snapshot. A malformed or temporarily unavailable
+                    // online store must not turn local history into a loading or empty state.
+                    onlineHistory.value = OnlineHistoryLoadState.Failed(previous)
                 }
             }
         }
     }
 
-    internal val timeline: StateFlow<List<HistoryListItem>?> =
+    internal val timeline: StateFlow<HistoryTimelineState> =
         combine(sessionRepo.recentHistory(), onlineHistory, sourceFilter, todayRefresh) {
                 local,
-                online,
+                onlineState,
                 filter,
                 _ ->
                 val today =
                     Instant.ofEpochMilli(clock.nowMillis())
                         .atZone(ZoneId.systemDefault())
                         .toLocalDate()
-                online?.let { buildHistoryTimeline(local, it, filter, today, Locale.getDefault()) }
+                HistoryTimelineState(
+                    items =
+                        buildHistoryTimeline(
+                            local,
+                            onlineState.sessions,
+                            filter,
+                            today,
+                            Locale.getDefault(),
+                        ),
+                    localCount = local.size,
+                    onlineCount = onlineState.sessions.size,
+                    onlineState = onlineState,
+                )
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5_000),
+                HistoryTimelineState(
+                    items = emptyList(),
+                    localCount = 0,
+                    onlineCount = 0,
+                    onlineState = OnlineHistoryLoadState.Loading(),
+                ),
+            )
 
     fun selectSource(filter: HistorySourceFilter) {
         sourceFilter.value = filter
+    }
+
+    fun retryOnlineHistory() {
+        onlineReload.value += 1
     }
 
     fun refreshDateLabels() {
