@@ -183,7 +183,10 @@ internal fun Modifier.readerTaps(
     val toggleControls by rememberUpdatedState(onToggleControls)
     val doubleTapSlop = ViewConfiguration.get(LocalContext.current).scaledDoubleTapSlop.toFloat()
     val page = pagerState.currentPage
-    return pointerInput(pagerState, page, chapterWindow, zoom, pageDirection, doubleTapSlop) {
+    // A page's zoom instance already identifies its revision. Preload status changes must
+    // not interrupt its taps. A boundary can gain a new destination under a held finger.
+    val boundaryWindow = if (zoom == null) chapterWindow else null
+    return pointerInput(pagerState, page, boundaryWindow, zoom, pageDirection, doubleTapSlop) {
         awaitEachGesture {
             var down = awaitFirstDown(requireUnconsumed = false)
             val viewport = size
