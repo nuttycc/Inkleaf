@@ -312,16 +312,24 @@ class ComicRepository(context: Context) {
                         check(match == null || match.id == target.id) { "所选文件已属于另一本漫画" }
                         target
                     }
+                val resolver = appContext.contentResolver
+                val grants = persistedReadGrants()
+                // A failed root scan records a folder issue without marking every book missing.
+                // A fresh direct grant cannot make the old tree-document URI readable again.
+                val lostGrant =
+                    existing?.sourceType == BookSourceType.EXTERNAL_ARCHIVE &&
+                        existing.readGrantUri() !in grants
                 val pageCount =
                     validateArchiveLink(
                         uri,
-                        existing?.takeIf { reconnectId != null || it.isMissing },
+                        existing?.takeIf { reconnectId != null || it.isMissing || lostGrant },
                     )
                 if (
                     existing?.inUserFolder == true &&
                         ComicIdentity.safKey(existing.uri.toUri()) == fileKey
                 ) {
                     // A grant for the picked URI does not restore access to the saved tree URI.
+                    check(existing.readGrantUri() in grants) { "请重新授权文件夹或选择恢复独立副本" }
                     val actual =
                         checkNotNull(archives.contentKey(existing)) { "无法访问原副本，请重新授权文件夹或选择恢复独立副本" }
                     check(
@@ -336,13 +344,9 @@ class ComicRepository(context: Context) {
                 check(existing == null || existing.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
                     "该位置曾保存过副本，请改用独立副本以核对内容"
                 }
-                val direct = reconnectId != null || existing?.folderId == null || existing.isMissing
-                val resolver = appContext.contentResolver
-                val acquire =
-                    direct &&
-                        resolver.persistedUriPermissions.none {
-                            it.uri == uri && it.isReadPermission
-                        }
+                val direct =
+                    reconnectId != null || existing?.folderId == null || existing.isMissing || lostGrant
+                val acquire = direct && uri !in grants
                 currentCoroutineContext().ensureActive()
                 withContext(NonCancellable) {
                     if (acquire)
@@ -466,6 +470,18 @@ class ComicRepository(context: Context) {
         } finally {
             book.close()
         }
+    }
+
+    private fun persistedReadGrants(): Set<Uri> =
+        appContext.contentResolver.persistedUriPermissions
+            .asSequence()
+            .filter { it.isReadPermission }
+            .map { it.uri }
+            .toSet()
+
+    private fun ComicEntity.readGrantUri(): Uri {
+        val document = uri.toUri()
+        return if (folderId != null || inUserFolder) document.archiveTree() else document
     }
 
     private fun releaseDocument(uri: Uri) {
@@ -1166,8 +1182,15 @@ class ComicRepository(context: Context) {
                 dao.standaloneArchives(BookSourceType.EXTERNAL_ARCHIVE, checkStandalone).filter {
                     it.uri.startsWith("content://") && !it.uri.contains("/tree/")
                 }
+            // A picker can temporarily make a revoked document readable until the task closes.
+            val grants =
+                if (links.isNotEmpty() || copies.any { it.inUserFolder })
+                    withContext(Dispatchers.IO) { persistedReadGrants() }
+                else emptySet()
             for (book in copies + links) {
-                val missing = !archiveReadable(book, verifyContent = book.isMissing)
+                val missing =
+                    (book.uri.startsWith("content://") && book.readGrantUri() !in grants) ||
+                        !archiveReadable(book, verifyContent = book.isMissing)
                 if (missing != book.isMissing) {
                     dao.setMissing(listOf(book.id), missing)
                     if (missing) markedMissing++ else restored++

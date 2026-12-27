@@ -157,6 +157,12 @@ internal class ArchiveStorage(private val context: Context) {
 
     data class CopyMatch(val comic: ComicEntity, val available: Boolean)
 
+    private fun hasReadGrant(root: Uri) =
+        resolver.persistedUriPermissions.any { it.uri == root && it.isReadPermission }
+
+    private fun hasDurableAccess(comic: ComicEntity) =
+        !comic.inUserFolder || hasReadGrant(comic.uri.toUri().archiveTree())
+
     /** Called under syncMutex. A provider's document ID alone is never proof of ownership. */
     suspend fun findCopy(
         digest: String,
@@ -167,7 +173,7 @@ internal class ArchiveStorage(private val context: Context) {
             if (preferred.archiveContentKey == digest) return verifyCopy(preferred, digest)
             // Pre-v22 conversions can only be identified while the original copy is readable.
             if (preferred.archiveContentKey == null && contentKey(preferred) == digest)
-                return CopyMatch(preferred, available = true)
+                return CopyMatch(preferred, available = hasDurableAccess(preferred))
         }
         if (!allowContentMatch) return null
         val existing =
@@ -183,7 +189,7 @@ internal class ArchiveStorage(private val context: Context) {
         }
         val actual = contentKey(comic)
         check(actual == null || actual == digest) { "《${comic.title}》的副本内容已变化，已保留原文件" }
-        return CopyMatch(comic, available = actual != null)
+        return CopyMatch(comic, available = actual != null && hasDurableAccess(comic))
     }
 
     /** Only files allocated by this operation may be removed if its database write fails. */
@@ -229,7 +235,7 @@ internal class ArchiveStorage(private val context: Context) {
             }
             // A picker can temporarily reopen a revoked tree. Do not retire a private copy on
             // the strength of that transient access, even if writing and verification succeeded.
-            check(resolver.persistedUriPermissions.any { it.uri == root && it.isReadPermission }) {
+            check(hasReadGrant(root)) {
                 "无法长期读取「$destination」，请在设置中重新授权文件夹"
             }
             return Published(file.uri.toString()) { file.delete() }
