@@ -99,13 +99,13 @@ interface ComicVolume {
     val supportsTargetedPageBitmap: Boolean
         get() = false
 
+    /** Vector pages can benefit from another render when the reader zooms in. */
+    val supportsZoomedPageBitmap: Boolean
+        get() = false
+
     /**
-     * 直接读取第 [globalPage] 页的位图，跳过 [loadPageBytes] 的"渲染→压缩→UI 再解码"往返。
-     *
-     * 默认返回 null：zip/cbz 走 [loadPageBytes] + Coil 解码即可（本来就是压缩图片字节， 不存在往返）；PdfComicVolume 覆盖此方法直接返回
-     * PdfiumCore 渲染好的 ImageBitmap， 省一次 PNG 压缩 + 一次解码，翻页更跟手。
-     *
-     * 返回 null 时调用方应 fallback 到 [loadPageBytes]。
+     * 按阅读视口直接返回位图。PDF 省去 PNG 往返，ZIP 和图册从流采样解码。
+     * 返回 null 时，前台可回退到 [loadPageBytes]；预取不做回退。
      */
     suspend fun loadPageBitmap(
         globalPage: Int,

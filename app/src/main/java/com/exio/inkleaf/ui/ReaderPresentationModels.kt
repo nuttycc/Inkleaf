@@ -131,6 +131,7 @@ internal data class ReaderWindowChapterContent(
 )
 
 internal data class ReaderPresentationFeatures(
+    val pageBitmaps: ReaderPageBitmaps? = null,
     val thumbnails: Map<Int, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
     val bookmarkPages: Set<Int> = emptySet(),
     val bookmarks: List<ReaderBookmarkItem> = emptyList(),

@@ -223,6 +223,7 @@ class PdfComicVolume(
      * 章节打不开时返回 null，调用方 fallback 到 [loadPageBytes] 会抛 ComicOpenException 给出清晰提示。
      */
     override val supportsTargetedPageBitmap: Boolean = true
+    override val supportsZoomedPageBitmap: Boolean = true
 
     override suspend fun loadPageBitmap(
         globalPage: Int,

@@ -199,7 +199,7 @@ class ComicRepository(context: Context) {
         // contiguous even when a removed file shares an old chapterIndex with a live file.
         if (comic.sourceType == BookSourceType.IMPORTED_ARCHIVE && !comic.inUserFolder) {
             val book = ComicBook.openOwned(archives.privateFile(comic.fileKey))
-            return ZipComicVolume(book, comic.title)
+            return ZipComicVolume(book, comic.title, appContext)
         }
         val chapters = db.chapterDao().getByComicId(comic.id)
         return if (comic.sourceType == BookSourceType.PDF_SERIES || chapters.isNotEmpty()) {
@@ -216,7 +216,7 @@ class ComicRepository(context: Context) {
         } else {
             val book =
                 ComicBook.open(appContext, comic.uri.toUri(), comic.id, comic.archiveContentKey)
-            ZipComicVolume(book, comic.title)
+            ZipComicVolume(book, comic.title, appContext)
         }
     }
 

@@ -38,7 +38,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,6 +79,8 @@ class ReaderViewModel(
     private val favoriteRepo = FavoriteRepository(app)
     private val sessionRepo = ReadingSessionRepository.getInstance(app)
     private val applicationScope = getApplication<InkleafApplication>().applicationScope
+    private val readerJob = viewModelScope.coroutineContext.job
+    internal val pageBitmaps = ReaderPageBitmaps(viewModelScope, comicId)
 
     var state by mutableStateOf<ReaderUiState>(ReaderUiState.Loading)
         private set
@@ -266,8 +270,10 @@ class ReaderViewModel(
         try {
             return withContext(Dispatchers.IO) { repo.openBook(comic).also { pending = it } }
         } catch (e: CancellationException) {
-            // onCleared cannot close a volume still in transit from IO to the main thread.
-            pending?.let { opened -> applicationScope.launch { opened.close() } }
+            // Keep in-transit cleanup inside readerJob, so preview deletion also waits for it.
+            pending?.let { opened ->
+                withContext(NonCancellable) { withContext(Dispatchers.IO) { opened.close() } }
+            }
             throw e
         }
     }
@@ -316,6 +322,7 @@ class ReaderViewModel(
         if (sessionEnded) return
         sessionEnded = true
         thumbnailPrewarmJob?.cancel()
+        pageBitmaps.close()
         detachProcessLifecycle()
         persistCurrentProgressInApplicationScope()
         sessionRecorder?.end(reason, null)
@@ -555,6 +562,7 @@ class ReaderViewModel(
 
     /** ViewModel 真正销毁时调用（返回书架弹出导航栈、或 App 退出）。 注意旋转屏幕不会走到这里——这正是资源不被重复释放/创建的关键。 */
     override fun onCleared() {
+        pageBitmaps.close()
         detachProcessLifecycle()
         // Unexpected disposal pauses the reading session; explicit Back already completed it.
         if (!sessionEnded) {
@@ -564,6 +572,9 @@ class ReaderViewModel(
         val closingVolume = volume
         volume = null
         applicationScope.launch {
+            // ViewModel cancellation doesn't wait for a blocking decode or thumbnail read. Keep
+            // both ZIP handles and the disk-cache pin alive until their IO blocks have unwound.
+            readerJob.join()
             closingVolume?.close()
             if (isPreview) ReaderCache.wipeBook(getApplication(), comicId)
         }

@@ -66,6 +66,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -112,6 +113,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.rememberAsyncImagePainter
@@ -129,7 +131,9 @@ import kotlin.math.roundToInt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -197,6 +201,7 @@ fun ReaderScreen(
         }
     val features =
         ReaderPresentationFeatures(
+            pageBitmaps = viewModel.pageBitmaps,
             thumbnails = viewModel.thumbnails,
             bookmarkPages = viewModel.bookmarkPages.keys.toSet(),
             bookmarks =
@@ -450,6 +455,13 @@ private fun ComicPager(
         }
     }
     val scope = rememberCoroutineScope()
+    val pageBitmaps = features.pageBitmaps
+    if (pageBitmaps != null) {
+        LifecycleStartEffect(pageBitmaps) {
+            pageBitmaps.setVisible(true)
+            onStopOrDispose { pageBitmaps.setVisible(false) }
+        }
+    }
     val currentWindowItem = pagerChapterWindow?.items?.getOrNull(pagerState.currentPage)
     val currentWindowPage =
         currentWindowItem as? ReaderChapterWindowItem.Page<ReaderWindowChapterContent>
@@ -705,7 +717,8 @@ private fun ComicPager(
     ) {
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 1,
+            // Local readers prefetch decoded pages without retaining off-screen compositions.
+            beyondViewportPageCount = if (pageBitmaps == null) 1 else 0,
             reverseLayout = readerPagerReverseLayout(settings.pageDirection),
             userScrollEnabled =
                 readerPagerUserScrollEnabled(
@@ -763,6 +776,18 @@ private fun ComicPager(
                         )
                 }
             } else {
+                // Pager can also precompose pages in the scroll direction. Don't let those start
+                // extra foreground decodes outside the reader's bounded prefetch window.
+                val viewport by remember(pagerState, page) {
+                    derivedStateOf {
+                        val layout = pagerState.layoutInfo
+                        val visible = pagerState.currentPage == page ||
+                            layout.visiblePagesInfo.any { it.index == page }
+                        layout.viewportSize.takeIf { visible }
+                    }
+                }
+                val initialSize =
+                    if (pageBitmaps == null) IntSize.Zero else viewport ?: return@HorizontalPager
                 val pageStateKey = PageIdentity.stateKey(volume, page)
                 ComicPage(
                     volume = volume,
@@ -771,6 +796,8 @@ private fun ComicPager(
                     pageStateKey = pageStateKey,
                     currentPageStateKey = currentPageStateKey,
                     cacheKeyPrefix = cacheKeyPrefix,
+                    pageBitmaps = pageBitmaps,
+                    initialViewportSize = initialSize,
                     thumbnail = features.thumbnails[page],
                     zoomToggleRequest = zoomToggleRequest,
                     zoomResetRequest = zoomResetRequest,
@@ -1716,12 +1743,14 @@ private fun ComicPage(
     onZoomChanged: (Boolean) -> Unit,
     onVolumeTaskStarted: (ComicVolume) -> Boolean,
     onVolumeTaskFinished: (ComicVolume) -> Unit,
+    pageBitmaps: ReaderPageBitmaps? = null,
+    initialViewportSize: IntSize = IntSize.Zero,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var scale by remember(pageStateKey) { mutableFloatStateOf(MIN_ZOOM_SCALE) }
     var offset by remember(pageStateKey) { mutableStateOf(Offset.Zero) }
-    var viewportSize by remember(pageStateKey) { mutableStateOf(IntSize.Zero) }
+    var viewportSize by remember(pageStateKey) { mutableStateOf(initialViewportSize) }
     var useZoomedPdfRender by remember(pageStateKey) { mutableStateOf(false) }
     var decodeRetryRequest by remember(pageStateKey) { mutableIntStateOf(0) }
     // 网络类失败的手动重试：点击错误页触发 produceState 重跑（滑走再滑回的显式替代）
@@ -1803,10 +1832,9 @@ private fun ComicPage(
         targetedPageRenderRequest(
             supportsTargetedPageBitmap = volume.supportsTargetedPageBitmap,
             viewportSize = viewportSize,
-            zoomed = useZoomedPdfRender && isCurrentPage,
+            zoomed = volume.supportsZoomedPageBitmap && useZoomedPdfRender && isCurrentPage,
         )
 
-    // Keep page loading on the ordinary PDF/ZIP/album renderer.
     val contentKeys =
         readerPageContentKeys(
             volumeToken = volume,
@@ -1815,13 +1843,26 @@ private fun ComicPage(
             pageRenderRequest = pageRenderRequest,
         )
     val content by
-        key(contentKeys.stateReset) {
+        key(contentKeys.stateReset, pageStateKey) {
             key(pageRetryRequest) {
+                // The pager already measured the previous page at this size. A hit can be drawn
+                // immediately, without a placeholder frame while waiting for onSizeChanged.
+                val cached = remember(pageBitmaps, pageRenderRequest) {
+                    if (pageBitmaps != null && pageRenderRequest != null) {
+                        pageBitmaps.cached(volume, page, pageStateKey, pageRenderRequest)?.let {
+                            PageContent.Bitmap(it, pageRenderRequest)
+                        }
+                    } else null
+                }
                 produceState<PageContent>(
-                    initialValue = PageContent.Loading,
+                    initialValue = cached ?: PageContent.Loading,
                     key1 = contentKeys.producerRestart,
                     key2 = decodeRetryRequest,
                 ) {
+                    if (cached != null) {
+                        value = cached
+                        return@produceState
+                    }
                     if (!onVolumeTaskStarted(volume)) {
                         // 卷已释放时重试必然复现，不提供重试入口
                         value =
@@ -1833,11 +1874,14 @@ private fun ComicPage(
                             if (volume.supportsTargetedPageBitmap && pageRenderRequest == null) {
                                 PageContent.Loading
                             } else {
-                                loadOriginalPageContent(volume, page, pageRenderRequest)
+                                loadOriginalPageContent(
+                                    volume, page, pageStateKey, pageRenderRequest, pageBitmaps,
+                                )
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
+                            currentCoroutineContext().ensureActive()
                             val error = if (e is ComicOpenException) e.toContentLoadError()
                                 else plainContentLoadError("本页无法打开")
                             PageContent.Error(error.recordFailure("Load page ${page + 1}", e))
@@ -1848,6 +1892,16 @@ private fun ComicPage(
             }
         }
 
+    if (
+        pageBitmaps != null && isCurrentPage && !useZoomedPdfRender &&
+            pageRenderRequest != null && (content as? PageContent.Bitmap)?.request == pageRenderRequest
+    ) {
+        LifecycleStartEffect(pageBitmaps, pageStateKey, pageRenderRequest) {
+            val job = pageBitmaps.prefetch(volume, page, pageRenderRequest)
+            onStopOrDispose { job.cancel() }
+        }
+    }
+
     Box(
         modifier =
             modifier.fillMaxSize().clipToBounds().onSizeChanged { size ->
@@ -1856,7 +1910,7 @@ private fun ComicPage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        var imageReady by remember(page, content) { mutableStateOf(false) }
+        var imageReady by remember(page, content) { mutableStateOf(content is PageContent.Bitmap) }
 
         Box(
             modifier =
@@ -1894,10 +1948,7 @@ private fun ComicPage(
 
             val pagePainter: Painter? =
                 when (val c = content) {
-                    is PageContent.Bitmap -> {
-                        LaunchedEffect(c.bitmap) { imageReady = true }
-                        remember(c.bitmap) { BitmapPainter(c.bitmap) }
-                    }
+                    is PageContent.Bitmap -> remember(c.bitmap) { BitmapPainter(c.bitmap) }
 
                     is PageContent.Bytes -> {
                         if (viewportSize == IntSize.Zero) {
@@ -2112,13 +2163,12 @@ internal fun targetedPageRenderRequest(
 }
 
 /**
- * 单页加载结果。优先走 [ComicVolume.loadPageBitmap]（PDF 直接返回渲染好的 ImageBitmap，跳过"渲染→PNG 压缩→Coil 解码"往返）；返回 null
- * 时 fallback 到 [ComicVolume.loadPageBytes]（zip/cbz 的压缩图片字节，交给 Coil 解码）。
+ * 本地正文直接显示位图；在线页面和不支持直接解码的来源保留字节加载和重试路径。
  */
 private sealed interface PageContent {
     data object Loading : PageContent
 
-    data class Bitmap(val bitmap: ImageBitmap) : PageContent
+    data class Bitmap(val bitmap: ImageBitmap, val request: PageRenderRequest?) : PageContent
 
     class Bytes(val bytes: ByteArray) : PageContent
 
@@ -2128,11 +2178,18 @@ private sealed interface PageContent {
 private suspend fun loadOriginalPageContent(
     volume: ComicVolume,
     page: Int,
-    pageRenderRequest: PageRenderRequest? = null,
+    pageStateKey: ReaderPageStateKey,
+    pageRenderRequest: PageRenderRequest?,
+    pageBitmaps: ReaderPageBitmaps?,
 ): PageContent {
-    val bitmap = volume.loadPageBitmap(page, pageRenderRequest)
+    val bitmap =
+        if (pageBitmaps != null && pageRenderRequest != null) {
+            pageBitmaps.load(volume, page, pageStateKey, pageRenderRequest)
+        } else {
+            volume.loadPageBitmap(page, pageRenderRequest)
+        }
     return if (bitmap != null) {
-        PageContent.Bitmap(bitmap)
+        PageContent.Bitmap(bitmap, pageRenderRequest)
     } else {
         PageContent.Bytes(volume.loadPageBytes(page))
     }

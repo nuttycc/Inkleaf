@@ -6,6 +6,7 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.InputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
@@ -24,9 +25,7 @@ class ComicOpenException(
 ) : Exception(message, cause)
 
 /**
- * 一本已打开的漫画。UI 层只通过 pageCount / loadPageBytes 访问， 完全不需要知道背后是 zip。
- *
- * 调用约定：close() 之后不可再调用 loadPageBytes。
+ * 一本已打开的漫画。所有读取任务结束后再关闭，关闭后不可继续读取。
  */
 class ComicBook
 private constructor(
@@ -48,12 +47,14 @@ private constructor(
     fun findPageByIdentity(pageIdentity: String): Int? =
         BookmarkPageIdentity.findZipPage(pageEntries, pageIdentity)
 
-    /** 读取第 index 页的原始图片字节（jpg/png/webp 压缩数据） */
-    suspend fun loadPageBytes(index: Int): ByteArray =
+    /** Keep the entry stream on IO and close it before dispatching the result to the caller. */
+    internal suspend fun <T> readPage(index: Int, read: suspend (InputStream) -> T): T =
         withContext(Dispatchers.IO) {
-            // ZipFile.getInputStream 内部有同步锁，相邻页并发预加载时自动串行，线程安全
-            zipFile.getInputStream(pageEntries[index]).use { it.readBytes() }
+            zipFile.getInputStream(pageEntries[index]).use { read(it) }
         }
+
+    /** 读取第 index 页的原始图片字节（导出、封面等使用） */
+    suspend fun loadPageBytes(index: Int): ByteArray = readPage(index) { it.readBytes() }
 
     /**
      * 缩略图专用读取通道（胶片导航条用）。

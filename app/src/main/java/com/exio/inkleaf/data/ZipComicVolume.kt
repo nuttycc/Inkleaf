@@ -1,11 +1,20 @@
 package com.exio.inkleaf.data
 
+import android.content.Context
+import androidx.compose.ui.graphics.ImageBitmap
+
 /**
  * 把现有的 zip/cbz 单文件漫画包装成 [ComicVolume]。
  *
  * 单文件漫画逻辑上只有一个章节，chapterIndex 固定为 0。
  */
-class ZipComicVolume(private val book: ComicBook, private val title: String) : ComicVolume {
+class ZipComicVolume(
+    private val book: ComicBook,
+    private val title: String,
+    context: Context,
+) : ComicVolume {
+    private val appContext = context.applicationContext
+
     internal val archiveFile
         get() = book.archiveFile
 
@@ -37,6 +46,16 @@ class ZipComicVolume(private val book: ComicBook, private val title: String) : C
 
     override suspend fun loadPageBytes(globalPage: Int): ByteArray =
         book.loadPageBytes(globalPage.coerceIn(0, book.pageCount - 1))
+
+    override val supportsTargetedPageBitmap: Boolean = true
+
+    override suspend fun loadPageBitmap(
+        globalPage: Int,
+        request: PageRenderRequest?,
+    ): ImageBitmap? {
+        if (request == null) return null
+        return book.readPage(globalPage) { decodePageStream(appContext, it, request) }
+    }
 
     override suspend fun loadThumbnailPageBytes(globalPage: Int): ByteArray =
         book.loadThumbnailPageBytes(globalPage.coerceIn(0, book.pageCount - 1))

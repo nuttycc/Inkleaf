@@ -16,7 +16,8 @@ class AlbumComicVolume(
     private val pages: List<AlbumPageEntity>,
     private val title: String,
 ) : ComicVolume {
-    private val filesDir = context.applicationContext.filesDir
+    private val appContext = context.applicationContext
+    private val filesDir = appContext.filesDir
 
     override val totalPageCount: Int = pages.size
     override val sourceRevision: String =
@@ -55,6 +56,18 @@ class AlbumComicVolume(
         withContext(Dispatchers.IO) {
             pageFile(globalPage).readBytes()
         }
+
+    override val supportsTargetedPageBitmap: Boolean = true
+
+    override suspend fun loadPageBitmap(
+        globalPage: Int,
+        request: PageRenderRequest?,
+    ): ImageBitmap? {
+        if (request == null) return null
+        return withContext(Dispatchers.IO) {
+            pageFile(globalPage).inputStream().use { decodePageStream(appContext, it, request) }
+        }
+    }
 
     override suspend fun loadThumbnailPageBytes(globalPage: Int): ByteArray =
         loadPageBytes(globalPage)
