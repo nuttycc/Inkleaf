@@ -39,6 +39,8 @@ internal class ReaderZoomState {
     // Composition only needs the threshold. The graphics layer reads the continuous values.
     val isZoomed by computedStateOf { scale > ZOOMED_THRESHOLD }
     var isMultiTouchGesture by mutableStateOf(false)
+    val blocksPaging: Boolean
+        get() = isZoomed || isMultiTouchGesture
 
     fun reset() {
         scale = MIN_ZOOM_SCALE

@@ -101,12 +101,6 @@ internal fun readerTransitionHeading(transition: ReaderChapterTransition): Strin
         else -> "上一章"
     }
 
-internal fun readerPagerUserScrollEnabled(
-    isTransitionPage: Boolean,
-    isZoomed: Boolean,
-    isMultiTouchGesture: Boolean,
-): Boolean = isTransitionPage || (!isZoomed && !isMultiTouchGesture)
-
 internal sealed interface ReaderPresentationState {
     data object Loading : ReaderPresentationState
 

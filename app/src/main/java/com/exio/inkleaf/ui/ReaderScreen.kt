@@ -482,7 +482,6 @@ private fun ComicPager(
         }
     // Only the current page owns a transform. Returning to a page never replays an old double tap.
     val zoom = remember(currentPageStateKey) { currentPageStateKey?.let { ReaderZoomState() } }
-    val isCurrentPageZoomed = zoom?.isZoomed == true
     var activePanel by remember { mutableStateOf<ReaderPanel?>(null) }
     var chapterLayoutVersion by remember(currentVolume) { mutableIntStateOf(0) }
     val volumeChapters by
@@ -652,12 +651,7 @@ private fun ComicPager(
             // Local readers prefetch decoded pages without retaining off-screen compositions.
             beyondViewportPageCount = if (pageBitmaps == null) 1 else 0,
             reverseLayout = readerPagerReverseLayout(settings.pageDirection),
-            userScrollEnabled =
-                readerPagerUserScrollEnabled(
-                    isTransitionPage = isTransitionPage,
-                    isZoomed = isCurrentPageZoomed,
-                    isMultiTouchGesture = zoom?.isMultiTouchGesture == true,
-                ),
+            userScrollEnabled = zoom?.blocksPaging != true,
             key = { page ->
                 pagerChapterWindow?.items?.getOrNull(page)?.saveablePagerKey() ?: "single:$page"
             },
@@ -788,7 +782,7 @@ private fun ComicPager(
         ReaderTopBar(
             visible = showControls,
             title = title,
-            isZoomed = !isTransitionPage && isCurrentPageZoomed,
+            isZoomed = zoom?.isZoomed == true,
             onBack = onBack,
             onResetZoom = { zoom?.reset() },
             onImport = actions.onImport,
