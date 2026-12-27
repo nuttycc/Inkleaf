@@ -45,21 +45,26 @@ interface ComicDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(comic: ComicEntity): Long
 
     @Query(
-        "UPDATE comics SET lastReadChapterIndex = :chapterIndex, lastReadPage = :page, lastReadAt = :time WHERE id = :id"
+        "UPDATE comics SET lastReadChapterIndex = :chapterIndex, lastReadPage = :page, lastReadPageId = :pageId, lastReadAt = :time WHERE id = :id"
     )
-    suspend fun updateProgress(id: Long, chapterIndex: Int, page: Int, time: Long)
+    suspend fun updateProgress(
+        id: Long,
+        chapterIndex: Int,
+        page: Int,
+        time: Long,
+        pageId: String? = null,
+    )
 
     @Query(
         "UPDATE comics SET lastReadChapterIndex = 0, lastReadPage = :page, lastReadPageId = :pageId, lastReadAt = :time WHERE id = :id"
     )
     suspend fun updateAlbumProgress(id: Long, page: Int, pageId: String?, time: Long)
 
-    /**
-     * 仅更新进度章节索引，不碰 lastReadPage / lastReadAt。 用于章节重排后把 [ComicEntity.lastReadChapterIndex]
-     * 重新指向同一章节的新位置—— 不能用 [updateProgress]，那会污染最近阅读时间。
-     */
-    @Query("UPDATE comics SET lastReadChapterIndex = :chapterIndex WHERE id = :id")
-    suspend fun updateLastReadChapterIndex(id: Long, chapterIndex: Int)
+    /** Preserve the last read time even when a scan must anchor a legacy position. */
+    @Query(
+        "UPDATE comics SET lastReadChapterIndex = :chapterIndex, lastReadPageId = :pageId WHERE id = :id"
+    )
+    suspend fun remapPdfProgress(id: Long, chapterIndex: Int, pageId: String)
 
     @Query("UPDATE comics SET groupId = :groupId WHERE id = :id")
     suspend fun updateGroup(id: Long, groupId: Long?)

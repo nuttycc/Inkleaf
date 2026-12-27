@@ -832,21 +832,38 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 rows.map { it.pendingChapter(local.id) }.also { chapterDao.insertAll(it) }
             } else existing
         if (incoming.lastReadAt <= local.lastReadAt) return true
-        val index =
-            if (rows.isEmpty() && chapters.isEmpty()) {
-                incoming.lastReadChapterIndex
+        val dao = db.comicDao()
+        if (rows.isEmpty() && chapters.isEmpty()) {
+            if (incoming.lastReadPageId != null) return false
+            dao.updateProgress(
+                local.id,
+                incoming.lastReadChapterIndex,
+                incoming.lastReadPage,
+                incoming.lastReadAt,
+            )
+            return true
+        }
+        val source =
+            if (incoming.lastReadPageId != null) {
+                val token =
+                    BookmarkPageIdentity.pdfChapterToken(incoming.lastReadPageId, incoming.lastReadPage)
+                        ?: return false
+                rows.singleOrNull { it.pageToken == token }
             } else {
-                // The backup device may have been missing this chapter while the local device
-                // has it. Prefer a readable source row at the old index, as ChapterSync does.
+                // Older backups only have the index. Keep the legacy readable-row preference.
                 val candidates = rows.filter { it.chapterIndex == incoming.lastReadChapterIndex }
-                val readable = candidates.filterNot { it.isMissing }
-                val source = readable.ifEmpty { candidates }.singleOrNull() ?: return false
-                chapters
-                    .singleOrNull { BookmarkPageIdentity.pdfToken(it) == source.pageToken }
-                    ?.takeUnless { it.wasMissingBeforeRestore }
-                    ?.chapterIndex ?: return false
-            }
-        db.comicDao().updateProgress(local.id, index, incoming.lastReadPage, incoming.lastReadAt)
+                candidates.filterNot { it.isMissing }.ifEmpty { candidates }.singleOrNull()
+            } ?: return false
+        val chapter =
+            chapters.singleOrNull { BookmarkPageIdentity.pdfToken(it) == source.pageToken }
+                ?.takeUnless { it.wasMissingBeforeRestore } ?: return false
+        dao.updateProgress(
+            local.id,
+            chapter.chapterIndex,
+            incoming.lastReadPage,
+            incoming.lastReadAt,
+            BookmarkPageIdentity.pdf(chapter, incoming.lastReadPage),
+        )
         return true
     }
 

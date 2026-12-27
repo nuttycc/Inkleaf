@@ -23,8 +23,8 @@ abstract class ChapterDao {
     )
     abstract suspend fun getReadableByComicId(comicId: Long): List<ChapterEntity>
 
-    @Query("SELECT * FROM chapters WHERE comicId = :comicId AND fileKey = :fileKey")
-    abstract suspend fun getByFileKey(comicId: Long, fileKey: String): ChapterEntity?
+    @Query("SELECT * FROM chapters WHERE comicId = :comicId AND id = :chapterId")
+    abstract suspend fun getById(comicId: Long, chapterId: Long): ChapterEntity?
 
     @Query("SELECT COUNT(*) FROM chapters WHERE comicId = :comicId")
     abstract suspend fun countByComicId(comicId: Long): Int

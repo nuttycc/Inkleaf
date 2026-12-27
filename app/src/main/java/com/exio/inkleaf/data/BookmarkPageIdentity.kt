@@ -1,6 +1,7 @@
 package com.exio.inkleaf.data
 
 import com.exio.inkleaf.data.db.ChapterEntity
+import com.exio.inkleaf.data.db.ComicEntity
 import java.util.zip.ZipEntry
 
 /**
@@ -8,6 +9,18 @@ import java.util.zip.ZipEntry
  */
 internal val ChapterEntity.wasMissingBeforeRestore: Boolean
     get() = isMissing && !fileKey.startsWith("restore:pdf:")
+
+/** Resolve before filtering missing rows: a live chapter can take over the old index. */
+internal fun ComicEntity.lastReadPdfChapter(chapters: List<ChapterEntity>): ChapterEntity? {
+    if (lastReadAt <= 0L || chapters.isEmpty()) return null
+    if (lastReadPageId != null) {
+        val token = BookmarkPageIdentity.pdfChapterToken(lastReadPageId, lastReadPage) ?: return null
+        return chapters.singleOrNull { BookmarkPageIdentity.pdfToken(it) == token }
+    }
+    // Legacy backups had only an index, including pending rows from an unlinked folder.
+    val candidates = chapters.filter { it.chapterIndex == lastReadChapterIndex }
+    return candidates.filterNot { it.wasMissingBeforeRestore }.ifEmpty { candidates }.singleOrNull()
+}
 
 /** Source-specific page identity tokens used by bookmarks and reader caches. */
 internal object BookmarkPageIdentity {
@@ -33,9 +46,14 @@ internal object BookmarkPageIdentity {
     fun pdf(chapterFileKey: String, pageIndex: Int): String =
         pdfPage(pdfToken(chapterFileKey), pageIndex)
 
+    fun pdfChapterToken(identity: String, pageIndex: Int): String? {
+        val prefix = "$PDF_PREFIX$pageIndex:"
+        return if (identity.startsWith(prefix)) identity.substring(prefix.length) else null
+    }
+
     private fun pdfPage(chapterToken: String, pageIndex: Int): String {
         require(pageIndex >= 0)
-        return "pdf-v1:$pageIndex:$chapterToken"
+        return "$PDF_PREFIX$pageIndex:$chapterToken"
     }
 
     fun pdfLocalPage(identity: String): Int? {

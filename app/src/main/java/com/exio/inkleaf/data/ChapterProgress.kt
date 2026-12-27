@@ -8,6 +8,6 @@ package com.exio.inkleaf.data
 data class ChapterProgress(
     val chapterIndex: Int,
     val pageIndex: Int,
-    /** A rescan may reorder PDFs between rendering a page and persisting its position. */
-    val chapterFileKey: String? = null,
+    /** A relink can change a PDF's file key or reuse its previous path before the write. */
+    val chapterId: Long? = null,
 )

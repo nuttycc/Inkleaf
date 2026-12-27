@@ -675,12 +675,18 @@ class ComicRepository(context: Context) {
             val pageId = db.albumPageDao().getIdByPosition(id, page)
             dao.updateAlbumProgress(id, page, pageId, System.currentTimeMillis())
         } else if (sourceType == BookSourceType.PDF_SERIES) {
-            val fileKey = progress.chapterFileKey ?: return
+            val chapterId = progress.chapterId ?: return
             db.withTransaction {
-                val chapter = db.chapterDao().getByFileKey(id, fileKey) ?: return@withTransaction
+                val chapter = db.chapterDao().getById(id, chapterId) ?: return@withTransaction
                 if (chapter.isMissing) return@withTransaction
                 if (chapter.isNew) db.chapterDao().markRead(chapter.id)
-                dao.updateProgress(id, chapter.chapterIndex, page, System.currentTimeMillis())
+                dao.updateProgress(
+                    id,
+                    chapter.chapterIndex,
+                    page,
+                    System.currentTimeMillis(),
+                    BookmarkPageIdentity.pdf(chapter, page),
+                )
             }
         } else {
             dao.updateProgress(id, progress.chapterIndex, page, System.currentTimeMillis())
@@ -1484,7 +1490,7 @@ class ComicRepository(context: Context) {
     ): Int {
         val chapterDao = db.chapterDao()
         val existing = chapterDao.getByComicId(comic.id)
-        val lastReadIndex = comic.lastReadChapterIndex.takeIf { comic.lastReadAt > 0 }
+        val lastRead = comic.lastReadPdfChapter(existing)
         val diff =
             ChapterSync.computeDiff(
                 existing = existing,
@@ -1493,19 +1499,32 @@ class ComicRepository(context: Context) {
                 titleOf = ::titleFromFileName,
                 completeScan = completeScan,
                 reconnect = reconnect,
-                lastReadChapterIndex = lastReadIndex,
+                lastReadChapterIndex =
+                    lastRead?.chapterIndex ?: comic.lastReadChapterIndex.takeIf { comic.lastReadAt > 0 },
             )
-        val newIndex = lastReadIndex?.let { ChapterSync.resolveChapterIndex(existing, diff, it) }
-        if (reconnect && existing.isNotEmpty() && lastReadIndex != null) {
-            check(newIndex != null) { "无法确定上次阅读的章节，已保留原关联" }
+        val newIndex = lastRead?.let { ChapterSync.resolveChapterIndex(it, diff) }
+        if (reconnect && existing.isNotEmpty() && comic.lastReadAt > 0) {
+            // A chapter already absent at backup time may still be absent. Keep its identity
+            // pending without preventing the user from linking the rest of the series.
+            check(newIndex != null || lastRead?.wasMissingBeforeRestore == true) {
+                "无法确定上次阅读的章节，已保留原关联"
+            }
         }
         chapterDao.applyDiff(diff)
         if (existing.isNotEmpty() && diff.addedCount > 0) {
             dao.markUpdated(comic.id, System.currentTimeMillis())
         }
 
-        if (newIndex != null && newIndex != lastReadIndex) {
-            dao.updateLastReadChapterIndex(comic.id, newIndex)
+        // Anchor legacy progress even on the very scan that first loses this chapter.
+        if (lastRead != null) {
+            val index = newIndex ?: comic.lastReadChapterIndex
+            if (comic.lastReadPageId == null || index != comic.lastReadChapterIndex) {
+                dao.remapPdfProgress(
+                    comic.id,
+                    index,
+                    BookmarkPageIdentity.pdf(lastRead, comic.lastReadPage),
+                )
+            }
         }
 
         return diff.addedCount

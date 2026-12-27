@@ -256,25 +256,11 @@ object ChapterSync {
     private fun metadataChanged(previous: Long?, scanned: Long?): Boolean =
         previous != null && scanned != null && previous != scanned
 
-    /**
-     * 计算章节重排后，旧阅读进度索引 [ComicEntity.lastReadChapterIndex] 应映射到的新索引。
-     *
-     * 可读章节优先。若旧索引只剩一个缺失章节，必须在本次扫描中确认它已恢复。
-     * 返回 null 表示无法确定原章节（含缺失或有歧义），索引未变时返回原索引。
-     *
-     * 这覆盖"中间插章"和"删中间章"场景：用户读到第 3 章，前面插入新章后 第 3 章变成第 4 章，重映射让进度继续指向同一章节内容，而不是错位到 新插入的章节。
-     */
-    fun resolveChapterIndex(
-        existing: List<ChapterEntity>,
-        diff: ChapterDiff,
-        oldChapterIndex: Int,
-    ): Int? {
-        val candidates = existing.filter { it.chapterIndex == oldChapterIndex }
-        val readable = candidates.filterNot { it.wasMissingBeforeRestore }
-        val chapter = readable.ifEmpty { candidates }.singleOrNull() ?: return null
+    /** A missing chapter has no readable index until it returns. */
+    fun resolveChapterIndex(chapter: ChapterEntity, diff: ChapterDiff): Int? {
         if (chapter.isMissing && chapter.id !in diff.toRestore) return null
         if (chapter.id in diff.toMarkMissing) return null
-        return diff.toUpdate.find { it.id == chapter.id }?.chapterIndex ?: oldChapterIndex
+        return diff.toUpdate.find { it.id == chapter.id }?.chapterIndex ?: chapter.chapterIndex
     }
 }
 
