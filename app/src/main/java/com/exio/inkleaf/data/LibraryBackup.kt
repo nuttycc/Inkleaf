@@ -235,8 +235,15 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         "备份过大，请先单独导出部分副本"
                     }
                     check(files.none { it.length == 0L }) { "有副本或收藏图片缺失，未能创建完整备份" }
+                    val destinationKey = ComicIdentity.safKey(uri)
+                    val sources = files.asSequence().mapNotNull { it.archive }.filter { it.inUserFolder }
+                    check(sources.none { ComicIdentity.safKey(it.uri.toUri()) == destinationKey }) {
+                        "备份位置与原副本相同，请选择其他位置"
+                    }
+                    resolver.checkPickedExport(uri)
                     val output = checkNotNull(resolver.openOutputStream(uri, "wt")) { "无法写入所选位置" }
                     ZipOutputStream(output.buffered()).use { zip ->
+                        currentCoroutineContext().ensureActive()
                         zip.putNextEntry(ZipEntry(MANIFEST))
                         zip.write(metadata)
                         zip.closeEntry()
@@ -266,6 +273,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                             remaining -= bytes
                             zip.closeEntry()
                         }
+                        currentCoroutineContext().ensureActive()
                         zip.putNextEntry(ZipEntry("complete"))
                         zip.closeEntry()
                     }

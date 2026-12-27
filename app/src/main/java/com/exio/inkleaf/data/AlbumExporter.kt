@@ -3,8 +3,6 @@ package com.exio.inkleaf.data
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import com.exio.inkleaf.data.db.AlbumPageEntity
 import com.exio.inkleaf.data.db.AppDatabase
@@ -20,6 +18,7 @@ import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -29,21 +28,18 @@ class AlbumExporter(context: Context) {
     private val comicDao = database.comicDao()
     private val albumPageDao = database.albumPageDao()
 
-    suspend fun exportToUri(comicId: Long, uri: Uri) {
-        try {
-            albumFileMutex.withLock {
-                withContext(Dispatchers.IO) {
-                    val album = loadAlbum(comicId)
-                    appContext.contentResolver.openOutputStream(uri)?.use { output ->
-                        writeCbz(output, album.title, album.coverPageId, album.pages, ::openPage)
-                    } ?: throw IOException("无法打开导出文件")
+    internal suspend fun exportTo(comicId: Long, destination: CbzDestination) =
+        albumFileMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val album = loadAlbum(comicId)
+                destination.write(appContext.contentResolver) { output ->
+                    writeCbz(output, album.title, album.coverPageId, album.pages) { page ->
+                        coroutineContext.ensureActive()
+                        openPage(page)
+                    }
                 }
             }
-        } catch (error: Throwable) {
-            runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, uri) }
-            throw error
         }
-    }
 
     suspend fun createShareIntent(comicId: Long): Intent = albumFileMutex.withLock {
         withContext(Dispatchers.IO) {

@@ -15,6 +15,7 @@ import com.exio.inkleaf.InkleafApplication
 import com.exio.inkleaf.data.AddFolderOutcome
 import com.exio.inkleaf.data.AddSeriesFolderOutcome
 import com.exio.inkleaf.data.AlbumExporter
+import com.exio.inkleaf.data.CbzDestination
 import com.exio.inkleaf.data.ComicRepository
 import com.exio.inkleaf.data.CoverAspect
 import com.exio.inkleaf.data.CoverCrop
@@ -528,10 +529,10 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         }
     }
 
-    private suspend fun writeCopy(comic: ComicEntity, uri: Uri) {
+    private suspend fun writeCopy(comic: ComicEntity, destination: CbzDestination) {
         if (comic.sourceType == BookSourceType.CREATED_ALBUM)
-            return albumExporter.exportToUri(comic.id, uri)
-        repo.archives.exportCopy(comic, uri)
+            return albumExporter.exportTo(comic.id, destination)
+        repo.archives.exportCopy(comic, destination)
     }
 
     fun exportCopies(tree: Uri) = manage {
@@ -541,10 +542,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         var firstFailure: String? = null
         for (comic in list) {
             try {
-                val file =
-                    directory.createFile(AlbumExporter.CBZ_MIME_TYPE, fileNameForTitle(comic.title))
-                        ?: error("无法创建导出文件")
-                writeCopy(comic, file.uri)
+                writeCopy(comic, CbzDestination.InFolder(directory, fileNameForTitle(comic.title)))
                 count++
             } catch (e: CancellationException) {
                 throw e
@@ -600,7 +598,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
             viewModelScope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        writeCopy(checkNotNull(repo.getComic(comicId)), uri)
+                        writeCopy(checkNotNull(repo.getComic(comicId)), CbzDestination.Picked(uri))
                     }
                     showMessage("已保存《$title》")
                 } catch (e: CancellationException) {
