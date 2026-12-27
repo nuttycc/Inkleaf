@@ -45,7 +45,7 @@ object ReaderCache {
         maintenanceScope.launch {
             for (context in budgetRequests) {
                 try {
-                    enforceBudget(context, keep = null)
+                    enforceBudget(context)
                     // The dedicated online-thumbnail cap stays enforced through the conflated
                     // pipeline instead of the thumbnail write path, so eviction never runs
                     // while onlineThumbnailWriteMutex is held.
@@ -328,7 +328,7 @@ object ReaderCache {
     }
 
     /** Evicts the oldest unprotected reader-cache entries until the unified budget is met. */
-    suspend fun enforceBudget(context: Context, keep: File?) {
+    suspend fun enforceBudget(context: Context) {
         budgetEnforcementMutex.withLock {
             val budget = CacheSettingsRepository(context).limit.first().bytes(context)
             withContext(Dispatchers.IO) {
@@ -337,13 +337,11 @@ object ReaderCache {
 
                 val pageCache = onlinePageCache(context)
                 val thumbsRoot = File(context.cacheDir, THUMBS_DIR)
-                val protectedComicIds =
-                    synchronized(openBookCounts) { openBookCounts.keys.toMutableSet() }
-                keep?.cachedComicId()?.let(protectedComicIds::add)
+                val protectedComicIds = synchronized(openBookCounts) { openBookCounts.keys.toSet() }
                 val candidates =
                     buildList {
                         for (file in booksDir(context).listFiles().orEmpty()) {
-                            if (!file.isFile || file == keep || file.name.endsWith(".tmp")) continue
+                            if (!file.isFile || file.name.endsWith(".tmp")) continue
                             val comicId = file.cachedComicId()
                             if (comicId != null && comicId in protectedComicIds) continue
                             add(EvictionEntry(file, comicId, isLocalCopy = true))

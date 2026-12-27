@@ -150,7 +150,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun setCacheLimit(limit: CacheLimit) {
         viewModelScope.launch {
             cacheRepo.setLimit(limit)
-            ReaderCache.enforceBudget(getApplication(), keep = null)
+            ReaderCache.enforceBudget(getApplication())
             updateCacheUsage()
         }
     }

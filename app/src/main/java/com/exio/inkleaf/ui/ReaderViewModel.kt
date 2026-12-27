@@ -81,7 +81,7 @@ class ReaderViewModel(
     private val sessionRepo = ReadingSessionRepository.getInstance(app)
     private val applicationScope = getApplication<InkleafApplication>().applicationScope
     private val readerJob = viewModelScope.coroutineContext.job
-    internal val pageBitmaps = ReaderPageBitmaps(viewModelScope, comicId)
+    internal val pageBitmaps = ReaderPageBitmaps(viewModelScope)
 
     var state by mutableStateOf<ReaderUiState>(ReaderUiState.Loading)
         private set

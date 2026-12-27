@@ -20,9 +20,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** One local reader. All bookkeeping runs on Main; volumes perform the actual reads on IO. */
-internal class ReaderPageBitmaps(private val scope: CoroutineScope, private val comicId: Long) {
+internal class ReaderPageBitmaps(private val scope: CoroutineScope) {
     private data class Key(
-        val comicId: Long,
         val volume: ComicVolume,
         val page: Int,
         val identity: ReaderPageStateKey,
@@ -70,7 +69,7 @@ internal class ReaderPageBitmaps(private val scope: CoroutineScope, private val 
         page: Int,
         identity: ReaderPageStateKey,
         request: PageRenderRequest,
-    ): ImageBitmap? = cache.get(Key(comicId, volume, page, identity, request))
+    ): ImageBitmap? = cache.get(Key(volume, page, identity, request))
 
     private fun startLoad(key: Key): Load {
         val result = scope.async {
@@ -98,7 +97,7 @@ internal class ReaderPageBitmaps(private val scope: CoroutineScope, private val 
                 if (neighbor !in 0 until volume.totalPageCount) continue
                 try {
                     val identity = PageIdentity.stateKey(volume, neighbor)
-                    val key = Key(comicId, volume, neighbor, identity, request)
+                    val key = Key(volume, neighbor, identity, request)
                     val bitmap = load(key, prefetchBudget = remaining) ?: continue
                     remaining -= bitmap.asAndroidBitmap().allocationByteCount
                 } catch (e: CancellationException) {
@@ -117,7 +116,7 @@ internal class ReaderPageBitmaps(private val scope: CoroutineScope, private val 
         page: Int,
         identity: ReaderPageStateKey,
         request: PageRenderRequest,
-    ): ImageBitmap? = load(Key(comicId, volume, page, identity, request))
+    ): ImageBitmap? = load(Key(volume, page, identity, request))
 
     private suspend fun load(key: Key, prefetchBudget: Int? = null): ImageBitmap? {
         currentCoroutineContext().ensureActive()
