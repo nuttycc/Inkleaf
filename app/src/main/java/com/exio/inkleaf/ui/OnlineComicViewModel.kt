@@ -143,6 +143,7 @@ internal class OnlineComicViewModel(
     private var bookmarkMutationVersion = 0
     private var pendingBookmark: Boolean? = null
     private var persistedBookmarkState = false
+    private var observedBookmarkRevision: Int? = null
     private var refreshJob: Job? = null
     private var comicActionJob: Job? = null
     private var favoriteJob: Job? = null
@@ -228,6 +229,7 @@ internal class OnlineComicViewModel(
                 if (_favoriteSheet.value?.fromShelf == true) dismissFavoriteSheet()
             }
             persistedBookmarkState = bookmarked
+            observedBookmarkRevision = revision
             _state.value =
                 _state.value.copy(
                     isBookmarked = pendingBookmark ?: bookmarked,
@@ -383,13 +385,14 @@ internal class OnlineComicViewModel(
                 } else null
             if (version != bookmarkMutationVersion || expected != session.value) return
             application.sourceActionRunner.run(pluginId, add, sourceId, folder?.id, expected) {
-                version == bookmarkMutationVersion && expected == session.value
+                stillOnShelf(expected, version)
             }
             if (version != bookmarkMutationVersion || expected != session.value) return
             _actionFeedback.value = OnlineComicActionFeedback("已加入书架并收藏到网站", false)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             if (version != bookmarkMutationVersion) return
             val current = session.value
             _actionFeedback.value =
@@ -400,6 +403,21 @@ internal class OnlineComicViewModel(
                     else -> OnlineComicActionFeedback("已加入书架，网站收藏失败", true, offerFavorite = true)
                 }
         }
+    }
+
+    // A removal can already be on disk while the revision collector is still reading it.
+    private suspend fun stillOnShelf(expected: PluginSessionState, version: Int): Boolean {
+        if (version != bookmarkMutationVersion || expected != session.value) return false
+        val shelf = application.onlineContentRepository
+        val revision = shelf.revision.value
+        if (observedBookmarkRevision == revision) return persistedBookmarkState
+        val record = withContext(Dispatchers.IO) { shelf.get(pluginId, sourceId) }
+        if (version != bookmarkMutationVersion || expected != session.value) return false
+        val latest = shelf.revision.value
+        if (observedBookmarkRevision == latest) return persistedBookmarkState
+        // Offer a retry instead of repeatedly reading storage under the source action lock.
+        check(revision == latest) { "书架已变更，请重试" }
+        return record?.references?.contains(OnlineUserReference.BOOKMARK) == true
     }
 
     fun dismissFavoriteSheet() {
@@ -462,6 +480,7 @@ internal class OnlineComicViewModel(
                             folder?.id,
                             sheet.session,
                         )
+                    ensureActive()
                     if (sheet.session != session.value) return@launch
                     _favoriteSheet.value = null
                     val feedback =
@@ -500,6 +519,7 @@ internal class OnlineComicViewModel(
                             sourceId,
                             sheet.session,
                         )
+                    ensureActive()
                     if (sheet.session == session.value) publishFavoriteOptions(result)
                 } catch (error: CancellationException) {
                     throw error
