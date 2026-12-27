@@ -712,22 +712,24 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 }
                 snapshot.history.forEach { row ->
                     ReadingSessionMapping.toCompleted(row)
-                    if (db.readingSessionDao().getById(row.id) == null)
-                        db.readingSessionDao()
-                            .insert(
-                                row.copy(
-                                    comicFileKey =
-                                        local[row.comicFileKey]?.fileKey ?: row.comicFileKey
-                                )
-                            )
+                    if (db.readingSessionDao().getById(row.id) == null) {
+                        // Deleted albums leave history behind. Their row IDs are device-local.
+                        val key =
+                            local[row.comicFileKey]?.fileKey
+                                ?: if (row.comicFileKey.startsWith("album:"))
+                                    "restore:session:${row.id}"
+                                else row.comicFileKey
+                        db.readingSessionDao().insert(row.copy(comicFileKey = key))
+                    }
                 }
                 snapshot.favorites.forEachIndexed { index, favorite ->
                     val comic = local[favorite.sourceFileKey]
-                    val key = comic?.fileKey ?: favorite.sourceFileKey
                     val page =
                         albumPositions[favorite.sourceFileKey]?.get(favorite.pageIndex)
                             ?: favorite.pageIndex
                     require(page >= 0)
+                    val key =
+                        comic?.fileKey ?: unlinkedFavoriteKey(favorite) ?: return@forEachIndexed
                     if (db.favoriteDao().getBySourcePage(key, page) == null) {
                         require(extension.matches(favorite.imagePath))
                         val target =
@@ -788,6 +790,21 @@ internal class LibraryBackup(private val app: InkleafApplication) {
             if (recovered.isNotEmpty()) append("；${recovered.size} 本无法访问的副本已恢复到应用内，原文件未改动")
             if (skippedProgress > 0) append("；$skippedProgress 本 PDF 无法核对章节，已保留本机进度")
         }
+    }
+
+    /** Isolate deleted albums from reused row IDs. Return null for an existing original snapshot. */
+    private suspend fun unlinkedFavoriteKey(favorite: FavoritePageEntity): String? {
+        // The prefix survives re-export. Check the original key as well when returning home.
+        val prefix = "restore:favorite:${favorite.addedAt}:"
+        val original = favorite.sourceFileKey.removePrefix(prefix)
+        if (!original.startsWith("album:")) return favorite.sourceFileKey
+        val previous = db.favoriteDao().getBySourcePage(original, favorite.pageIndex)
+        if (
+            previous != null &&
+                previous.addedAt == favorite.addedAt &&
+                previous.sourceTitle == favorite.sourceTitle
+        ) return null
+        return "$prefix$original"
     }
 
     /**
