@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import androidx.room.withTransaction
@@ -49,25 +50,44 @@ internal class ArchiveStorage(private val context: Context) {
     private val flags =
         Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
+    // DocumentFile.canWrite also accepts a directory that can only be deleted.
+    private fun canCreateFiles(directory: Uri): Boolean {
+        val capabilities =
+            resolver.query(directory, arrayOf(Document.COLUMN_FLAGS), null, null, null)?.use {
+                if (!it.moveToFirst()) return@use 0
+                it.getInt(it.getColumnIndexOrThrow(Document.COLUMN_FLAGS))
+            } ?: 0
+        return capabilities and Document.FLAG_DIR_SUPPORTS_CREATE != 0
+    }
+
+    private fun saveDestination(uri: Uri?, name: String?) =
+        prefs.edit().putString("tree", uri?.toString()).putString("name", name).commit()
+
     suspend fun select(uri: Uri?) =
         withContext(Dispatchers.IO) {
             ComicRepository.syncMutex.withLock {
                 val old = tree
+                val oldName = prefs.getString("name", null)
                 val name =
                     uri?.let {
                         val dir = DocumentFile.fromTreeUri(context, it)
-                        check(dir != null && dir.isDirectory && dir.canRead() && dir.canWrite()) {
-                            "无法读写此文件夹，请选择其他位置"
+                        check(
+                            dir != null && dir.isDirectory && dir.canRead() && canCreateFiles(dir.uri)
+                        ) {
+                            "此文件夹不支持读取或创建文件，请选择其他位置"
                         }
                         resolver.takePersistableUriPermission(it, flags)
                         dir.name ?: it.lastPathSegment ?: "自选文件夹"
                     }
-                check(
-                    prefs.edit().putString("tree", uri?.toString()).putString("name", name).commit()
-                ) {
-                    "无法保存目录设置"
+                withContext(NonCancellable) {
+                    if (!saveDestination(uri, name)) {
+                        // SharedPreferences updates memory before reporting a failed disk write.
+                        saveDestination(old, oldName)
+                        if (uri != null && uri != old) releaseIfUnused(uri)
+                        error("无法保存目录设置")
+                    }
+                    if (old != null && old != uri) releaseIfUnused(old)
                 }
-                if (old != null && old != uri) releaseIfUnused(old)
             }
         }
 
@@ -207,6 +227,11 @@ internal class ArchiveStorage(private val context: Context) {
             check(resolver.openInputStream(file.uri)?.use { archiveKey(it) } == digest) {
                 "写入后校验失败，已保留原文件"
             }
+            // A picker can temporarily reopen a revoked tree. Do not retire a private copy on
+            // the strength of that transient access, even if writing and verification succeeded.
+            check(resolver.persistedUriPermissions.any { it.uri == root && it.isReadPermission }) {
+                "无法长期读取「$destination」，请在设置中重新授权文件夹"
+            }
             return Published(file.uri.toString()) { file.delete() }
         } catch (e: Throwable) {
             file.delete()
@@ -223,6 +248,10 @@ internal class ArchiveStorage(private val context: Context) {
                 val pending =
                     all.filter { if (root == null) it.inUserFolder else !inTree(it, root) }
                 if (pending.isEmpty()) return@withLock "没有需要迁移的独立副本"
+                // Finish each tree's permission cleanup with its last book. A cancelled batch may
+                // never visit this tree again, because subsequent migrations skip completed books.
+                val lastByTree =
+                    pending.asSequence().filter { it.inUserFolder }.associateBy { it.uri.toUri().archiveTree() }
                 var moved = 0
                 var retained = 0
                 val errors = mutableListOf<String>()
@@ -243,7 +272,7 @@ internal class ArchiveStorage(private val context: Context) {
                             "副本内容已变化"
                         }
                         ComicBook.openOwned(source).close()
-                        val saved = publish(source, comic.title, comic.fileKey, digest)
+                        val saved = publish(source, comic.title, comic.fileKey, digest, root)
                         withContext(NonCancellable) {
                             try {
                                 db.withTransaction {
@@ -260,7 +289,10 @@ internal class ArchiveStorage(private val context: Context) {
                                 throw e
                             }
                             moved++
-                            if (!comic.inUserFolder && !source.delete()) retained++
+                            if (comic.inUserFolder) {
+                                val previous = comic.uri.toUri().archiveTree()
+                                if (lastByTree[previous]?.id == comic.id) releaseIfUnused(previous)
+                            } else if (!source.delete()) retained++
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -271,11 +303,6 @@ internal class ArchiveStorage(private val context: Context) {
                         staged.delete()
                     }
                 }
-                pending
-                    .filter { it.inUserFolder }
-                    .map { it.uri.toUri().archiveTree() }
-                    .distinct()
-                    .forEach { releaseIfUnused(it) }
                 buildString {
                     append("已迁移 $moved / ${pending.size} 本到「$destination」。")
                     if (retained > 0) append("$retained 个应用内旧文件未能清理。")
