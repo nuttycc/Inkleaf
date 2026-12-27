@@ -23,13 +23,6 @@
 - [书签提示](app/src/main/java/com/exio/inkleaf/ui/SavedScreen.kt#L713)和[收藏提示](app/src/main/java/com/exio/inkleaf/ui/FavoritesScreen.kt#L133)仍引用旧位置或旧名称。[底栏](app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt#L1340)现在分别进入[书签](app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt#L94)和[工具](app/src/main/java/com/exio/inkleaf/ui/ReaderToolsPanel.kt#L43)。
 - **建议与验收**：两处提示分别指向“书签 → 标记当前页”和“工具 → 收藏图片”。在可标记的本地与在线正文逐字核对；首次添加和已有书签时都要能跟着提示找到动作。预览限制见 UI-002。
 
-### UI-003 · 历史筛选无匹配时提示没有任何记录
-
-**P2 · 反馈 · 源码**　只有本地记录 → 历史 → 在线，仍显示“还没有阅读历史”，容易误以为记录丢失。反向筛选同样适用。
-
-- [时间线](app/src/main/java/com/exio/inkleaf/ui/HistoryViewModel.kt#L386)先按来源筛选。[历史页](app/src/main/java/com/exio/inkleaf/ui/HistoryScreen.kt#L176)把所有空结果交给同一个[首次使用提示](app/src/main/java/com/exio/inkleaf/ui/HistoryScreen.kt#L577)。可对照[书架筛选无结果](app/src/main/java/com/exio/inkleaf/ui/ShelfScreen.kt#L481)。
-- **建议与验收**：选中单一来源时明确“还没有在线阅读记录”或“还没有本地阅读记录”。切回“全部”能看到原记录；所有记录确实为空时保留首次阅读指引。
-
 ### UI-004 · 阅读失败时，返回按钮写死了目的地
 
 **P2 · 导航 · 源码**　从历史或已保存直达阅读器，打开书或章节失败。[本地](app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt#L271)写“返回书架”，[在线](app/src/main/java/com/exio/inkleaf/ui/OnlineReaderScreen.kt#L93)写“返回漫画”。这些入口可以绕过书架或漫画详情。
@@ -44,6 +37,13 @@
 - **建议与验收**：作为只读信息展示，不暗示能跳转或筛选。检查有状态、仅有标签、长标签和无标签四种内容；确认读屏不再提示可点击，简介展开和章节选择仍可操作。若未来有源支持按标签检索，再按能力提供动作。
 
 ## 待验证
+
+### UI-003 · 历史筛选无匹配时提示没有任何记录
+
+**P2 · 反馈 · 源码修复后待设备验证**　只有本地记录 → 历史 → 在线，原先显示“还没有阅读历史”，容易误以为记录丢失。反向筛选同样适用。
+
+- [时间线](app/src/main/java/com/exio/inkleaf/ui/HistoryViewModel.kt#L421)现在分别合并本地与在线记录并保留在线加载状态。[历史页](app/src/main/java/com/exio/inkleaf/ui/HistoryScreen.kt#L184)区分加载、错误、筛选无匹配和真正无历史；错误时提供重试并保留可用记录。
+- **设备验收**：仅有本地记录时选择“在线”，仅有在线记录时选择“本地”，确认提示说明当前来源；切回“全部”能看到原记录。在线历史加载中、失败、重试成功，以及删除/清空后快速切换筛选，确认本地历史不被隐藏、旧在线记录不重新出现；全部记录为空时保留首次阅读指引。
 
 ### UI-002 · 临时预览引导添加书签，却没有添加动作
 

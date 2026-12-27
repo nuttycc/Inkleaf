@@ -124,6 +124,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     private val onlineHistory =
         MutableStateFlow<OnlineHistoryLoadState>(OnlineHistoryLoadState.Loading())
     private val onlineReload = MutableStateFlow(0)
+    private var onlineMutationGeneration = 0L
     private var lastRefreshDate: LocalDate? = null
 
     /** Session id currently resolving for continue-reading; null when idle. */
@@ -139,6 +140,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             onlineRepository.revision.combine(onlineReload) { _, _ -> Unit }.collectLatest {
+                val loadGeneration = onlineMutationGeneration
                 val previous = onlineHistory.value.sessions
                 onlineHistory.value = OnlineHistoryLoadState.Loading(previous)
                 try {
@@ -146,10 +148,12 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                         withContext(Dispatchers.IO) {
                             onlineRepository.list().flatMap(OnlineComicRecord::toOnlineHistorySessions)
                         }
+                    if (loadGeneration != onlineMutationGeneration) return@collectLatest
                     onlineHistory.value = OnlineHistoryLoadState.Ready(sessions)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
+                    if (loadGeneration != onlineMutationGeneration) return@collectLatest
                     // Keep the last readable snapshot. A malformed or temporarily unavailable
                     // online store must not turn local history into a loading or empty state.
                     onlineHistory.value = OnlineHistoryLoadState.Failed(previous)
@@ -329,6 +333,10 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     )
                 }
+                onlineMutationGeneration += 1
+                updateOnlineHistorySnapshot { sessions ->
+                    sessions.filterNot { it.key == session.key }
+                }
                 eventChannel.send(HistoryEvent.OnlineSessionDeleted(session.stored))
             } catch (error: CancellationException) {
                 throw error
@@ -363,6 +371,8 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 withContext(Dispatchers.IO) { onlineRepository.clearReadingSessions() }
+                onlineMutationGeneration += 1
+                updateOnlineHistorySnapshot { emptyList() }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -398,6 +408,19 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
         resolveJob?.cancel()
         resolveJob = null
         resolvingSessionId = null
+    }
+
+    private fun updateOnlineHistorySnapshot(
+        transform: (List<OnlineHistorySessionUi>) -> List<OnlineHistorySessionUi>
+    ) {
+        val current = onlineHistory.value
+        val sessions = transform(current.sessions)
+        onlineHistory.value =
+            when (current) {
+                is OnlineHistoryLoadState.Loading -> current.copy(sessions = sessions)
+                is OnlineHistoryLoadState.Ready -> current.copy(sessions = sessions)
+                is OnlineHistoryLoadState.Failed -> current.copy(sessions = sessions)
+            }
     }
 }
 
