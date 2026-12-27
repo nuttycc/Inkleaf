@@ -23,6 +23,7 @@ import com.exio.inkleaf.data.ComicOpenException
 import com.exio.inkleaf.data.ComicRepository
 import com.exio.inkleaf.data.ComicVolume
 import com.exio.inkleaf.data.FavoriteRepository
+import com.exio.inkleaf.data.PdfComicVolume
 import com.exio.inkleaf.data.ReaderCache
 import com.exio.inkleaf.data.ReadingPositionSnapshot
 import com.exio.inkleaf.data.ReadingSessionComicRef
@@ -33,6 +34,7 @@ import com.exio.inkleaf.data.db.BookmarkEntity
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.FavoritePageEntity
 import com.exio.inkleaf.data.galleryDisplayName
+import com.exio.inkleaf.data.lastReadPdfChapter
 import com.exio.inkleaf.data.saveImageBytesToGallery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -191,14 +193,17 @@ class ReaderViewModel(
                     val opened = openVolume(comic)
                     volume = opened
                     val persistedPage =
-                        comic
-                            .takeIf { it.lastReadAt > 0L }
-                            ?.let {
-                                opened.chapterPageToGlobal(
-                                    it.lastReadChapterIndex,
-                                    it.lastReadPage,
-                                )
+                        when {
+                            comic.lastReadAt <= 0L -> null
+                            opened is PdfComicVolume -> withContext(Dispatchers.IO) {
+                                val chapter = comic.lastReadPdfChapter(opened.chapters)
+                                if (chapter == null || chapter.isMissing) return@withContext null
+                                val index = opened.chapters.indexOf(chapter)
+                                if (opened.chapterPageCount(index) <= 0) return@withContext null
+                                opened.chapterPageToGlobal(index, comic.lastReadPage)
                             }
+                            else -> opened.chapterPageToGlobal(comic.lastReadChapterIndex, comic.lastReadPage)
+                        }
                     val explicitPage =
                         if (initialPageIdentity == null ||
                             (resumeFromPersistedPosition && persistedPage != null)
@@ -210,6 +215,9 @@ class ReaderViewModel(
                                 throw ComicOpenException("无法读取所选章节，请检查文件和访问权限")
                             page
                         }
+                    if (comic.lastReadAt > 0L && persistedPage == null && explicitPage == null) {
+                        throw ComicOpenException("上次阅读的章节暂不可用，请从书架目录选择其他章节")
+                    }
                     val startPage =
                         ReaderProgressRestorePolicy.pageIndex(
                             resumeFromPersistedPosition = resumeFromPersistedPosition,

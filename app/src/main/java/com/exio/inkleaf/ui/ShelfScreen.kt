@@ -518,6 +518,7 @@ fun ShelfScreen(
                                         ComicCard(
                                             comic = entry.comic,
                                             progress = entry.progress,
+                                            missingPosition = entry.missingPosition,
                                             newChapterCount = entry.newChapterCount,
                                             nextUpdate = entry.nextUpdate,
                                             aspect = layout.aspect.ratio,
@@ -527,7 +528,8 @@ fun ShelfScreen(
                                                 when {
                                                     entry.comic.isMissing ->
                                                         pendingAction = entry.comic
-                                                    entry.readAt == 0L && entry.chapters.size > 1 ->
+                                                    entry.missingPosition ||
+                                                        (entry.readAt == 0L && entry.chapters.size > 1) ->
                                                         directoryId = entry.comic.id
                                                     else -> onOpenComic(entry.comic.id, null)
                                                 }
@@ -1650,6 +1652,7 @@ private fun ComicCard(
     library: Boolean,
     comic: ComicEntity,
     progress: ShelfProgress?,
+    missingPosition: Boolean,
     newChapterCount: Int,
     nextUpdate: ChapterEntity?,
     aspect: Float,
@@ -1750,6 +1753,8 @@ private fun ComicCard(
                             comic.appOwned -> "应用内保存"
                             else -> "原文件"
                         }
+                } else if (missingPosition) {
+                    "上次阅读的章节暂不可用"
                 } else if (comic.sourceType == BookSourceType.PDF_SERIES && comic.lastReadAt > 0) {
                     "第 ${comic.lastReadChapterIndex + 1} 章 · 第 ${comic.lastReadPage + 1} 页"
                 } else if (progress != null) {

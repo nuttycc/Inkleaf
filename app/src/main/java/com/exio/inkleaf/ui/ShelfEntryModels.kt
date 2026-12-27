@@ -8,6 +8,7 @@ import com.exio.inkleaf.data.db.ChapterEntity
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.db.OnlineComicGroupEntity
+import com.exio.inkleaf.data.lastReadPdfChapter
 import com.exio.inkleaf.plugin.ChapterSummary
 import com.exio.inkleaf.plugin.OnlineComicRecord
 import com.exio.inkleaf.plugin.OnlineUserReference
@@ -29,13 +30,13 @@ internal sealed interface ShelfEntry {
         override val title = comic.title
         override val sortTimeMs = maxOf(comic.lastReadAt, comic.addedAt)
         override val onShelf = comic.onShelf
-        val progress = if (comic.lastReadAt == 0L) null else wholeComicProgress(comic, chapters)
-        val currentChapter =
-            if (comic.lastReadAt == 0L) null
-            else
-                chapters.firstOrNull {
-                    !it.isMissing && it.chapterIndex == comic.lastReadChapterIndex
-                }
+        val currentChapter = comic.lastReadPdfChapter(chapters)?.takeUnless { it.isMissing }
+        val missingPosition =
+            comic.sourceType == BookSourceType.PDF_SERIES &&
+                comic.lastReadAt > 0 && currentChapter == null
+        val progress =
+            if (comic.lastReadAt == 0L || missingPosition) null
+            else wholeComicProgress(comic, chapters, currentChapter)
         val newChapterCount = chapters.count { it.isNew && !it.isMissing }
         val nextUpdate =
             if (comic.isMissing) null
@@ -279,7 +280,11 @@ internal fun withOnlineGroupCounts(
     }
 }
 
-internal fun wholeComicProgress(comic: ComicEntity, chapters: List<ChapterEntity>): ShelfProgress? {
+private fun wholeComicProgress(
+    comic: ComicEntity,
+    chapters: List<ChapterEntity>,
+    currentChapter: ChapterEntity?,
+): ShelfProgress? {
     if (comic.pageCount <= 0) return null
     if (chapters.isEmpty()) {
         return ShelfProgress(
@@ -287,12 +292,11 @@ internal fun wholeComicProgress(comic: ComicEntity, chapters: List<ChapterEntity
             totalPages = comic.pageCount,
         )
     }
-    val currentOffset =
-        chapters.indexOfFirst { !it.isMissing && it.chapterIndex == comic.lastReadChapterIndex }
+    if (currentChapter == null) return null
+    val currentOffset = chapters.indexOf(currentChapter)
     if (currentOffset < 0) return null
     val preceding = chapters.take(currentOffset)
     if (preceding.any { !it.isMissing && it.pageCount <= 0 }) return null
-    val currentChapter = chapters[currentOffset]
     val currentChapterPages = currentChapter.pageCount
     if (currentChapterPages <= 0) return null
     val current =
