@@ -1226,10 +1226,13 @@ class ComicRepository(context: Context) {
             // 目录里有、库里没有 → 新书入库
             val knownComics = getComicsByFileKeys(diff.newFiles.map { it.fileKey })
             for (known in knownComics) {
-                if (known.isMissing && known.sourceType == BookSourceType.EXTERNAL_ARCHIVE) {
-                    dao.reconnect(known.id, folder.id, scannedByKey.getValue(known.fileKey).uri)
-                    restored++
-                }
+                if (!known.isMissing || known.sourceType != BookSourceType.EXTERNAL_ARCHIVE) continue
+                // Manual relinking keeps the old fileKey for history. Only a backup placeholder
+                // has no current document to compare with the scanned SAF identity.
+                val placeholder = known.folderId == null && known.uri.startsWith("inkleaf://restore/")
+                if (!placeholder && ComicIdentity.safKey(known.uri.toUri()) != known.fileKey) continue
+                dao.reconnect(known.id, folder.id, scannedByKey.getValue(known.fileKey).uri)
+                restored++
             }
             val knownKeys = knownComics.mapTo(mutableSetOf()) { it.fileKey }
             if (diff.newFiles.size > knownKeys.size) {
