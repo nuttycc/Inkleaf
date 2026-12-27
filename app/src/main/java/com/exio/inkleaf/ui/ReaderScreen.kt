@@ -1772,11 +1772,14 @@ private fun ComicPage(
             modifier =
                 Modifier.fillMaxSize()
                     // Keep pointer coordinates in viewport pixels, outside the scaled layer.
+                    // Retain Compose's Ctrl+wheel and trackpad support. readerPanZoom owns
+                    // pressed-pointer pans and consumes pinches before transformable on Main.
                     .transformable(
                         state = transformState,
-                        canPan = { zoom?.isZoomed == true },
+                        canPan = { false },
                         enabled = isCurrentPage,
                     )
+                    .readerPanZoom(zoom)
                     .graphicsLayer {
                         scaleX = zoom?.scale ?: 1f
                         scaleY = scaleX
