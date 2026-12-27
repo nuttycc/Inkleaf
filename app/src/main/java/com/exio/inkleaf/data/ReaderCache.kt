@@ -3,6 +3,7 @@ package com.exio.inkleaf.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
 import com.exio.inkleaf.replaceFileAtomically
 import java.io.Closeable
 import java.io.File
@@ -165,23 +166,25 @@ object ReaderCache {
             ReaderPageCacheKey.thumbnailFileName(page, pageIdentity),
         )
 
-    /** 读某页缩略图的磁盘缓存；从未落盘过返回 null。RGB_565：缩略图无透明需求、内存减半 */
+    /** Older thumbnails and those written by the bookmarks screen can exceed the cell bounds. */
     suspend fun readThumbnail(
         context: Context,
         comicId: Long,
         page: Int,
-        pageIdentity: String? = null,
-    ): Bitmap? =
+        pageIdentity: String?,
+        targetWidth: Int,
+    ): ImageBitmap? =
         withContext(Dispatchers.IO) {
             val file = thumbFile(context, comicId, page, pageIdentity)
-            if (file.exists()) {
-                BitmapFactory.decodeFile(
-                    file.absolutePath,
-                    BitmapFactory.Options().apply {
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                    },
-                )
-            } else {
+            if (!file.isFile) return@withContext null
+            try {
+                file.inputStream().use {
+                    decodePageStream(context, it, thumbnailRenderRequest(targetWidth), allowRgb565 = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A damaged or concurrently evicted thumbnail can be rebuilt from the volume.
                 null
             }
         }

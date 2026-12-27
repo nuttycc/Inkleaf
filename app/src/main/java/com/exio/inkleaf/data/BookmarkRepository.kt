@@ -3,7 +3,6 @@ package com.exio.inkleaf.data
 import android.content.Context
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.room.withTransaction
 import com.exio.inkleaf.data.db.AppDatabase
 import com.exio.inkleaf.data.db.BookSourceType
@@ -164,10 +163,9 @@ class BookmarkRepository(
                     comicId = bookmark.comicId,
                     page = page,
                     pageIdentity = currentIdentity,
+                    targetWidth = BOOKMARK_THUMBNAIL_WIDTH,
                 )
-                ?.let {
-                    return it.asImageBitmap()
-                }
+                ?.let { return it }
 
             val rendered = volume.renderThumbnail(page, BOOKMARK_THUMBNAIL_WIDTH) ?: return null
             ReaderCache.writeThumbnail(
@@ -178,6 +176,8 @@ class BookmarkRepository(
                 bitmap = rendered.asAndroidBitmap(),
             )
             rendered
+        } catch (_: OutOfMemoryError) {
+            null
         } finally {
             volume.close()
         }

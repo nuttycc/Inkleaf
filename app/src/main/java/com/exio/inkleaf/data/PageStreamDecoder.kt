@@ -22,6 +22,7 @@ internal suspend fun decodePageStream(
     context: Context,
     input: InputStream,
     request: PageRenderRequest,
+    allowRgb565: Boolean = false,
 ): ImageBitmap {
     val width = minOf(request.maxWidthPx, request.maxDimensionPx)
     val height = minOf(request.maxHeightPx, request.maxDimensionPx)
@@ -36,6 +37,7 @@ internal suspend fun decodePageStream(
                 ),
             scale = Scale.FIT,
             allowInexactSize = true,
+            allowRgb565 = allowRgb565,
         )
     return ImageSource(input.source().buffer(), context).use { source ->
         val drawable = BitmapFactoryDecoder(source, options).decode().drawable

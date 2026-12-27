@@ -10,7 +10,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -551,14 +550,12 @@ class ReaderViewModel(
             val app = getApplication<Application>()
             val pageIdentity = opened.pageIdentity(page)
 
-            // 一级：磁盘缓存（上次开书时落盘的小 JPEG，读取+解码不到 1ms 级）
-            val fromDisk = ReaderCache.readThumbnail(app, comicId, page, pageIdentity)
+            val fromDisk = ReaderCache.readThumbnail(app, comicId, page, pageIdentity, THUMB_TARGET_WIDTH)
             if (fromDisk != null) {
-                thumbnails[page] = fromDisk.asImageBitmap()
+                thumbnails[page] = fromDisk
                 return
             }
 
-            // 图册可直接采样文件；ZIP 和 PDF 读取字节后在调用方解码，需避开主线程。
             val rendered =
                 withContext(thumbnailDecodeDispatcher) {
                     opened.renderThumbnail(page, THUMB_TARGET_WIDTH)
@@ -573,6 +570,8 @@ class ReaderViewModel(
             )
         } catch (e: CancellationException) {
             throw e
+        } catch (_: OutOfMemoryError) {
+            thumbnails.clear()
         } catch (_: Exception) {
             // 单页缩略图失败只影响胶片上一个格子，静默跳过；
             // 不缓存失败结果，下次该格子可见时会自动重试
