@@ -31,7 +31,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.exio.inkleaf.InkleafApplication
@@ -56,12 +58,14 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
     ViewModel() {
     private val repository = app.websiteFavorites
     private var job: Job? = null
+    private var loadedGeneration by mutableStateOf<Long?>(null)
     private var cursor by mutableStateOf<String?>(null)
     var account by mutableStateOf<PluginSessionState?>(null)
     var preferences by mutableStateOf(FavoritePreferences())
     var folders by mutableStateOf(emptyList<PluginFilterOption>())
     var folder by mutableStateOf(allFavorites)
-    var folderReady by mutableStateOf(false)
+    val folderReady
+        get() = loadedGeneration != null
     var comics by mutableStateOf(emptyList<ComicSummary>())
     var onShelf by mutableStateOf(emptySet<String>())
     var shelfReadFailed by mutableStateOf(false)
@@ -82,7 +86,7 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                 preferences = FavoritePreferences()
                 folders = emptyList()
                 folder = allFavorites
-                folderReady = false
+                loadedGeneration = null
                 canChooseDefault = false
                 comics = emptyList()
                 selection = emptySet()
@@ -136,10 +140,20 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
             }
     }
 
+    fun refreshIfInvalidated() {
+        // A favorite action in details invalidates the source's pages, including our cursor.
+        val generation = loadedGeneration ?: return
+        if (generation == app.pluginBrowseRepository.cacheGeneration(id)) return
+        viewModelScope.launch {
+            job?.join()
+            if (generation == loadedGeneration) load(folder)
+        }
+    }
+
     fun load(target: PluginFilterOption, append: Boolean = false) = perform { session ->
         if (!append) {
             folder = target
-            folderReady = false
+            loadedGeneration = null
             cursor = null
             comics = emptyList()
             selection = emptySet()
@@ -163,7 +177,7 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                 error("收藏夹已失效，请刷新全部收藏或选择其他收藏夹")
             }
             folder = current
-            folderReady = true
+            loadedGeneration = app.pluginBrowseRepository.cacheGeneration(id)
         } else if (target.id.isNotEmpty() && page.folders.isNotEmpty()) {
             check(page.folders.any { it.id == target.id }) { "收藏夹已变更，请刷新" }
         }
@@ -221,6 +235,7 @@ internal fun WebsiteFavoritesScreen(
     val app = LocalContext.current.applicationContext as InkleafApplication
     val model: WebsiteFavoritesModel =
         viewModel(key = pluginId) { WebsiteFavoritesModel(app, pluginId) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.refreshIfInvalidated() }
     val messages = remember { SnackbarHostState() }
     val session = model.account
     var confirmAll by remember(session, model.folder) { mutableStateOf(false) }
