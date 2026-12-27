@@ -131,6 +131,8 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    // A failed IO operation can still resume after the account collector cancels it.
+                    if (session != account) return@launch
                     error =
                         if (e is IllegalStateException) e.message ?: "收藏夹已变更"
                         else e.toContentLoadError().message

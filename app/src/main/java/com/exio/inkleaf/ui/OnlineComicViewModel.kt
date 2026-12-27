@@ -28,6 +28,8 @@ import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -324,6 +326,8 @@ internal class OnlineComicViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (sheet.session != session.value) return
             _actionFeedback.value = OnlineComicActionFeedback("漫画已保存，但未能记住收藏偏好", true)
         }
     }
@@ -454,6 +458,7 @@ internal class OnlineComicViewModel(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    ensureActive()
                     if (sheet.session == session.value) publishFavoriteFailure(error)
                 }
             }
@@ -483,6 +488,7 @@ internal class OnlineComicViewModel(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    ensureActive()
                     if (sheet.session == session.value) publishFavoriteFailure(error)
                 }
             }
