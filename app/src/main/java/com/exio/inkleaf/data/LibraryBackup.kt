@@ -811,15 +811,14 @@ internal class LibraryBackup(private val app: InkleafApplication) {
             if (rows.isEmpty() && chapters.isEmpty()) {
                 incoming.lastReadChapterIndex
             } else {
-                val source =
-                    rows.singleOrNull {
-                        !it.isMissing && it.chapterIndex == incoming.lastReadChapterIndex
-                    } ?: return false
+                // The backup device may have been missing this chapter while the local device
+                // has it. Prefer a readable source row at the old index, as ChapterSync does.
+                val candidates = rows.filter { it.chapterIndex == incoming.lastReadChapterIndex }
+                val readable = candidates.filterNot { it.isMissing }
+                val source = readable.ifEmpty { candidates }.singleOrNull() ?: return false
                 chapters
-                    .singleOrNull {
-                        !it.wasMissingBeforeRestore &&
-                            BookmarkPageIdentity.pdfToken(it) == source.pageToken
-                    }
+                    .singleOrNull { BookmarkPageIdentity.pdfToken(it) == source.pageToken }
+                    ?.takeUnless { it.wasMissingBeforeRestore }
                     ?.chapterIndex ?: return false
             }
         db.comicDao().updateProgress(local.id, index, incoming.lastReadPage, incoming.lastReadAt)
