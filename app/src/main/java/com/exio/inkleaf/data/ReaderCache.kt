@@ -35,7 +35,13 @@ object ReaderCache {
     private val onlineThumbnailWriteMutex = Mutex()
     private val onlineThumbnailGeneration = AtomicLong()
     private val onlinePageCacheLock = Any()
-    private val openBookCounts = mutableMapOf<Long, Int>()
+
+    private class OpenBook {
+        var readers = 0
+        val opening = Mutex()
+    }
+
+    private val openBooks = mutableMapOf<Long, OpenBook>()
     private val budgetEnforcementMutex = Mutex()
     private val maintenanceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val budgetRequests = Channel<Context>(Channel.CONFLATED)
@@ -102,41 +108,47 @@ object ReaderCache {
 
     fun booksDir(context: Context): File = File(context.cacheDir, BOOKS_DIR).apply { mkdirs() }
 
-    /** Pin all revisions and shared thumbnails before checking whether the ZIP already exists. */
-    internal fun pinBook(context: Context, comicId: Long): Closeable {
+    /** Serialize cache rebuilds per book. A successful open keeps the pin until both ZIPs close. */
+    internal suspend fun openPinnedBook(
+        context: Context,
+        comicId: Long,
+        open: suspend (Closeable) -> ComicBook,
+    ): ComicBook {
         val appContext = context.applicationContext
-        synchronized(openBookCounts) {
-            openBookCounts[comicId] = (openBookCounts[comicId] ?: 0) + 1
-        }
-        val released = AtomicBoolean()
-        return Closeable {
-            if (!released.compareAndSet(false, true)) return@Closeable
-            synchronized(openBookCounts) {
-                val count = openBookCounts.getValue(comicId)
-                if (count > 1) {
-                    openBookCounts[comicId] = count - 1
-                    return@Closeable
-                }
-                openBookCounts.remove(comicId)
+        val book =
+            synchronized(openBooks) {
+                openBooks.getOrPut(comicId) { OpenBook() }.also { it.readers++ }
             }
-            // A book can exceed the budget on its own. Retry once the last reader lets go.
-            scheduleBudgetEnforcement(appContext)
+        val released = AtomicBoolean()
+        val pin =
+            Closeable {
+                if (!released.compareAndSet(false, true)) return@Closeable
+                synchronized(openBooks) {
+                    book.readers--
+                    if (book.readers > 0) return@Closeable
+                    openBooks.remove(comicId)
+                }
+                // A book can exceed the budget on its own. Retry after the last reader closes.
+                scheduleBudgetEnforcement(appContext)
+            }
+        try {
+            return book.opening.withLock { open(pin) }
+        } catch (error: Throwable) {
+            pin.close()
+            throw error
         }
     }
 
-    /** Never reuse an unverified link cache for a converted copy with identical size and mtime. */
+    /** An in-flight open of an old link can finish after a relink invalidates its cache. */
     fun cachedZipFile(
         context: Context,
         comicId: Long,
         sourceSize: Long,
         sourceMtime: Long,
-        expectedContentKey: String? = null,
+        sourceKey: String,
     ): File {
-        val tag =
-            expectedContentKey
-                ?.let { "-${ReaderPageCacheKey.sourceRevision(listOf(it))}" }
-                .orEmpty()
-        return File(booksDir(context), "$comicId-$sourceSize-$sourceMtime$tag.zip")
+        val tag = ReaderPageCacheKey.sourceRevision(listOf(sourceKey))
+        return File(booksDir(context), "$comicId-$sourceSize-$sourceMtime-$tag.zip")
     }
 
     fun thumbsDir(context: Context, comicId: Long): File =
@@ -337,7 +349,7 @@ object ReaderCache {
 
                 val pageCache = onlinePageCache(context)
                 val thumbsRoot = File(context.cacheDir, THUMBS_DIR)
-                val protectedComicIds = synchronized(openBookCounts) { openBookCounts.keys.toSet() }
+                val protectedComicIds = synchronized(openBooks) { openBooks.keys.toSet() }
                 val candidates =
                     buildList {
                         for (file in booksDir(context).listFiles().orEmpty()) {
@@ -401,8 +413,8 @@ object ReaderCache {
     private fun deleteIfIdle(file: File, comicId: Long?): Boolean {
         if (comicId == null) return file.delete()
         // A reader may have opened since candidate selection. Never hold this lock for a tree walk.
-        return synchronized(openBookCounts) {
-            comicId !in openBookCounts && file.delete()
+        return synchronized(openBooks) {
+            comicId !in openBooks && file.delete()
         }
     }
 

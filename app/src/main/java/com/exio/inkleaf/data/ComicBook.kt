@@ -83,19 +83,23 @@ private constructor(
          * 为什么需要本地副本？SAF 给的流不支持 seek（跳跃读取），而翻页 需要随机访问任意一页。ZipFile 读取 zip 末尾的目录区后可以 O(1)
          * 定位任意条目，但它只接受真实文件路径。
          *
-         * 副本按书持久化（文件名内嵌原文件"大小+修改时间"作为校验键）： 键命中直接复用、整个复制阶段被跳过，重开同一本书近乎瞬时； 原文件被替换则键失配，作废旧副本和缩略图后重新复制。
+         * 副本按书持久化，校验键包含来源、大小和修改时间。命中时直接复用，失配则作废旧副本和缩略图后重新复制。
          */
         suspend fun open(
             context: Context,
             uri: Uri,
             comicId: Long,
             expectedContentKey: String? = null,
-        ): ComicBook {
+        ): ComicBook = openOnIo {
+            ReaderCache.openPinnedBook(context, comicId) { pin ->
+                openCached(context, uri, comicId, expectedContentKey, pin)
+            }
+        }
+
+        private suspend fun openOnIo(open: suspend () -> ComicBook): ComicBook {
             var opened: ComicBook? = null
             try {
-                return withContext(Dispatchers.IO) {
-                    openCached(context, uri, comicId, expectedContentKey).also { opened = it }
-                }
+                return withContext(Dispatchers.IO) { open().also { opened = it } }
             } catch (e: CancellationException) {
                 // Dispatch back to the caller can be cancelled after both ZIPs have opened.
                 opened?.close()
@@ -108,8 +112,8 @@ private constructor(
             uri: Uri,
             comicId: Long,
             expectedContentKey: String?,
+            pin: Closeable,
         ): ComicBook {
-            val pin = ReaderCache.pinBook(context, comicId)
             try {
                 // 查不到元数据（个别 provider）时 size=0，视为不可校验，每次重新复制。
                 val doc = DocumentFile.fromSingleUri(context, uri)
@@ -121,7 +125,7 @@ private constructor(
                         comicId,
                         sourceSize,
                         sourceMtime,
-                        expectedContentKey,
+                        expectedContentKey ?: "uri:$uri",
                     )
                 val reused = comicId > 0 && sourceSize > 0 && cacheFile.exists()
                 if (!reused) {
@@ -141,24 +145,19 @@ private constructor(
                     }
                 return createFromZip(zipFile, sourceSize, sourceMtime, pin)
             } catch (e: Throwable) {
-                try {
-                    if (e !is CancellationException) ReaderCache.wipeBook(context, comicId)
-                } finally {
-                    pin.close()
-                }
+                if (e !is CancellationException) ReaderCache.wipeBook(context, comicId)
                 throw asComicOpenException(e)
             }
         }
 
-        suspend fun openOwned(file: File): ComicBook =
-            withContext(Dispatchers.IO) {
-                try {
-                    if (!file.isFile) throw FileNotFoundException(file.absolutePath)
-                    createFromZip(ZipFile(file), file.length(), file.lastModified())
-                } catch (e: Throwable) {
-                    throw asComicOpenException(e)
-                }
+        suspend fun openOwned(file: File): ComicBook = openOnIo {
+            try {
+                if (!file.isFile) throw FileNotFoundException(file.absolutePath)
+                createFromZip(ZipFile(file), file.length(), file.lastModified())
+            } catch (e: Throwable) {
+                throw asComicOpenException(e)
             }
+        }
 
         private fun createFromZip(
             zipFile: ZipFile,
