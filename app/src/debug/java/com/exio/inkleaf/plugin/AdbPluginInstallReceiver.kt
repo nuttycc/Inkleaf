@@ -92,7 +92,10 @@ class AdbPluginInstallReceiver : BroadcastReceiver() {
             installed?.state?.versions.orEmpty()
                 .mapNotNull { PluginVersion.parse(it.version) as? PluginVersion.Calendar }
                 .maxOrNull()
-        return "READY|${latest ?: ""}"
+        // Both script generations advance the numeric sequence, even after a local build.
+        val debug = intent.getStringExtra(EXTRA_VERSION_FORMAT) == "debug"
+        val status = if (debug) "READY_DEBUG" else "READY"
+        return "$status|${latest?.baseVersion ?: ""}"
     }
 
     private suspend fun install(
@@ -151,6 +154,7 @@ class AdbPluginInstallReceiver : BroadcastReceiver() {
         const val EXTRA_PAYLOAD = "payload"
         const val EXTRA_EXPECTED_PLUGIN_ID = "expectedPluginId"
         const val EXTRA_EXPECTED_VERSION = "expectedVersion"
+        const val EXTRA_VERSION_FORMAT = "versionFormat"
 
         const val OPERATION_BEGIN = "begin"
         const val OPERATION_APPEND = "append"

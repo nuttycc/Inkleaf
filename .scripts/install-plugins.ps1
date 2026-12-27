@@ -180,14 +180,16 @@ function Install-PluginPackage(
 ) {
     $common = @('--es', 'session', [guid]::NewGuid().ToString('N'))
     $ready = Send-InstallBroadcast $Adb $Device $PackageId ($common + @(
-        '--es', 'operation', 'begin', '--es', 'expectedPluginId', $Plugin.Id
+        '--es', 'operation', 'begin', '--es', 'expectedPluginId', $Plugin.Id,
+        '--es', 'versionFormat', 'debug'
     ))
-    # Older receivers only understand SemVer and return a plain READY.
-    if ($ready -cmatch '\AREADY\|(?<latest>[^|]*)\z') {
+    # READY uses the source SemVer; READY|... supports only plain calendar versions.
+    if ($ready -cmatch '\A(?<status>READY_DEBUG|READY)\|(?<latest>[^|]*)\z') {
+        $debugVersion = $Matches.status -ceq 'READY_DEBUG'
         $installed = @()
         if ($Matches.latest) { $installed += @{ id = $Plugin.Id; version = $Matches.latest } }
         $nextVersion = Get-NextPluginVersion $installed $Plugin.Id $Date
-        $Plugin = Set-PluginVersion $Plugin $nextVersion
+        $Plugin = Set-PluginVersion $Plugin $nextVersion -DebugVersion:$debugVersion
     } elseif ($ready -cne 'READY') {
         throw "Unexpected response from the install receiver: $ready"
     }
@@ -267,8 +269,9 @@ try {
     Plugin source lives at plugin-sources/<name>/src/main.js. Each ZIP is built by
     plugin-toolkit.psm1 and streamed to the debug app's ADB install receiver, which
     exists only in debug builds. The device's highest installed calendar version
-    determines the next local version for each plugin. This never updates the
-    published index. Older receivers use the source manifest's SemVer.
+    determines the next local YYYY.MM.DD.N-debug version for each plugin.
+    This never updates the published index. Older receivers use plain calendar
+    versions or the source manifest's SemVer, depending on host support.
 
     Packaging writes below plugin-sources/dist; ADB installs go to
     com.exio.inkleaf.debug unless -PackageId says otherwise.

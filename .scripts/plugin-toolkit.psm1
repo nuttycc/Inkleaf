@@ -243,8 +243,9 @@ function Get-Plugin([string]$Directory) {
     }
 }
 
-function Set-PluginVersion($Plugin, [string]$Version) {
+function Set-PluginVersion($Plugin, [string]$Version, [switch]$DebugVersion) {
     if ($null -eq (Get-CalendarVersionParts $Version)) { throw "Invalid calendar version: $Version" }
+    if ($DebugVersion) { $Version += '-debug' }
     $manifest = [ordered]@{}
     foreach ($field in $Plugin.Manifest.Keys) {
         $manifest[$field] = $Plugin.Manifest[$field]

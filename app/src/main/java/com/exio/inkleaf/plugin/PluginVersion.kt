@@ -1,5 +1,6 @@
 package com.exio.inkleaf.plugin
 
+import com.exio.inkleaf.BuildConfig
 import java.math.BigInteger
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -11,14 +12,22 @@ import java.time.LocalDate
  * already-installed plugin can be upgraded without first being removed.
  */
 sealed interface PluginVersion : Comparable<PluginVersion> {
-    data class Calendar(val date: LocalDate, val release: BigInteger) : PluginVersion {
+    /** An ADB build sorts immediately before the final package with the same date and sequence. */
+    data class Calendar(
+        val date: LocalDate,
+        val release: BigInteger,
+        val isFinal: Boolean = true,
+    ) : PluginVersion {
         override fun compareTo(other: PluginVersion): Int =
             when (other) {
-                is Calendar -> compareValuesBy(this, other, Calendar::date, Calendar::release)
+                is Calendar ->
+                    compareValuesBy(this, other, Calendar::date, Calendar::release, Calendar::isFinal)
                 is LegacySemVer -> 1
             }
 
-        override fun toString(): String = "${date.toString().replace('-', '.')}.$release"
+        val baseVersion: String get() = "${date.toString().replace('-', '.')}.$release"
+
+        override fun toString(): String = if (isFinal) baseVersion else baseVersion + DEBUG_SUFFIX
     }
 
     data class LegacySemVer(
@@ -53,6 +62,7 @@ sealed interface PluginVersion : Comparable<PluginVersion> {
     }
 
     companion object {
+        private const val DEBUG_SUFFIX = "-debug"
         private val calendarPattern =
             Regex("""([0-9]{4})\.([0-9]{2})\.([0-9]{2})\.([1-9][0-9]*)""")
         private val semVerPattern =
@@ -63,7 +73,8 @@ sealed interface PluginVersion : Comparable<PluginVersion> {
             )
 
         fun parse(value: String): PluginVersion? {
-            calendarPattern.matchEntire(value)?.let { match ->
+            val base = if (BuildConfig.DEBUG) value.removeSuffix(DEBUG_SUFFIX) else value
+            calendarPattern.matchEntire(base)?.let { match ->
                 val (year, month, day, release) = match.destructured
                 if (year == "0000") return null
                 val date =
@@ -72,7 +83,11 @@ sealed interface PluginVersion : Comparable<PluginVersion> {
                     } catch (_: DateTimeException) {
                         return null
                     }
-                return Calendar(date, release.toBigIntegerOrNull() ?: return null)
+                return Calendar(
+                    date,
+                    release.toBigIntegerOrNull() ?: return null,
+                    isFinal = base == value,
+                )
             }
 
             val match = semVerPattern.matchEntire(value) ?: return null
