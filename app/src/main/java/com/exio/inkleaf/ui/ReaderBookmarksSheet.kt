@@ -51,6 +51,7 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
     bookmarks: List<ReaderBookmarkItem>,
     thumbnails: Map<Int, ImageBitmap>,
     isCurrentBookmarked: Boolean,
+    isPreview: Boolean,
     onToggleBookmark: (() -> Unit)?,
     onNeedThumbnail: (Int) -> Unit,
     onSelect: (ReaderBookmarkItem) -> Unit,
@@ -107,6 +108,7 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
         if (orderedBookmarks.isEmpty()) {
             ReaderBookmarksEmptyState(
                 isCurrentBookmarked = isCurrentBookmarked,
+                isPreview = isPreview,
                 onToggleBookmark = onToggleBookmark,
             )
         } else {
@@ -279,6 +281,7 @@ private fun ReaderBookmarkRow(
 @Composable
 private fun ReaderBookmarksEmptyState(
     isCurrentBookmarked: Boolean,
+    isPreview: Boolean,
     onToggleBookmark: (() -> Unit)?,
 ) {
     Column(
@@ -299,7 +302,9 @@ private fun ReaderBookmarksEmptyState(
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
-            text = "将当前页面添加为书签，方便随时快速回顾。",
+            text =
+                if (isPreview) "先点顶部的“保存到书架”，再为当前页添加书签。"
+                else "将当前页面添加为书签，方便随时快速回顾。",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,

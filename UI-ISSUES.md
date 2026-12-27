@@ -23,13 +23,6 @@
 - [书签提示](app/src/main/java/com/exio/inkleaf/ui/SavedScreen.kt#L713)和[收藏提示](app/src/main/java/com/exio/inkleaf/ui/FavoritesScreen.kt#L133)仍引用旧位置或旧名称。[底栏](app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt#L1340)现在分别进入[书签](app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt#L94)和[工具](app/src/main/java/com/exio/inkleaf/ui/ReaderToolsPanel.kt#L43)。
 - **建议与验收**：两处提示分别指向“书签 → 标记当前页”和“工具 → 收藏图片”。在可标记的本地与在线正文逐字核对；首次添加和已有书签时都要能跟着提示找到动作。预览限制见 UI-002。
 
-### UI-002 · 临时预览引导添加书签，却没有添加动作
-
-**P2 · 交互 · 源码**　外部打开单个文件 → 点正文中央 → 书签。面板建议把当前页添加为书签，用户无法在此完成。
-
-- 预览[跳过书签读取](app/src/main/java/com/exio/inkleaf/ui/ReaderViewModel.kt#L418)，[标记回调为空](app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt#L234)，[底栏仍列出书签](app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt#L1373)。[空态](app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt#L301)只按回调隐藏按钮，说明仍在。
-- **建议与验收**：预览时明确“保存到书架后可添加书签”，指向顶栏已有入口。取消保存仍可预览；保存后停在原页并可标记。普通阅读的空书签面板保留添加动作。
-
 ### UI-003 · 历史筛选无匹配时提示没有任何记录
 
 **P2 · 反馈 · 源码**　只有本地记录 → 历史 → 在线，仍显示“还没有阅读历史”，容易误以为记录丢失。反向筛选同样适用。
@@ -51,6 +44,13 @@
 - **建议与验收**：作为只读信息展示，不暗示能跳转或筛选。检查有状态、仅有标签、长标签和无标签四种内容；确认读屏不再提示可点击，简介展开和章节选择仍可操作。若未来有源支持按标签检索，再按能力提供动作。
 
 ## 待验证
+
+### UI-002 · 临时预览引导添加书签，却没有添加动作
+
+**P2 · 交互 · 源码修复后待设备验证**　外部打开单个文件 → 点正文中央 → 书签。原提示要求用户在临时预览中添加书签，但预览不支持此操作。
+
+- 预览[跳过书签读取](app/src/main/java/com/exio/inkleaf/ui/ReaderViewModel.kt#L475)，[标记回调为空](app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt#L231)，[底栏仍列出书签](app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt#L1320)。[空态](app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt#L306)现在明确提示使用[顶部“保存到书架”操作](app/src/main/java/com/exio/inkleaf/ui/ReaderScreen.kt#L1053)；源码未进行设备验证。
+- **设备验收**：预览时点击顶部“保存到书架”，确认保存后仍停在原页并可标记；取消保存仍可预览。普通阅读的空书签面板保留添加动作。
 
 ### UI-006 · 发现搜索的系统返回与顶栏箭头是否一致
 

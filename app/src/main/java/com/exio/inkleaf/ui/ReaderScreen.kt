@@ -846,6 +846,7 @@ private fun ComicPager(
                             bookmarks = features.bookmarks,
                             thumbnails = features.thumbnails,
                             isCurrentBookmarked = isCurrentPageBookmarked,
+                            isPreview = actions.onImport != null,
                             onToggleBookmark = onToggleBookmarkAction,
                             onNeedThumbnail = { page ->
                                 if (actions.isVolumeActive(currentVolume))
