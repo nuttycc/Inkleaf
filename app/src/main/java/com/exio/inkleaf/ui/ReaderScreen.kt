@@ -422,8 +422,10 @@ private fun ComicPager(
     val pagerState =
         rememberPagerState(
             initialPage = initialPagerPage,
+            // A touch can force remeasure before ComicPager recomposes. Count, key and
+            // content must all read the window paired with requestScrollToPage's index.
             pageCount = {
-                pagerChapterWindow?.items?.size ?: volume.totalPageCount
+                visibleChapterWindow?.items?.size ?: volume.totalPageCount
             },
         )
     // A gesture must use one immutable item set so it cannot cross a newly revealed boundary.
@@ -598,13 +600,13 @@ private fun ComicPager(
         )
     }
 
-    val latestVisibleChapterWindow by rememberUpdatedState(visibleChapterWindow)
     val latestChapterNavigation by rememberUpdatedState(chapterNavigation)
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage to pagerState.isScrollInProgress }
             .collect { (settledPage, inProgress) ->
                 if (inProgress) return@collect
-                val window = latestVisibleChapterWindow ?: return@collect
+                // requestScrollToPage updates the index before the next recomposition.
+                val window = visibleChapterWindow ?: return@collect
                 val item = window.items.getOrNull(settledPage) ?: return@collect
                 when (item) {
                     is ReaderChapterWindowItem.Page<*> -> {
@@ -653,7 +655,7 @@ private fun ComicPager(
             reverseLayout = readerPagerReverseLayout(settings.pageDirection),
             userScrollEnabled = zoom?.blocksPaging != true,
             key = { page ->
-                pagerChapterWindow?.items?.getOrNull(page)?.saveablePagerKey() ?: "single:$page"
+                visibleChapterWindow?.items?.getOrNull(page)?.saveablePagerKey() ?: "single:$page"
             },
             modifier =
                 Modifier.fillMaxSize().readerTaps(
@@ -665,8 +667,9 @@ private fun ComicPager(
                     onToggleControls = onToggleControls,
                 ),
         ) { page ->
-            if (pagerChapterWindow != null) {
-                when (val item = pagerChapterWindow.items[page]) {
+            val window = visibleChapterWindow
+            if (window != null) {
+                when (val item = window.items.getOrNull(page) ?: return@HorizontalPager) {
                     is ReaderChapterWindowItem.Page<*> -> {
                         val content = item.chapter.payload as ReaderWindowChapterContent
                         val isActiveVolume = actions.isVolumeActive(content.volume)

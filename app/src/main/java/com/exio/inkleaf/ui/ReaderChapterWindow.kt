@@ -239,7 +239,9 @@ internal fun <T> readerChapterWindowAdoption(
             ?.takeIf { it >= 0 }
     return ReaderChapterWindowAdoption(
         targetIndex = anchoredIndex ?: fallbackIndex,
-        requiresExplicitScroll = anchoredIndex == null,
+        // Pager only indexes keys near its current position. Prepending a whole chapter
+        // can move the same boundary beyond that range.
+        requiresExplicitScroll = anchoredIndex != currentIndex,
     )
 }
 
