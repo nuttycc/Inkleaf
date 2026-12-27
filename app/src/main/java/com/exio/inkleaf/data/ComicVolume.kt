@@ -1,8 +1,6 @@
 package com.exio.inkleaf.data
 
-import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 
 /** Physical-pixel bounds for formats, such as PDF, that can render at a requested resolution. */
 data class PageRenderRequest(
@@ -16,6 +14,17 @@ data class PageRenderRequest(
         require(maxPixels > 0)
         require(maxDimensionPx > 0)
     }
+}
+
+/** Limit tall strips as well as ordinary pages, including when rendering from a PDF. */
+internal fun thumbnailRenderRequest(targetWidth: Int): PageRenderRequest {
+    val maxHeight = targetWidth * 4
+    return PageRenderRequest(
+        maxWidthPx = targetWidth,
+        maxHeightPx = maxHeight,
+        maxPixels = targetWidth.toLong() * maxHeight,
+        maxDimensionPx = maxHeight,
+    )
 }
 
 data class ChapterMetadata(
@@ -112,18 +121,9 @@ interface ComicVolume {
         request: PageRenderRequest? = null,
     ): ImageBitmap? = null
 
-    /** 缩略图专用读取通道 */
-    suspend fun loadThumbnailPageBytes(globalPage: Int): ByteArray
-
-    /**
-     * 生成第 [globalPage] 页的缩略图位图。默认实现走 [loadThumbnailPageBytes] + [Covers.decodeSampled] 通用通道，zip/cbz
-     * 与 PDF 都适用。
-     */
-    suspend fun renderThumbnail(globalPage: Int, targetWidth: Int): ImageBitmap? {
-        val bytes = loadThumbnailPageBytes(globalPage)
-        val decoded = Covers.decodeSampled(bytes, targetWidth, Bitmap.Config.RGB_565) ?: return null
-        return decoded.asImageBitmap()
-    }
+    /** Render directly at thumbnail size. Volumes with a separate read channel can override. */
+    suspend fun renderThumbnail(globalPage: Int, targetWidth: Int): ImageBitmap? =
+        loadPageBitmap(globalPage, thumbnailRenderRequest(targetWidth))
 
     /** 关闭所有底层资源 */
     fun close()

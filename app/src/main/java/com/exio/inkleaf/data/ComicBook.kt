@@ -62,9 +62,9 @@ private constructor(
      * 为什么单独开一个 ZipFile 实例：ZipFile 的内部锁是实例级的， 胶片条滑动会排队大量读取，若与正文大图共用一个实例，
      * 两边会在同一把锁上互相阻塞（翻页等缩略图、缩略图等翻页）。 两个实例指向同一文件，锁互不相干，IO 自然分流。
      */
-    suspend fun loadThumbnailPageBytes(index: Int): ByteArray =
+    internal suspend fun <T> readThumbnailPage(index: Int, read: suspend (InputStream) -> T): T =
         withContext(Dispatchers.IO) {
-            thumbZipFile.getInputStream(pageEntries[index]).use { it.readBytes() }
+            thumbZipFile.getInputStream(pageEntries[index]).use { read(it) }
         }
 
     /** 关闭 zip。副本文件保留在磁盘上供下次秒开（淘汰交给 ReaderCache） */

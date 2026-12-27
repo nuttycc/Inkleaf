@@ -1,8 +1,12 @@
 package com.exio.inkleaf.plugin
 
+import android.graphics.Bitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.exio.inkleaf.data.ChapterProgress
 import com.exio.inkleaf.data.ComicOpenException
 import com.exio.inkleaf.data.ComicVolume
+import com.exio.inkleaf.data.Covers
 import com.exio.inkleaf.data.OnlinePageCache
 import com.exio.inkleaf.data.OnlinePageCacheIdentity
 import com.exio.inkleaf.data.OnlinePageCacheKey
@@ -122,8 +126,11 @@ internal class OnlineChapterVolume(
         )
     }
 
-    override suspend fun loadThumbnailPageBytes(globalPage: Int): ByteArray =
-        loadPage(globalPage, OnlinePageLoadPriority.SPECULATIVE, allowDescriptorRefresh = true)
+    override suspend fun renderThumbnail(globalPage: Int, targetWidth: Int): ImageBitmap? {
+        val bytes =
+            loadPage(globalPage, OnlinePageLoadPriority.SPECULATIVE, allowDescriptorRefresh = true)
+        return Covers.decodeSampled(bytes, targetWidth, Bitmap.Config.RGB_565)?.asImageBitmap()
+    }
 
     internal suspend fun prefetchPage(globalPage: Int) {
         loadPage(globalPage, OnlinePageLoadPriority.SPECULATIVE, allowDescriptorRefresh = false)

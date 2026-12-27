@@ -57,8 +57,10 @@ class ZipComicVolume(
         return book.readPage(globalPage) { decodePageStream(appContext, it, request) }
     }
 
-    override suspend fun loadThumbnailPageBytes(globalPage: Int): ByteArray =
-        book.loadThumbnailPageBytes(globalPage.coerceIn(0, book.pageCount - 1))
+    override suspend fun renderThumbnail(globalPage: Int, targetWidth: Int): ImageBitmap =
+        book.readThumbnailPage(globalPage) {
+            decodePageStream(appContext, it, thumbnailRenderRequest(targetWidth))
+        }
 
     override fun close() = book.close()
 }

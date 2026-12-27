@@ -1,10 +1,7 @@
 package com.exio.inkleaf.data
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import com.exio.inkleaf.data.db.AlbumPageEntity
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -68,28 +65,6 @@ class AlbumComicVolume(
             pageFile(globalPage).inputStream().use { decodePageStream(appContext, it, request) }
         }
     }
-
-    override suspend fun loadThumbnailPageBytes(globalPage: Int): ByteArray =
-        loadPageBytes(globalPage)
-
-    override suspend fun renderThumbnail(globalPage: Int, targetWidth: Int): ImageBitmap? =
-        withContext(Dispatchers.IO) {
-            val file = pageFile(globalPage)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0) return@withContext null
-
-            var sampleSize = 1
-            while (bounds.outWidth / (sampleSize * 2) >= targetWidth) sampleSize *= 2
-            BitmapFactory.decodeFile(
-                    file.absolutePath,
-                    BitmapFactory.Options().apply {
-                        inSampleSize = sampleSize
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                    },
-                )
-                ?.asImageBitmap()
-        }
 
     override fun close() = Unit
 

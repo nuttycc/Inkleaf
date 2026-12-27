@@ -214,7 +214,7 @@ class PdfComicVolume(
     override suspend fun loadPageBytes(globalPage: Int): ByteArray =
         withContext(Dispatchers.IO) {
             val (chapter, page) = globalToChapterPage(globalPage)
-            renderPageToPng(chapter, page, fullQuality = true)
+            renderPageToPng(chapter, page)
         }
 
     /**
@@ -232,19 +232,7 @@ class PdfComicVolume(
     ): ImageBitmap? =
         withContext(Dispatchers.IO) {
             val (chapter, page) = globalToChapterPage(globalPage)
-            renderPageBitmap(
-                    chapterIndex = chapter,
-                    pageIndex = page,
-                    qualityScale = 1.0,
-                    request = request,
-                )
-                ?.asImageBitmap()
-        }
-
-    override suspend fun loadThumbnailPageBytes(globalPage: Int): ByteArray =
-        withContext(Dispatchers.IO) {
-            val (chapter, page) = globalToChapterPage(globalPage)
-            renderPageToPng(chapter, page, fullQuality = false)
+            renderPageBitmap(chapter, page, request)?.asImageBitmap()
         }
 
     override fun close() {
@@ -418,27 +406,16 @@ class PdfComicVolume(
         runCatching { opened.pfd.close() }
     }
 
-    private suspend fun renderPageToPng(
-        chapterIndex: Int,
-        pageIndex: Int,
-        fullQuality: Boolean,
-    ): ByteArray {
-        val callerContext = currentCoroutineContext()
-        val bitmap = pdfiumLock.withLock {
-            callerContext.ensureActive()
-            renderPageBitmapLocked(
-                chapterIndex = chapterIndex,
-                pageIndex = pageIndex,
-                qualityScale = if (fullQuality) 1.0 else 0.5,
-                request = null,
-            ) ?: throw ComicOpenException("无法打开章节 PDF: ${chapters[chapterIndex].title}")
-        }
-
+    private suspend fun renderPageToPng(chapterIndex: Int, pageIndex: Int): ByteArray {
+        val bitmap =
+            renderPageBitmap(chapterIndex, pageIndex, request = null)
+                ?: throw ComicOpenException("无法打开章节 PDF: ${chapters[chapterIndex].title}")
         val stream = java.io.ByteArrayOutputStream()
-        val format = if (fullQuality) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-        val quality = if (fullQuality) 100 else 85
-        bitmap.compress(format, quality, stream)
-        bitmap.recycle()
+        try {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        } finally {
+            bitmap.recycle()
+        }
         return stream.toByteArray()
     }
 
@@ -451,20 +428,18 @@ class PdfComicVolume(
     private suspend fun renderPageBitmap(
         chapterIndex: Int,
         pageIndex: Int,
-        qualityScale: Double,
         request: PageRenderRequest?,
     ): Bitmap? {
         val callerContext = currentCoroutineContext()
         return pdfiumLock.withLock {
             callerContext.ensureActive()
-            renderPageBitmapLocked(chapterIndex, pageIndex, qualityScale, request)
+            renderPageBitmapLocked(chapterIndex, pageIndex, request)
         }
     }
 
     private fun renderPageBitmapLocked(
         chapterIndex: Int,
         pageIndex: Int,
-        qualityScale: Double,
         request: PageRenderRequest?,
     ): Bitmap? {
         if (closed) return null
@@ -479,7 +454,6 @@ class PdfComicVolume(
             calculatePdfRenderSize(
                 pageWidthPoints = width,
                 pageHeightPoints = height,
-                qualityScale = qualityScale,
                 request = request,
             )
 
@@ -553,7 +527,6 @@ internal data class PdfRenderSize(val width: Int, val height: Int)
 internal fun calculatePdfRenderSize(
     pageWidthPoints: Int,
     pageHeightPoints: Int,
-    qualityScale: Double = 1.0,
     request: PageRenderRequest? = null,
 ): PdfRenderSize {
     val pageWidth = pageWidthPoints.coerceAtLeast(1).toDouble()
@@ -561,7 +534,7 @@ internal fun calculatePdfRenderSize(
     var scale =
         request?.let {
             minOf(it.maxWidthPx / pageWidth, it.maxHeightPx / pageHeight)
-        } ?: qualityScale
+        } ?: 1.0
 
     request?.let {
         scale = minOf(scale, sqrt(it.maxPixels.toDouble() / (pageWidth * pageHeight)))

@@ -13,7 +13,6 @@ import kotlinx.coroutines.withContext
 /** 封面缩略图生成工具 */
 object Covers {
     private const val TARGET_WIDTH = 400
-    private const val MAX_COVER_HEIGHT = TARGET_WIDTH * 4
 
     /** A private decode on reader IO, independent of the displayed bitmap and its LRU. */
     internal suspend fun createReaderCover(
@@ -24,13 +23,7 @@ object Covers {
     ): File? {
         // Bound the extra allocation while the reader holds a full viewport. This also avoids
         // rendering PDF to PNG or buffering a whole ZIP entry just to sample it again.
-        val request =
-            PageRenderRequest(
-                maxWidthPx = TARGET_WIDTH,
-                maxHeightPx = MAX_COVER_HEIGHT,
-                maxPixels = TARGET_WIDTH.toLong() * MAX_COVER_HEIGHT,
-                maxDimensionPx = MAX_COVER_HEIGHT,
-            )
+        val request = thumbnailRenderRequest(TARGET_WIDTH)
         val bitmap = volume.loadPageBitmap(page, request)?.asAndroidBitmap() ?: return null
         currentCoroutineContext().ensureActive()
         return saveCoverBitmap(context, comicId, bitmap)
