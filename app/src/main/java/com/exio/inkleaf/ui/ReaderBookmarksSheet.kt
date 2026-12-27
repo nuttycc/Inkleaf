@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,8 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
     isPreview: Boolean,
     onToggleBookmark: (() -> Unit)?,
     onNeedThumbnail: (Int) -> Unit,
+    onAcquireThumbnail: (Int, Any) -> Unit,
+    onReleaseThumbnail: (Int, Any) -> Unit,
     onSelect: (ReaderBookmarkItem) -> Unit,
     removalsInFlight: Set<String>,
     onRemove: ((ReaderBookmarkItem) -> Unit)?,
@@ -126,6 +129,8 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
                         thumbnail = item.thumbnailPage?.let { thumbnails[it] },
                         removalInFlight = item.key in removalsInFlight,
                         onNeedThumbnail = onNeedThumbnail,
+                        onAcquireThumbnail = onAcquireThumbnail,
+                        onReleaseThumbnail = onReleaseThumbnail,
                         onClick = {
                             when {
                                 !item.available -> Unit
@@ -172,11 +177,25 @@ private fun ReaderBookmarkRow(
     thumbnail: ImageBitmap?,
     removalInFlight: Boolean,
     onNeedThumbnail: (Int) -> Unit,
+    onAcquireThumbnail: (Int, Any) -> Unit,
+    onReleaseThumbnail: (Int, Any) -> Unit,
     onClick: () -> Unit,
     onRemove: (() -> Unit)?,
 ) {
+    val owner = remember(bookmark.key) { Any() }
+    val thumbnailPage = bookmark.thumbnailPage
+    DisposableEffect(bookmark.key, thumbnailPage, thumbnail, bookmark.stale) {
+        if (!bookmark.stale && thumbnailPage != null && thumbnail != null) {
+            onAcquireThumbnail(thumbnailPage, owner)
+        }
+        onDispose {
+            if (!bookmark.stale && thumbnailPage != null && thumbnail != null) {
+                onReleaseThumbnail(thumbnailPage, owner)
+            }
+        }
+    }
+
     if (!bookmark.stale) {
-        val thumbnailPage = bookmark.thumbnailPage
         LaunchedEffect(thumbnailPage) {
             if (thumbnailPage != null) onNeedThumbnail(thumbnailPage)
         }

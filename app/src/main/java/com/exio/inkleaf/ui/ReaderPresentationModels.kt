@@ -204,6 +204,8 @@ internal data class ReaderBookmarkUndo(val restore: suspend () -> Unit)
 
 internal data class ReaderPresentationActions(
     val onNeedThumbnail: (Int) -> Unit,
+    val onAcquireThumbnail: (Int, Any) -> Unit = { _, _ -> },
+    val onReleaseThumbnail: (Int, Any) -> Unit = { _, _ -> },
     val onToggleBookmark: ((Int) -> Unit)?,
     val onRemoveBookmark: (suspend (ReaderBookmarkItem) -> ReaderBookmarkUndo)?,
     /** Handles bookmarks that cannot be resolved by the current pager (online cross-chapter). */

@@ -57,13 +57,23 @@ object Covers {
      *
      * config 传 RGB_565 时每像素 2 字节（无透明通道），缩略图场景 画质无损感、内存再减半；null = 用系统默认（ARGB_8888）。
      */
-    fun decodeSampled(bytes: ByteArray, targetWidth: Int, config: Bitmap.Config? = null): Bitmap? {
+    fun decodeSampled(
+        bytes: ByteArray,
+        targetWidth: Int,
+        config: Bitmap.Config? = null,
+        maxHeight: Int? = null,
+    ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0) return null
 
         var sampleSize = 1
-        while (bounds.outWidth / (sampleSize * 2) >= targetWidth) sampleSize *= 2
+        while (
+            bounds.outWidth / (sampleSize * 2) >= targetWidth ||
+                (maxHeight != null && bounds.outHeight / (sampleSize * 2) > maxHeight)
+        ) {
+            sampleSize *= 2
+        }
 
         val opts =
             BitmapFactory.Options().apply {
@@ -73,13 +83,23 @@ object Covers {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
-    fun decodeSampled(file: File, targetWidth: Int, config: Bitmap.Config? = null): Bitmap? {
+    fun decodeSampled(
+        file: File,
+        targetWidth: Int,
+        config: Bitmap.Config? = null,
+        maxHeight: Int? = null,
+    ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0) return null
 
         var sampleSize = 1
-        while (bounds.outWidth / (sampleSize * 2) >= targetWidth) sampleSize *= 2
+        while (
+            bounds.outWidth / (sampleSize * 2) >= targetWidth ||
+                (maxHeight != null && bounds.outHeight / (sampleSize * 2) > maxHeight)
+        ) {
+            sampleSize *= 2
+        }
 
         val opts =
             BitmapFactory.Options().apply {

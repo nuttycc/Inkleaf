@@ -49,6 +49,8 @@ fun OnlineReaderScreen(
     val actions =
         ReaderPresentationActions(
             onNeedThumbnail = viewModel::requestThumbnail,
+            onAcquireThumbnail = viewModel::acquireThumbnail,
+            onReleaseThumbnail = viewModel::releaseThumbnail,
             onToggleBookmark = viewModel::toggleBookmark,
             onRemoveBookmark = viewModel::removeBookmark,
             onBookmarkSelected = viewModel::openBookmark,

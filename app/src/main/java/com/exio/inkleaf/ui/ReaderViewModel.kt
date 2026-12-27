@@ -105,7 +105,8 @@ class ReaderViewModel(
      *
      * 预热只补当前页附近的空缺；达到预热上限后，胶片条和书签仍可按需加载任意页。
      */
-    val thumbnails = mutableStateMapOf<Int, ImageBitmap>()
+    private val thumbnailCache = ReaderThumbnailCache<Int>()
+    val thumbnails = thumbnailCache.images
     val bookmarkPages = mutableStateMapOf<Int, BookmarkEntity>()
     internal val resolvedBookmarks = mutableStateListOf<ResolvedReaderBookmark>()
     val staleBookmarkIds = mutableStateMapOf<Long, Unit>()
@@ -121,6 +122,7 @@ class ReaderViewModel(
     private val thumbInFlight = mutableSetOf<Int>()
     private val thumbMutex = Mutex()
     private val thumbnailDecodeDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private val thumbnailJobs = mutableSetOf<Job>()
     private var thumbnailPrewarmJob: Job? = null
     private var pendingPrewarmPage: Int? = null
     private var metadataBackfillJob: Job? = null
@@ -348,6 +350,8 @@ class ReaderViewModel(
         sessionEnded = true
         metadataBackfillJob?.cancel()
         thumbnailPrewarmJob?.cancel()
+        cancelThumbnailJobs()
+        thumbnailCache.clear()
         pageBitmaps.close()
         detachProcessLifecycle()
         persistCurrentProgressInApplicationScope()
@@ -371,7 +375,7 @@ class ReaderViewModel(
 
         viewModelScope.launch {
             val outcome = marks.toggleBookmark(PageIdentity.refOf(opened, page))
-            if (outcome is ReaderMarkOutcome.Added) loadThumbnail(page)
+            if (outcome is ReaderMarkOutcome.Added) launchThumbnailJob { loadThumbnail(page) }
             readerMessage = outcome.message()
         }
     }
@@ -440,7 +444,22 @@ class ReaderViewModel(
 
     /** 胶片格子按需请求缩略图：缓存已有或正在加载则直接返回（去重） */
     fun requestThumbnail(page: Int) {
-        viewModelScope.launch { loadThumbnail(page) }
+        launchThumbnailJob { loadThumbnail(page) }
+    }
+
+    private fun launchThumbnailJob(block: suspend () -> Unit) {
+        if (sessionEnded) return
+        val job = viewModelScope.launch { block() }
+        synchronized(thumbnailJobs) { thumbnailJobs += job }
+        job.invokeOnCompletion { synchronized(thumbnailJobs) { thumbnailJobs -= job } }
+    }
+
+    fun acquireThumbnail(page: Int, owner: Any) {
+        thumbnailCache.acquire(page, owner)
+    }
+
+    fun releaseThumbnail(page: Int, owner: Any) {
+        thumbnailCache.release(page, owner)
     }
 
     /**
@@ -543,7 +562,7 @@ class ReaderViewModel(
         if (page !in 0 until opened.totalPageCount) return
         thumbMutex.withLock {
             if (onlyIfIdle && thumbInFlight.isNotEmpty()) return
-            if (thumbnails.containsKey(page) || page in thumbInFlight) return
+            if (thumbnailCache.get(page) != null || page in thumbInFlight) return
             thumbInFlight += page
         }
         try {
@@ -552,7 +571,7 @@ class ReaderViewModel(
 
             val fromDisk = ReaderCache.readThumbnail(app, comicId, page, pageIdentity, THUMB_TARGET_WIDTH)
             if (fromDisk != null) {
-                thumbnails[page] = fromDisk
+                thumbnailCache.put(page, fromDisk)
                 return
             }
 
@@ -560,7 +579,7 @@ class ReaderViewModel(
                 withContext(thumbnailDecodeDispatcher) {
                     opened.renderThumbnail(page, THUMB_TARGET_WIDTH)
                 } ?: return
-            thumbnails[page] = rendered
+            thumbnailCache.put(page, rendered)
             ReaderCache.writeThumbnail(
                 app,
                 comicId,
@@ -571,12 +590,24 @@ class ReaderViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (_: OutOfMemoryError) {
-            thumbnails.clear()
+            thumbnailCache.clear()
         } catch (_: Exception) {
             // 单页缩略图失败只影响胶片上一个格子，静默跳过；
             // 不缓存失败结果，下次该格子可见时会自动重试
         } finally {
             thumbMutex.withLock { thumbInFlight -= page }
+        }
+    }
+
+    private fun cancelThumbnailJobs() {
+        val jobs =
+            synchronized(thumbnailJobs) {
+                thumbnailJobs.toList().also { thumbnailJobs.clear() }
+            }
+        jobs.forEach { it.cancel() }
+        viewModelScope.launch {
+            thumbnailCache.clear()
+            thumbMutex.withLock { thumbInFlight.clear() }
         }
     }
 
@@ -590,6 +621,8 @@ class ReaderViewModel(
 
     /** ViewModel 真正销毁时调用（返回书架弹出导航栈、或 App 退出）。 注意旋转屏幕不会走到这里——这正是资源不被重复释放/创建的关键。 */
     override fun onCleared() {
+        cancelThumbnailJobs()
+        thumbnailCache.clear()
         pageBitmaps.close()
         detachProcessLifecycle()
         // Unexpected disposal pauses the reading session; explicit Back already completed it.

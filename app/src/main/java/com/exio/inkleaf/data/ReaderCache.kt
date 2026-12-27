@@ -2,7 +2,6 @@ package com.exio.inkleaf.data
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import com.exio.inkleaf.replaceFileAtomically
 import java.io.Closeable
@@ -235,9 +234,11 @@ object ReaderCache {
             val file = onlineThumbFile(context, namespace, page, pageIdentity)
             if (!file.exists()) return@withContext null
             val decoded =
-                BitmapFactory.decodeFile(
-                    file.absolutePath,
-                    BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 },
+                Covers.decodeSampled(
+                    file,
+                    targetWidth = 168,
+                    config = Bitmap.Config.RGB_565,
+                    maxHeight = 168 * 4,
                 )
             if (decoded == null) {
                 file.delete()

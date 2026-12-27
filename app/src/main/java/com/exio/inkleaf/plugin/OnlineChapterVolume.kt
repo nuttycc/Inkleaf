@@ -129,7 +129,13 @@ internal class OnlineChapterVolume(
     override suspend fun renderThumbnail(globalPage: Int, targetWidth: Int): ImageBitmap? {
         val bytes =
             loadPage(globalPage, OnlinePageLoadPriority.SPECULATIVE, allowDescriptorRefresh = true)
-        return Covers.decodeSampled(bytes, targetWidth, Bitmap.Config.RGB_565)?.asImageBitmap()
+        return Covers.decodeSampled(
+                bytes,
+                targetWidth,
+                Bitmap.Config.RGB_565,
+                maxHeight = targetWidth * 4,
+            )
+            ?.asImageBitmap()
     }
 
     internal suspend fun prefetchPage(globalPage: Int) {

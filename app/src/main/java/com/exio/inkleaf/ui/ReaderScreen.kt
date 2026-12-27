@@ -228,6 +228,8 @@ fun ReaderScreen(
     val actions =
         ReaderPresentationActions(
             onNeedThumbnail = viewModel::requestThumbnail,
+            onAcquireThumbnail = viewModel::acquireThumbnail,
+            onReleaseThumbnail = viewModel::releaseThumbnail,
             onToggleBookmark = if (isPreview) null else viewModel::toggleBookmark,
             onRemoveBookmark =
                 if (isPreview) {
@@ -816,6 +818,8 @@ private fun ComicPager(
             onNeedThumbnail = { page ->
                 if (actions.isVolumeActive(currentVolume)) actions.onNeedThumbnail(page)
             },
+            onAcquireThumbnail = actions.onAcquireThumbnail,
+            onReleaseThumbnail = actions.onReleaseThumbnail,
             onPagesSelected = { activePanel = null },
             onHeightChanged = { bottomControlsHeightPx = it },
             activePanel = activePanel,
@@ -855,6 +859,8 @@ private fun ComicPager(
                                 if (actions.isVolumeActive(currentVolume))
                                     actions.onNeedThumbnail(page)
                             },
+                            onAcquireThumbnail = actions.onAcquireThumbnail,
+                            onReleaseThumbnail = actions.onReleaseThumbnail,
                             onSelect = { item ->
                                 activePanel = null
                                 val target =
@@ -1080,6 +1086,8 @@ private fun ReaderBottomControls(
     thumbnails: Map<Int, ImageBitmap>,
     bookmarkPages: Set<Int>,
     onNeedThumbnail: (Int) -> Unit,
+    onAcquireThumbnail: (Int, Any) -> Unit,
+    onReleaseThumbnail: (Int, Any) -> Unit,
     onPagesSelected: () -> Unit,
     onHeightChanged: (Int) -> Unit,
     activePanel: ReaderPanel?,
@@ -1152,6 +1160,8 @@ private fun ReaderBottomControls(
                             thumbnails = thumbnails,
                             bookmarkPages = bookmarkPages,
                             onNeedThumbnail = onNeedThumbnail,
+                            onAcquireThumbnail = onAcquireThumbnail,
+                            onReleaseThumbnail = onReleaseThumbnail,
                             currentPage = shownPage,
                             accent = accent,
                             isDragging = draggingValue != null,
@@ -1459,6 +1469,8 @@ private fun FilmstripRow(
     thumbnails: Map<Int, ImageBitmap>,
     bookmarkPages: Set<Int>,
     onNeedThumbnail: (Int) -> Unit,
+    onAcquireThumbnail: (Int, Any) -> Unit,
+    onReleaseThumbnail: (Int, Any) -> Unit,
     currentPage: Int,
     accent: Color,
     isDragging: Boolean,
@@ -1522,6 +1534,8 @@ private fun FilmstripRow(
                 page = page,
                 thumbnail = thumbnails[page],
                 onNeedThumbnail = onNeedThumbnail,
+                onAcquireThumbnail = onAcquireThumbnail,
+                onReleaseThumbnail = onReleaseThumbnail,
                 selected = page == currentPage,
                 bookmarked = page in bookmarkPages,
                 accent = accent,
@@ -1536,12 +1550,22 @@ private fun FilmstripThumb(
     page: Int,
     thumbnail: ImageBitmap?,
     onNeedThumbnail: (Int) -> Unit,
+    onAcquireThumbnail: (Int, Any) -> Unit,
+    onReleaseThumbnail: (Int, Any) -> Unit,
     selected: Boolean,
     bookmarked: Boolean,
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val owner = remember(page) { Any() }
+    DisposableEffect(page, thumbnail) {
+        if (thumbnail != null) onAcquireThumbnail(page, owner)
+        onDispose {
+            if (thumbnail != null) onReleaseThumbnail(page, owner)
+        }
+    }
+
     // Request a missing thumbnail when its cell becomes visible. The ViewModel deduplicates work.
     if (thumbnail == null) {
         LaunchedEffect(page) { onNeedThumbnail(page) }
