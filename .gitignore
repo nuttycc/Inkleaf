@@ -25,7 +25,6 @@ local.properties
 
 .wiki/
 .docs/
-/ppocr-sdk/build/
 
 AGENTS.md
 CLAUDE.md
