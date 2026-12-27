@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -137,6 +138,7 @@ internal class OnlineComicViewModel(
             .stateIn(viewModelScope, SharingStarted.Eagerly, PluginSessionState())
     private val routeOpaqueContext = opaqueContextJson?.parseJsonElementOrNull()
     private val seed = summaryJson?.parseRouteSeedOrNull()
+    private val userRecordRetries = MutableStateFlow(0)
     private val bookmarkMutationMutex = Mutex()
     private var bookmarkMutationVersion = 0
     private var pendingBookmark: Boolean? = null
@@ -187,13 +189,19 @@ internal class OnlineComicViewModel(
             }
         }
         viewModelScope.launch {
-            application.onlineContentRepository.revision.collectLatest { readUserRecord(it) }
+            // A retry can target the same revision as a pending read. Give both a single owner.
+            val revisions = application.onlineContentRepository.revision
+            combine(revisions, userRecordRetries) { revision, _ -> revision }
+                .collectLatest { readUserRecord(it) }
         }
         refresh(force = false)
         loadComicActions()
     }
 
-    fun retry() = refresh(force = true)
+    fun retry() {
+        userRecordRetries.value++
+        if (_state.value.operationError != null) refresh(force = true)
+    }
 
     // Subscriptions, restore and the shelf can all change this record while details stay open.
     // Publish only a current revision, after any local write, preserving a newer pending tap.
@@ -211,6 +219,7 @@ internal class OnlineComicViewModel(
                 return
             }
         bookmarkMutationMutex.withLock {
+            currentCoroutineContext().ensureActive()
             if (revision != repository.revision.value) return
             val bookmarked = record?.references?.contains(OnlineUserReference.BOOKMARK) == true
             if (pendingBookmark == null && persistedBookmarkState && !bookmarked) {
@@ -620,7 +629,6 @@ internal class OnlineComicViewModel(
             viewModelScope.launch {
                 _state.value = _state.value.copy(operationError = null)
                 val repository = application.onlineContentRepository
-                if (force) readUserRecord(repository.revision.value)
                 val startup =
                     withContext(Dispatchers.IO) {
                         val installed = application.pluginManager.installed()

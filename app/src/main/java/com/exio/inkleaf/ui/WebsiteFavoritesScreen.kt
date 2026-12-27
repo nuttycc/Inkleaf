@@ -50,11 +50,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,7 +63,7 @@ private val allFavorites = PluginFilterOption("", "全部")
 private class WebsiteFavoritesModel(private val app: InkleafApplication, private val id: String) :
     ViewModel() {
     private val repository = app.websiteFavorites
-    private val shelfRetries = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val shelfRetries = MutableStateFlow(0)
     private var job: Job? = null
     private var pageGeneration: Long? = null
     private var cursor by mutableStateOf<String?>(null)
@@ -107,29 +106,36 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
             }
         }
         viewModelScope.launch {
-            val changes = app.onlineContentRepository.revision.map { Unit }
-            merge(changes, shelfRetries).collectLatest {
-                onShelf =
-                    try {
-                        withContext(Dispatchers.IO) {
-                            app.onlineContentRepository
-                                .listBookmarked()
-                                .filter { it.key.pluginId == id }
-                                .mapTo(mutableSetOf()) { it.key.sourceId }
-                        }
-                    } catch (_: IOException) {
-                        // Keep the last known membership until a retry or the next shelf change.
-                        shelfReadFailed = true
-                        return@collectLatest
-                    }
-                shelfReadFailed = false
-                selection -= onShelf
-            }
+            val revisions = app.onlineContentRepository.revision
+            combine(revisions, shelfRetries) { revision, _ -> revision }
+                .collectLatest { readShelf(it) }
         }
     }
 
     fun retryShelfRead() {
-        shelfRetries.tryEmit(Unit)
+        shelfRetries.value++
+    }
+
+    private suspend fun readShelf(revision: Int) {
+        val shelf = app.onlineContentRepository
+        val bookmarks =
+            try {
+                withContext(Dispatchers.IO) {
+                    shelf.listBookmarked()
+                        .filter { it.key.pluginId == id }
+                        .mapTo(mutableSetOf()) { it.key.sourceId }
+                }
+            } catch (_: IOException) {
+                // Keep the last known membership until a retry or the next shelf change.
+                currentCoroutineContext().ensureActive()
+                if (revision == shelf.revision.value) shelfReadFailed = true
+                return
+            }
+        currentCoroutineContext().ensureActive()
+        if (revision != shelf.revision.value) return
+        onShelf = bookmarks
+        shelfReadFailed = false
+        selection -= onShelf
     }
 
     private fun perform(block: suspend (PluginSessionState) -> Unit) {
