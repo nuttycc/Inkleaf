@@ -439,6 +439,9 @@ try {
     Derives YYYY.MM.DD.N from the Shanghai date and each plugin's published
     index entry. Only the packaged manifest receives the version. Without
     -Push, the ZIPs and index diff are previews and consume no numbers.
+
+    Upgrade the Inkleaf host before publishing calendar versions to the shared
+    index. Older SemVer-only hosts cannot install or update these packages.
 .PARAMETER Plugins
     Directory names below plugin-sources.
 .PARAMETER RepoDir
