@@ -411,25 +411,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Shelf warmup hides the initial empty-to-grid transition, but it is best-effort and may
-        // never keep the splash screen longer than the bounded startup budget.
-        var shelfWarm by mutableStateOf(false)
-        lifecycleScope.launch {
-            try {
-                withTimeout(SHELF_WARMUP_TIMEOUT_MS.milliseconds) {
-                    (application as InkleafApplication).awaitShelfWarmup()
-                }
-            } catch (error: TimeoutCancellationException) {
-                Timber.w(error, "Shelf warmup timed out; continuing startup")
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Timber.w(error, "Shelf warmup failed; continuing startup")
-            } finally {
-                shelfWarm = true
-            }
-        }
-        splashScreen.setKeepOnScreenCondition { initialTheme == null || !shelfWarm }
+        splashScreen.setKeepOnScreenCondition { initialTheme == null }
 
         setContent {
             // 主题没读到前不组合内容：此时启动画面还在屏上，用户看不到空窗
@@ -881,7 +863,6 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val THEME_LOAD_TIMEOUT_MS = 5_000L
-        const val SHELF_WARMUP_TIMEOUT_MS = 3_000L
         const val STATE_EXTERNAL_OPEN_SEQUENCE = "external_open_sequence"
         const val STATE_FIRST_EXTERNAL_OPEN = "first_external_open"
         const val STATE_EXTERNAL_OPEN_URI = "external_open_uri"

@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.shareIn
@@ -179,19 +180,21 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
             )
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    // Share one DataStore subscription. Only the controls may use a default before it emits.
+    val filter: StateFlow<ShelfFilter?> =
+        settingsRepo.filter.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val loadedFilter = filter.filterNotNull()
+
     /** One presentation state gates the first frame on both stores and keeps ordering stable. */
     internal val shelfState: StateFlow<ShelfUiState?> =
-        combine(repo.observeAll(), repo.observeAllChapters(), onlineEntries, settingsRepo.filter) {
-                comics,
-                chapters,
-                online,
-                filter ->
-                buildShelfEntries(comics, chapters, online, filter)
-            }
+        combine(
+                repo.observeAll(),
+                repo.observeAllChapters(),
+                onlineEntries,
+                loadedFilter,
+                ::buildShelfEntries,
+            )
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    val filter: StateFlow<ShelfFilter> =
-        settingsRepo.filter.stateIn(viewModelScope, SharingStarted.Eagerly, ShelfFilter())
 
     /** 排版设置。initial 给默认构造的设置对象：DataStore 首次发射前 网格就有合法参数可用，且默认值与"从未写入"的语义一致，不会闪变 */
     val layoutSettings: StateFlow<ShelfLayoutSettings> =
@@ -235,7 +238,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
         // 如果当前筛选的分组被删除，回到"全部"；否则用户会看到一个
         // 永远为空、也没有入口解释原因的书架。
         viewModelScope.launch {
-            combine(groups, filter) { groups, filter -> groups?.let(filter::missingGroupId) }
+            combine(groups, loadedFilter) { groups, filter -> groups?.let(filter::missingGroupId) }
                 .collect { missingId ->
                     // The groups flow can lag a just-created group, so confirm before resetting.
                     if (missingId != null && !repo.groupExists(missingId)) {

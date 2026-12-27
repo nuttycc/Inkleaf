@@ -2,13 +2,14 @@ package com.exio.inkleaf
 
 import android.app.Application
 import android.os.Process
+import androidx.room.useReaderConnection
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.exio.inkleaf.data.AlbumExporter
 import com.exio.inkleaf.data.AlbumRepository
-import com.exio.inkleaf.data.ComicRepository
 import com.exio.inkleaf.data.OnlinePageCache
 import com.exio.inkleaf.data.ReaderCache
+import com.exio.inkleaf.data.db.AppDatabase
 import com.exio.inkleaf.diagnostics.LocalDiagnostics
 import com.exio.inkleaf.plugin.OnlineContentRepository
 import com.exio.inkleaf.plugin.PluginBrowseRepository
@@ -30,11 +31,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -132,7 +130,6 @@ class InkleafApplication : Application(), ImageLoaderFactory {
             followSslRedirects = true,
         )
     }
-    private lateinit var shelfWarmup: Deferred<Unit>
 
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this).callFactory { onlineImageCallFactory }.build()
@@ -150,13 +147,16 @@ class InkleafApplication : Application(), ImageLoaderFactory {
             AlbumRepository(this@InkleafApplication).cleanupOnColdStart()
             AlbumExporter.cleanupOnColdStart(this@InkleafApplication)
         }
-        shelfWarmup = applicationScope.async {
-            ComicRepository(this@InkleafApplication).observeAll().first()
+        applicationScope.launch {
+            try {
+                // Opening the connection warms Room; the shelf flow owns the first list query.
+                AppDatabase.getInstance(this@InkleafApplication).useReaderConnection {}
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Timber.w(error, "Could not pre-open the shelf database")
+            }
         }
-    }
-
-    suspend fun awaitShelfWarmup() {
-        shelfWarmup.await()
     }
 
     private fun installUncaughtExceptionHandler() {

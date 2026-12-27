@@ -163,7 +163,7 @@ fun ShelfScreen(
     val context = LocalContext.current
     val shelfState by viewModel.shelfState.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
-    val filter by viewModel.filter.collectAsStateWithLifecycle()
+    val filter = viewModel.filter.collectAsStateWithLifecycle().value ?: ShelfFilter()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
     val layout by viewModel.layoutSettings.collectAsStateWithLifecycle()
     val lastPickedFolder by viewModel.lastPickedFolder.collectAsStateWithLifecycle()
@@ -467,7 +467,7 @@ fun ShelfScreen(
             Crossfade(targetState = phase, animationSpec = tween(200), label = "shelfPhase") {
                 current ->
                 when (current) {
-                    // Room 首批数据未到：留白（且通常被启动画面盖住）
+                    // 本地、在线记录和筛选条件到齐前保持留白，避免误显示空书架。
                     ShelfPhase.LOADING -> Box(modifier = Modifier.fillMaxSize())
                     ShelfPhase.EMPTY ->
                         Box(
