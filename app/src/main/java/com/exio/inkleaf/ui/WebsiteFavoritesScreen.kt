@@ -47,8 +47,11 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -57,6 +60,7 @@ private val allFavorites = PluginFilterOption("", "全部")
 private class WebsiteFavoritesModel(private val app: InkleafApplication, private val id: String) :
     ViewModel() {
     private val repository = app.websiteFavorites
+    private val shelfRetries = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private var job: Job? = null
     private var loadedGeneration by mutableStateOf<Long?>(null)
     private var cursor by mutableStateOf<String?>(null)
@@ -99,7 +103,8 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
             }
         }
         viewModelScope.launch {
-            app.onlineContentRepository.revision.collectLatest {
+            val changes = app.onlineContentRepository.revision.map { Unit }
+            merge(changes, shelfRetries).collectLatest {
                 onShelf =
                     try {
                         withContext(Dispatchers.IO) {
@@ -109,7 +114,7 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                                 .mapTo(mutableSetOf()) { it.key.sourceId }
                         }
                     } catch (_: IOException) {
-                        // Keep the last known membership and retry on the next shelf revision.
+                        // Keep the last known membership until a retry or the next shelf change.
                         shelfReadFailed = true
                         return@collectLatest
                     }
@@ -117,6 +122,10 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                 selection -= onShelf
             }
         }
+    }
+
+    fun retryShelfRead() {
+        shelfRetries.tryEmit(Unit)
     }
 
     private fun perform(block: suspend (PluginSessionState) -> Unit) {
@@ -285,7 +294,13 @@ internal fun WebsiteFavoritesScreen(
             }
             item { SheetSectionLabel(session.account ?: pluginId) }
             if (model.shelfReadFailed)
-                item { InkleafInfoListItem("暂时无法读取书架，漫画的书架状态可能不准确。") }
+                item {
+                    InkleafActionListItem(
+                        "重新读取书架",
+                        model::retryShelfRead,
+                        supporting = "暂时无法读取书架，漫画的书架状态可能不准确。",
+                    )
+                }
             if (model.folders.size > 1)
                 item {
                     LazyRow(

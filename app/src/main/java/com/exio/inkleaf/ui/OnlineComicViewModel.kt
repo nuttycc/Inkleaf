@@ -57,8 +57,12 @@ internal data class OnlineComicUiState(
     val comicActions: List<PluginActionDescriptor> = emptyList(),
     val isComicActionRunning: Boolean = false,
     val position: OnlineReadingPosition? = null,
-    val errorMessage: String? = null,
-)
+    val operationError: String? = null,
+    val userRecordError: String? = null,
+) {
+    val errorMessage: String?
+        get() = operationError ?: userRecordError
+}
 
 /**
  * The reading entry an online comic detail screen offers: resume a stored position, or start at the
@@ -201,7 +205,9 @@ internal class OnlineComicViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _state.value = _state.value.copy(errorMessage = "暂时无法读取书架和阅读进度")
+                currentCoroutineContext().ensureActive()
+                if (revision == repository.revision.value)
+                    _state.value = _state.value.copy(userRecordError = "暂时无法读取书架和阅读进度")
                 return
             }
         bookmarkMutationMutex.withLock {
@@ -216,6 +222,7 @@ internal class OnlineComicViewModel(
             _state.value =
                 _state.value.copy(
                     isBookmarked = pendingBookmark ?: bookmarked,
+                    userRecordError = null,
                     position = record?.position,
                     newChapterIds = record?.newChapterIds.orEmpty(),
                 )
@@ -599,7 +606,7 @@ internal class OnlineComicViewModel(
                     _state.value =
                         _state.value.copy(
                             isBookmarked = persistedBookmarkState,
-                            errorMessage = error.message?.let { "书架状态保存失败：$it" } ?: "书架状态保存失败",
+                            operationError = error.message?.let { "书架状态保存失败：$it" } ?: "书架状态保存失败",
                         )
                 }
             }
@@ -611,7 +618,7 @@ internal class OnlineComicViewModel(
         refreshJob?.cancel()
         refreshJob =
             viewModelScope.launch {
-                _state.value = _state.value.copy(errorMessage = null)
+                _state.value = _state.value.copy(operationError = null)
                 val repository = application.onlineContentRepository
                 if (force) readUserRecord(repository.revision.value)
                 val startup =
@@ -682,7 +689,7 @@ internal class OnlineComicViewModel(
                     _state.value =
                         _state.value.copy(
                             // 分类器对未知类别保留原始文案（插件自带的往往更具体）
-                            errorMessage = error.toContentLoadError().message
+                            operationError = error.toContentLoadError().message
                         )
                 } finally {
                     if (generation == refreshGeneration) {
