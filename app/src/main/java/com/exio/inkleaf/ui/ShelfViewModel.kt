@@ -31,6 +31,7 @@ import com.exio.inkleaf.data.ShelfSettingsRepository
 import com.exio.inkleaf.data.ShelfSourceFilter
 import com.exio.inkleaf.data.db.BookSourceType
 import com.exio.inkleaf.data.db.ComicEntity
+import com.exio.inkleaf.data.db.FolderWithCount
 import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.db.OnlineComicGroupEntity
 import com.exio.inkleaf.data.fileNameForTitle
@@ -85,7 +86,8 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
     private val settingsRepo = ShelfSettingsRepository(app)
 
     private val onlineRepo = (app as InkleafApplication).onlineContentRepository
-    val folders = repo.observeFolders().stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val folders: StateFlow<List<FolderWithCount>?> =
+        repo.observeFolders().stateIn(viewModelScope, SharingStarted.Lazily, null)
     private val preferences = app.getSharedPreferences("shelf_updates", Context.MODE_PRIVATE)
     val autoCheck = MutableStateFlow(preferences.getBoolean("enabled", false))
     val checking = MutableStateFlow(false)

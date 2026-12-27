@@ -172,7 +172,14 @@ fun ShelfScreen(
     val checking by viewModel.checking.collectAsStateWithLifecycle()
     var library by rememberSaveable { mutableStateOf(false) }
     var section by rememberSaveable(library) { mutableStateOf(ShelfSection.ALL) }
-    var folderId by rememberSaveable(library) { mutableStateOf<Long?>(null) }
+    var requestedFolderId by rememberSaveable(library) { mutableStateOf<Long?>(null) }
+    val selectedFolder = requestedFolderId?.let { id -> folders?.find { it.folder.id == id }?.folder }
+    val folderId = selectedFolder?.id
+    val restoringFolder = requestedFolderId != null && folders == null
+    // Settings can unlink a folder while this screen is on the back stack.
+    if (requestedFolderId != null && folders != null && selectedFolder == null) {
+        LaunchedEffect(requestedFolderId) { requestedFolderId = null }
+    }
     var query by rememberSaveable(library) { mutableStateOf("") }
     var searching by rememberSaveable(library) { mutableStateOf(false) }
     var showLibraryOptions by remember { mutableStateOf(false) }
@@ -199,6 +206,7 @@ fun ShelfScreen(
     val all =
         shelfState?.let {
             when {
+                restoringFolder -> null
                 library -> it.library
                 section == ShelfSection.RESUME -> it.resume
                 else -> it.entries
@@ -257,7 +265,7 @@ fun ShelfScreen(
             uri ->
             if (uri != null) {
                 library = true
-                folderId = null
+                requestedFolderId = null
                 section = ShelfSection.ALL
                 viewModel.addFolder(uri)
             }
@@ -271,7 +279,7 @@ fun ShelfScreen(
             if (uri != null) {
                 if (comicId == null) {
                     library = true
-                    folderId = null
+                    requestedFolderId = null
                     section = ShelfSection.ALL
                 }
                 viewModel.addSeriesFolder(uri, comicId)
@@ -389,10 +397,11 @@ fun ShelfScreen(
                 ) {
                     ShelfFilterBar(
                         label =
-                            if (library)
-                                folders.find { it.folder.id == folderId }?.folder?.displayName
-                                    ?: "全部文件夹"
-                            else shelfFilterTitle(filter, groups),
+                            when {
+                                !library -> shelfFilterTitle(filter, groups)
+                                restoringFolder -> "正在加载文件夹…"
+                                else -> selectedFolder?.displayName ?: "全部文件夹"
+                            },
                         onClick = {
                             if (library) showLibraryOptions = true else showGroupSheet = true
                         },
@@ -400,7 +409,7 @@ fun ShelfScreen(
                     )
                     if (!library) TextButton(onClick = { library = true }) { Text("本地书库") }
                     else if (folderId != null)
-                        TextButton(onClick = { folderId?.let(viewModel::shelveFolder) }) {
+                        TextButton(onClick = { viewModel.shelveFolder(folderId) }) {
                             Text("整夹加入书架")
                         }
                     else if (section == ShelfSection.OWNED)
@@ -617,17 +626,17 @@ fun ShelfScreen(
                     "全部文件夹",
                     folderId == null,
                     {
-                        folderId = null
+                        requestedFolderId = null
                         section = ShelfSection.ALL
                         showLibraryOptions = false
                     },
                 )
-                folders.forEach { item ->
+                folders.orEmpty().forEach { item ->
                     InkleafChoiceListItem(
                         "${item.folder.displayName} · ${item.comicCount} 本",
                         folderId == item.folder.id,
                         {
-                            folderId = item.folder.id
+                            requestedFolderId = item.folder.id
                             section = ShelfSection.ALL
                             showLibraryOptions = false
                         },
