@@ -19,7 +19,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -69,7 +68,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
@@ -84,7 +82,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -136,12 +133,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-
-private data class ReaderPageTarget(
-    val key: ReaderPageStateKey,
-    val volume: ComicVolume,
-    val page: Int,
-)
 
 private enum class ReaderStatePhase {
     LOADING,
@@ -480,36 +471,16 @@ private fun ComicPager(
             isTransitionPage = isTransitionPage,
             isCurrentVolumeActive = isCurrentVolumeActive,
         )
-    val currentPageTarget =
-        currentWindowPage?.let { page ->
-            ReaderPageTarget(
-                key = page.pageKey.toReaderPageStateKey(),
-                volume = page.chapter.payload.volume,
-                page = page.pageIndex,
-            )
+    val currentPageStateKey =
+        when {
+            pagerChapterWindow != null -> currentWindowPage?.pageKey?.toReaderPageStateKey()
+            currentRealPage in 0 until volume.totalPageCount ->
+                PageIdentity.stateKey(volume, currentRealPage)
+            else -> null
         }
-            ?: if (!isTransitionPage && currentRealPage in 0 until volume.totalPageCount) {
-                ReaderPageTarget(
-                    key = PageIdentity.stateKey(volume, currentRealPage),
-                    volume = volume,
-                    page = currentRealPage,
-                )
-            } else {
-                null
-            }
-    val currentPageStateKey = currentPageTarget?.key
-
-    var zoomedPage by remember { mutableStateOf<ReaderPageStateKey?>(null) }
-    var zoomToggleRequest by remember { mutableIntStateOf(0) }
-    var zoomResetRequest by remember { mutableIntStateOf(0) }
-    var zoomTogglePage by remember { mutableStateOf<ReaderPageStateKey?>(null) }
-    var zoomResetPage by remember { mutableStateOf<ReaderPageStateKey?>(null) }
-    var zoomToggleAnchor by remember { mutableStateOf(Offset.Unspecified) }
-    val isCurrentPageZoomed =
-        readerIsCurrentPageZoomed(
-            currentPageStateKey = currentPageStateKey,
-            zoomedPage = zoomedPage,
-        )
+    // Only the current page owns a transform. Returning to a page never replays an old double tap.
+    val zoom = remember(currentPageStateKey) { currentPageStateKey?.let { ReaderZoomState() } }
+    val isCurrentPageZoomed = zoom?.isZoomed == true
     var activePanel by remember { mutableStateOf<ReaderPanel?>(null) }
     var chapterLayoutVersion by remember(currentVolume) { mutableIntStateOf(0) }
     val volumeChapters by
@@ -531,7 +502,6 @@ private fun ComicPager(
         if (!showControls) activePanel = null
     }
     LaunchedEffect(currentPageStateKey) {
-        zoomedPage = null
         activePanel = null
     }
 
@@ -594,14 +564,17 @@ private fun ComicPager(
         readerChapters?.getOrNull(currentReaderChapterIndex)?.title ?: chapterTitle
 
     // 点击和未来按键都通过同一个逻辑方向入口；Pager 滑动仍由原生 Pager 驱动。
-    val turnPage: (ReaderTransitionDirection) -> Unit = { direction ->
+    val turnPage: (ReaderTransitionDirection) -> Unit = turn@{ direction ->
         val delta = readerPageTurnDelta(direction)
+        val page = pagerState.currentPage
         if (pagerChapterWindow != null) {
+            // A newly adopted window can be smaller until Pager applies its new anchor.
+            if (page !in pagerChapterWindow.items.indices) return@turn
             when (
                 val result =
                     readerPageTurnResult(
                         pagerChapterWindow.items,
-                        pagerState.currentPage,
+                        page,
                         delta,
                     )
             ) {
@@ -610,9 +583,8 @@ private fun ComicPager(
                 ReaderPageTurnResult.NoChange -> Unit
             }
         } else if (actions.isVolumeActive(currentVolume)) {
-            val requested = pagerState.currentPage + delta
-            val target = requested.coerceIn(0, pagerState.pageCount - 1)
-            if (target != pagerState.currentPage) {
+            val target = page + delta
+            if (target in 0 until pagerState.pageCount) {
                 scope.launch { pagerState.animateScrollToPage(target) }
             }
         }
@@ -672,49 +644,7 @@ private fun ComicPager(
         onConsumed = actions.onReaderMessageConsumed,
     )
 
-    Box(
-        modifier =
-            modifier
-                .fillMaxSize()
-                // 1x 时 Pager 接管单指拖动；放大后由当前页接管平移。
-                // 点按检测在移动超过阈值时自动作废，工具栏上的按钮/滑杆会消费
-                // 自己的事件，也不会误触发这里。
-                .pointerInput(
-                    pagerState.currentPage,
-                    pagerChapterWindow,
-                    zoomedPage,
-                    settings.pageDirection,
-                ) {
-                    detectTapGestures(
-                        onDoubleTap = { anchor ->
-                            zoomToggleAnchor = anchor
-                            zoomTogglePage = currentPageStateKey
-                            zoomToggleRequest++
-                        },
-                        onTap = { offset ->
-                            val third = size.width / 3f
-                            when {
-                                isCurrentPageZoomed && offset.x !in third..(third * 2) -> Unit
-                                offset.x < third ->
-                                    turnPage(
-                                        readerTapTurnDirection(
-                                            pageDirection = settings.pageDirection,
-                                            isLeftZone = true,
-                                        )
-                                    )
-                                offset.x > third * 2 ->
-                                    turnPage(
-                                        readerTapTurnDirection(
-                                            pageDirection = settings.pageDirection,
-                                            isLeftZone = false,
-                                        )
-                                    )
-                                else -> onToggleControls()
-                            }
-                        },
-                    )
-                }
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
         HorizontalPager(
             state = pagerState,
             // Local readers prefetch decoded pages without retaining off-screen compositions.
@@ -724,11 +654,20 @@ private fun ComicPager(
                 readerPagerUserScrollEnabled(
                     isTransitionPage = isTransitionPage,
                     isZoomed = isCurrentPageZoomed,
+                    isMultiTouchGesture = zoom?.isMultiTouchGesture == true,
                 ),
             key = { page ->
                 pagerChapterWindow?.items?.getOrNull(page)?.saveablePagerKey() ?: "single:$page"
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier =
+                Modifier.fillMaxSize().readerTaps(
+                    pagerState = pagerState,
+                    chapterWindow = pagerChapterWindow,
+                    zoom = zoom,
+                    pageDirection = settings.pageDirection,
+                    onTurnPage = turnPage,
+                    onToggleControls = onToggleControls,
+                ),
         ) { page ->
             if (pagerChapterWindow != null) {
                 when (val item = pagerChapterWindow.items[page]) {
@@ -741,23 +680,13 @@ private fun ComicPager(
                             page = item.pageIndex,
                             contentColor = stagePalette.content,
                             pageStateKey = pageStateKey,
-                            currentPageStateKey = currentPageStateKey,
+                            zoom = zoom.takeIf { pageStateKey == currentPageStateKey },
                             cacheKeyPrefix = content.cacheKeyPrefix,
                             thumbnail =
                                 features.thumbnailsByKey[pageStateKey]
                                     ?: features.thumbnails[item.pageIndex].takeIf {
                                         isActiveVolume
                                     },
-                            zoomToggleRequest = zoomToggleRequest,
-                            zoomResetRequest = zoomResetRequest,
-                            zoomTogglePage = zoomTogglePage,
-                            zoomResetPage = zoomResetPage,
-                            zoomToggleAnchor = zoomToggleAnchor,
-                            onZoomChanged = { isZoomed ->
-                                if (page == pagerState.currentPage) {
-                                    zoomedPage = if (isZoomed) pageStateKey else null
-                                }
-                            },
                             onVolumeTaskStarted = actions.onVolumeTaskStarted,
                             onVolumeTaskFinished = actions.onVolumeTaskFinished,
                         )
@@ -794,21 +723,11 @@ private fun ComicPager(
                     page = page,
                     contentColor = stagePalette.content,
                     pageStateKey = pageStateKey,
-                    currentPageStateKey = currentPageStateKey,
+                    zoom = zoom.takeIf { pageStateKey == currentPageStateKey },
                     cacheKeyPrefix = cacheKeyPrefix,
                     pageBitmaps = pageBitmaps,
                     initialViewportSize = initialSize,
                     thumbnail = features.thumbnails[page],
-                    zoomToggleRequest = zoomToggleRequest,
-                    zoomResetRequest = zoomResetRequest,
-                    zoomTogglePage = zoomTogglePage,
-                    zoomResetPage = zoomResetPage,
-                    zoomToggleAnchor = zoomToggleAnchor,
-                    onZoomChanged = { isZoomed ->
-                        if (page == pagerState.currentPage) {
-                            zoomedPage = if (isZoomed) pageStateKey else null
-                        }
-                    },
                     onVolumeTaskStarted = actions.onVolumeTaskStarted,
                     onVolumeTaskFinished = actions.onVolumeTaskFinished,
                 )
@@ -868,10 +787,7 @@ private fun ComicPager(
             title = title,
             isZoomed = !isTransitionPage && isCurrentPageZoomed,
             onBack = onBack,
-            onResetZoom = {
-                zoomResetPage = currentPageStateKey
-                zoomResetRequest++
-            },
+            onResetZoom = { zoom?.reset() },
             onImport = actions.onImport,
             isImporting = actions.isImporting,
             modifier = Modifier.align(Alignment.TopCenter),
@@ -1113,6 +1029,8 @@ private fun ReaderTopBar(
             modifier =
                 Modifier.fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.65f))
+                    // Keep gaps between controls out of the pager's hit path.
+                    .pointerInput(Unit) {}
                     .statusBarsPadding()
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1188,6 +1106,7 @@ private fun ReaderBottomControls(
                     // Attached content must remain legible over monochrome artwork.
                     // This is one shared reader-control surface, not a translucent sheet.
                     .background(Color.Black)
+                    .pointerInput(Unit) {}
                     .navigationBarsPadding()
                     .onSizeChanged { onHeightChanged(it.height) }
                     .padding(vertical = 8.dp),
@@ -1732,15 +1651,9 @@ private fun ComicPage(
     page: Int,
     contentColor: Color,
     pageStateKey: ReaderPageStateKey,
-    currentPageStateKey: ReaderPageStateKey?,
+    zoom: ReaderZoomState?,
     cacheKeyPrefix: String,
     thumbnail: ImageBitmap?,
-    zoomToggleRequest: Int,
-    zoomResetRequest: Int,
-    zoomTogglePage: ReaderPageStateKey?,
-    zoomResetPage: ReaderPageStateKey?,
-    zoomToggleAnchor: Offset,
-    onZoomChanged: (Boolean) -> Unit,
     onVolumeTaskStarted: (ComicVolume) -> Boolean,
     onVolumeTaskFinished: (ComicVolume) -> Unit,
     pageBitmaps: ReaderPageBitmaps? = null,
@@ -1748,91 +1661,32 @@ private fun ComicPage(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var scale by remember(pageStateKey) { mutableFloatStateOf(MIN_ZOOM_SCALE) }
-    var offset by remember(pageStateKey) { mutableStateOf(Offset.Zero) }
     var viewportSize by remember(pageStateKey) { mutableStateOf(initialViewportSize) }
-    var useZoomedPdfRender by remember(pageStateKey) { mutableStateOf(false) }
     var decodeRetryRequest by remember(pageStateKey) { mutableIntStateOf(0) }
     // 网络类失败的手动重试：点击错误页触发 produceState 重跑（滑走再滑回的显式替代）
     var pageRetryRequest by remember(pageStateKey) { mutableIntStateOf(0) }
     var decodeFailure by remember(pageStateKey) { mutableStateOf<ContentLoadError?>(null) }
-    val isCurrentPage = pageStateKey == currentPageStateKey
-    fun resetZoom() {
-        scale = MIN_ZOOM_SCALE
-        offset = Offset.Zero
-    }
-
-    fun toggleZoom(anchor: Offset) {
-        if (scale > ZOOMED_THRESHOLD) {
-            resetZoom()
-        } else {
-            scale = DEFAULT_ZOOM_SCALE
-            val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
-            offset =
-                if (anchor != Offset.Unspecified) {
-                    val requested = (center - anchor) * (DEFAULT_ZOOM_SCALE - 1f)
-                    val maxX = viewportSize.width * (DEFAULT_ZOOM_SCALE - 1f) / 2f
-                    val maxY = viewportSize.height * (DEFAULT_ZOOM_SCALE - 1f) / 2f
-                    Offset(
-                        x = requested.x.coerceIn(-maxX, maxX),
-                        y = requested.y.coerceIn(-maxY, maxY),
-                    )
-                } else {
-                    Offset.Zero
-                }
-        }
-    }
-
+    val isCurrentPage = zoom != null
+    val isZoomed = zoom?.isZoomed == true
     val transformState = rememberTransformableState { centroid, zoomChange, panChange, _ ->
-        val nextScale = (scale * zoomChange).coerceIn(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
-        if (nextScale <= ZOOMED_THRESHOLD) {
-            resetZoom()
-            return@rememberTransformableState
-        }
-        val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
-        val maxX = viewportSize.width * (nextScale - 1f) / 2f
-        val maxY = viewportSize.height * (nextScale - 1f) / 2f
-        // Scale the existing translation with the zoom delta so the content under
-        // the gesture centroid stays anchored while the viewport magnifies.
-        val requested = offset * zoomChange + (centroid - center) * (1f - zoomChange) + panChange
-        scale = nextScale
-        offset =
-            Offset(
-                x = requested.x.coerceIn(-maxX, maxX),
-                y = requested.y.coerceIn(-maxY, maxY),
-            )
+        zoom?.transform(viewportSize, centroid, zoomChange, panChange)
     }
 
-    LaunchedEffect(isCurrentPage) {
-        if (!isCurrentPage) resetZoom()
-    }
-
-    LaunchedEffect(zoomToggleRequest, zoomTogglePage) {
-        if (zoomTogglePage == pageStateKey) toggleZoom(zoomToggleAnchor)
-    }
-
-    LaunchedEffect(zoomResetRequest, zoomResetPage) {
-        if (zoomResetPage == pageStateKey) resetZoom()
-    }
-
-    LaunchedEffect(scale, pageStateKey) {
-        onZoomChanged(scale > ZOOMED_THRESHOLD)
-    }
-
-    LaunchedEffect(isCurrentPage, scale > ZOOMED_THRESHOLD) {
-        if (!isCurrentPage || scale <= ZOOMED_THRESHOLD) {
-            useZoomedPdfRender = false
-        } else {
-            delay(PDF_ZOOM_RENDER_DEBOUNCE_MS.milliseconds)
-            useZoomedPdfRender = true
-        }
-    }
+    // Only PDF needs a second decode. Leaving zoom removes the timer and its result together.
+    val useZoomedPdfRender =
+        if (volume.supportsZoomedPageBitmap && isZoomed) {
+            val ready by produceState(initialValue = false, key1 = zoom) {
+                delay(PDF_ZOOM_RENDER_DEBOUNCE_MS.milliseconds)
+                value = true
+            }
+            ready
+        } else false
 
     val pageRenderRequest =
         targetedPageRenderRequest(
             supportsTargetedPageBitmap = volume.supportsTargetedPageBitmap,
             viewportSize = viewportSize,
-            zoomed = volume.supportsZoomedPageBitmap && useZoomedPdfRender && isCurrentPage,
+            zoomed = useZoomedPdfRender,
         )
 
     val contentKeys =
@@ -1893,7 +1747,7 @@ private fun ComicPage(
         }
 
     if (
-        pageBitmaps != null && isCurrentPage && !useZoomedPdfRender &&
+        pageBitmaps != null && isCurrentPage && !isZoomed &&
             pageRenderRequest != null && (content as? PageContent.Bitmap)?.request == pageRenderRequest
     ) {
         LifecycleStartEffect(pageBitmaps, pageStateKey, pageRenderRequest) {
@@ -1905,7 +1759,7 @@ private fun ComicPage(
     Box(
         modifier =
             modifier.fillMaxSize().clipToBounds().onSizeChanged { size ->
-                if (viewportSize != IntSize.Zero && viewportSize != size) resetZoom()
+                if (viewportSize != IntSize.Zero && viewportSize != size) zoom?.reset()
                 viewportSize = size
             },
         contentAlignment = Alignment.Center,
@@ -1915,17 +1769,18 @@ private fun ComicPage(
         Box(
             modifier =
                 Modifier.fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y
-                    }
+                    // Keep pointer coordinates in viewport pixels, outside the scaled layer.
                     .transformable(
                         state = transformState,
-                        canPan = { scale > ZOOMED_THRESHOLD },
+                        canPan = { zoom?.isZoomed == true },
                         enabled = isCurrentPage,
-                    ),
+                    )
+                    .graphicsLayer {
+                        scaleX = zoom?.scale ?: 1f
+                        scaleY = scaleX
+                        translationX = zoom?.offset?.x ?: 0f
+                        translationY = zoom?.offset?.y ?: 0f
+                    },
             contentAlignment = Alignment.Center,
         ) {
             // 垫底层：远跳到未加载页时，原图要经历 zip 解压 + 解码（几十到
@@ -2123,10 +1978,6 @@ private fun ReaderPageStatus(
     }
 }
 
-private const val MIN_ZOOM_SCALE = 1f
-private const val ZOOMED_THRESHOLD = 1.01f
-private const val DEFAULT_ZOOM_SCALE = 2f
-private const val MAX_ZOOM_SCALE = 3f
 private const val PDF_ZOOM_RENDER_DEBOUNCE_MS = 180L
 private const val PDF_ZOOM_RENDER_MULTIPLIER = 3
 private const val MAX_PDF_RENDER_PIXELS = 8_000_000L

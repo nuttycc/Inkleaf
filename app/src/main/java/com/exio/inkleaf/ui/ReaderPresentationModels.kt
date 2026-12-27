@@ -57,11 +57,6 @@ internal fun readerPageStatusTone(settings: ReaderSettings): ReaderPageStatusTon
             }
     }
 
-internal fun readerIsCurrentPageZoomed(
-    currentPageStateKey: ReaderPageStateKey?,
-    zoomedPage: ReaderPageStateKey?,
-): Boolean = currentPageStateKey != null && zoomedPage == currentPageStateKey
-
 internal sealed interface ReaderTransitionStatus {
     data object Loading : ReaderTransitionStatus
 
@@ -109,7 +104,8 @@ internal fun readerTransitionHeading(transition: ReaderChapterTransition): Strin
 internal fun readerPagerUserScrollEnabled(
     isTransitionPage: Boolean,
     isZoomed: Boolean,
-): Boolean = isTransitionPage || !isZoomed
+    isMultiTouchGesture: Boolean,
+): Boolean = isTransitionPage || (!isZoomed && !isMultiTouchGesture)
 
 internal sealed interface ReaderPresentationState {
     data object Loading : ReaderPresentationState
