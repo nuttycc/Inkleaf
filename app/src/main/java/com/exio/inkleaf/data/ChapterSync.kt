@@ -46,8 +46,12 @@ object ChapterSync {
         // No old bookmark can tell us which of two already identical tokens it belongs to.
         check(!reconnect || !hasConflicts) { "原有 PDF 章节标识重复，无法安全地重新关联" }
         val existingByKey =
-            if (reconnect && existing.isNotEmpty()) matchRelocated(existing, scanned)
-            else existing.associateBy { it.fileKey }
+            when {
+                reconnect && existing.isNotEmpty() -> matchRelocated(existing, scanned)
+                completeScan && !hasConflicts && existing.any { it.isPendingRestore } ->
+                    matchReturningFiles(existing, scanned, reservedTokens)
+                else -> existing.associateBy { it.fileKey }
+            }
         val matchedIds = scanned.mapNotNullTo(mutableSetOf()) { existingByKey[it.fileKey]?.id }
         val titles = buildChapterTitles(scanned, titleOf)
 
@@ -133,6 +137,39 @@ object ChapterSync {
         return token
     }
 
+    private val ChapterEntity.isPendingRestore: Boolean
+        get() = isMissing && fileKey.startsWith(RESTORED_MISSING_PDF_PREFIX)
+
+    /**
+     * A chapter absent during backup may first return after the directory is already linked.
+     * Keep all current document IDs authoritative and only reuse unambiguous placeholders.
+     */
+    private fun matchReturningFiles(
+        existing: List<ChapterEntity>,
+        scanned: List<LibraryScanner.ScannedFile>,
+        reservedTokens: Set<String>,
+    ): Map<String, ChapterEntity> {
+        val matches = existing.associateByTo(mutableMapOf()) { it.fileKey }
+        val byPath = existing.groupBy { it.relativePath.lowercase() }
+        val candidates = scanned.groupBy { it.relativePath.lowercase() }
+        for ((path, files) in candidates) {
+            val file = files.singleOrNull() ?: continue
+            if (file.fileKey in matches) continue
+            val chapter = byPath[path]?.singleOrNull() ?: continue
+            if (!chapter.isPendingRestore || !matchesMetadata(chapter, file)) continue
+            val token = BookmarkPageIdentity.pdfToken(file.fileKey)
+            if (token in reservedTokens && token != BookmarkPageIdentity.pdfToken(chapter)) continue
+            matches[file.fileKey] = chapter
+        }
+        return matches
+    }
+
+    private fun matchesMetadata(chapter: ChapterEntity, file: LibraryScanner.ScannedFile): Boolean {
+        val sameSize = (chapter.size ?: 0) > 0 && chapter.size == file.size
+        val sameTime = (chapter.lastModified ?: 0) > 0 && chapter.lastModified == file.lastModified
+        return sameSize || (sameTime && !metadataChanged(chapter.size, file.size))
+    }
+
     /**
      * Match stable document IDs first. A restored row only has its original token; a different
      * provider needs a unique relative path on both sides and corroborating metadata. Do not let
@@ -174,10 +211,7 @@ object ChapterSync {
             check(chapters.size == 1 && files.size == 1) { "无法区分同名 PDF：$path，请核对文件夹" }
             val chapter = chapters.single()
             val file = files.single()
-            val sameSize = (chapter.size ?: 0) > 0 && chapter.size == file.size
-            val sameTime =
-                (chapter.lastModified ?: 0) > 0 && chapter.lastModified == file.lastModified
-            check(sameSize || (sameTime && !metadataChanged(chapter.size, file.size))) {
+            check(matchesMetadata(chapter, file)) {
                 "无法核对《${chapter.title}》，请确认选择了原 PDF 文件夹"
             }
             claimed.add(chapter.id)

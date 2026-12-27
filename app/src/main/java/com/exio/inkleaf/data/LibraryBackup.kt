@@ -52,12 +52,12 @@ private data class PdfChapterSnapshot(
     val isNew: Boolean,
 ) {
     fun pendingChapter(localId: Long): ChapterEntity {
-        val key = if (isMissing) "restore:missing" else "restore:pdf"
+        val prefix = if (isMissing) RESTORED_MISSING_PDF_PREFIX else RESTORED_PDF_PREFIX
         return ChapterEntity(
             comicId = localId,
             chapterIndex = chapterIndex,
             uri = "inkleaf://restore/pdf/$localId/$pageToken",
-            fileKey = "$key:$localId:$pageToken",
+            fileKey = "$prefix$localId:$pageToken",
             title = title,
             relativePath = relativePath,
             mimeType = mimeType,

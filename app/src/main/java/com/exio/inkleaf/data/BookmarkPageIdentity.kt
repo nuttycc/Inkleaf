@@ -4,11 +4,14 @@ import com.exio.inkleaf.data.db.ChapterEntity
 import com.exio.inkleaf.data.db.ComicEntity
 import java.util.zip.ZipEntry
 
+internal const val RESTORED_PDF_PREFIX = "restore:pdf:"
+internal const val RESTORED_MISSING_PDF_PREFIX = "restore:missing:"
+
 /**
  * Restored chapters are all inaccessible until linked. Keep the original availability on re-export.
  */
 internal val ChapterEntity.wasMissingBeforeRestore: Boolean
-    get() = isMissing && !fileKey.startsWith("restore:pdf:")
+    get() = isMissing && !fileKey.startsWith(RESTORED_PDF_PREFIX)
 
 /** Resolve before filtering missing rows: a live chapter can take over the old index. */
 internal fun ComicEntity.lastReadPdfChapter(chapters: List<ChapterEntity>): ChapterEntity? {
