@@ -156,15 +156,32 @@ internal class OnlineChapterVolume(
         loadPage(globalPage, OnlinePageLoadPriority.SPECULATIVE, allowDescriptorRefresh = false)
     }
 
-    internal fun replaceDescriptors(refresh: OnlineChapterRefresh): Boolean {
+    internal fun replaceDescriptors(refresh: OnlineChapterRefresh): Boolean =
+        replaceDescriptors(refresh, expected = null, thumbnailPage = null)
+
+    private fun replaceDescriptors(
+        refresh: OnlineChapterRefresh,
+        expected: ChapterSource?,
+        thumbnailPage: Int?,
+    ): Boolean {
         if (!sameStablePages(refresh.pages)) return false
         protect(refresh.cacheIdentity)
         // HTTP retries and periodic revalidation can race. Publish descriptors, disk identity
         // and generation together; rotating URLs alone must not invalidate thumbnails.
         val prefix = refresh.cacheIdentity.readerCacheKeyPrefix
         source.update { previous ->
+            // A periodic check may already have replaced the failed HTTP target while we waited.
+            if (expected != null && previous !== expected) return true
             val generation = previous.generation.takeIf { it.prefix == prefix } ?: CacheGeneration(prefix)
-            ChapterSource(refresh.pages, refresh.cacheIdentity, generation)
+            // A prefix change automatically reissues visible requests. Each page may cause it
+            // once in that chain, even if several rejected pages take turns changing the prefix.
+            // A foreground or periodic refresh starts a new chain. URL-only retries stay local.
+            val rotatedBy = when {
+                thumbnailPage == null -> emptySet()
+                generation === previous.generation -> previous.rotatedByThumbnails
+                else -> previous.rotatedByThumbnails + thumbnailPage
+            }
+            ChapterSource(refresh.pages, refresh.cacheIdentity, generation, rotatedBy)
         }
         // The replacement brings fresh bytes for the same stable pages, so each page deserves
         // a new decode retry against the new cache identity.
@@ -216,7 +233,7 @@ internal class OnlineChapterVolume(
             if (
                 allowDescriptorRefresh &&
                     error.code in DESCRIPTOR_REFRESH_CODES &&
-                    refreshTarget(target, page)
+                    refreshTarget(target, page, priority)
             ) {
                 loadPage(page, priority, allowDescriptorRefresh = false)
             } else {
@@ -225,15 +242,21 @@ internal class OnlineChapterVolume(
         }
     }
 
-    private suspend fun refreshTarget(failed: PageTarget, page: Int): Boolean =
+    private suspend fun refreshTarget(
+        failed: PageTarget,
+        page: Int,
+        priority: OnlinePageLoadPriority,
+    ): Boolean =
         refreshMutex.withLock {
-            if (targetFor(page) != failed) return@withLock true
+            val snapshot = source.value
+            if (targetFor(page, snapshot) != failed) return@withLock true
+            val thumbnailPage = page.takeIf { priority == OnlinePageLoadPriority.SPECULATIVE }
+            if (thumbnailPage in snapshot.rotatedByThumbnails) return@withLock false
             val refreshed = refreshChapter?.invoke() ?: return@withLock false
-            replaceDescriptors(refreshed)
+            replaceDescriptors(refreshed, expected = snapshot, thumbnailPage = thumbnailPage)
         }
 
-    private fun targetFor(page: Int): PageTarget {
-        val snapshot = source.value
+    private fun targetFor(page: Int, snapshot: ChapterSource = source.value): PageTarget {
         return PageTarget(
             descriptor = snapshot.pages[page],
             key = OnlinePageCacheKey.create(snapshot.cacheIdentity, pageIdentities[page]),
@@ -395,6 +418,7 @@ internal class OnlineChapterVolume(
         val pages: List<PageDescriptor>,
         val cacheIdentity: OnlinePageCacheIdentity,
         val generation: CacheGeneration = CacheGeneration(cacheIdentity.readerCacheKeyPrefix),
+        val rotatedByThumbnails: Set<Int> = emptySet(),
     )
 
     private class PageResponseException(
