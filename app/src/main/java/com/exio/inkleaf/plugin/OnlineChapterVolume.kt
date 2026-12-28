@@ -170,8 +170,9 @@ internal class OnlineChapterVolume(
         // and generation together; rotating URLs alone must not invalidate thumbnails.
         val prefix = refresh.cacheIdentity.readerCacheKeyPrefix
         source.update { previous ->
-            // A periodic check may already have replaced the failed HTTP target while we waited.
-            if (expected != null && previous !== expected) return true
+            // Periodic revalidation can republish identical descriptors while the HTTP refresh
+            // is in flight. Only a real target change supersedes its result.
+            if (expected != null && !previous.hasSameTargets(expected)) return true
             val generation = previous.generation.takeIf { it.prefix == prefix } ?: CacheGeneration(prefix)
             // A prefix change automatically reissues visible requests. Each page may cause it
             // once in that chain, even if several rejected pages take turns changing the prefix.
@@ -419,7 +420,10 @@ internal class OnlineChapterVolume(
         val cacheIdentity: OnlinePageCacheIdentity,
         val generation: CacheGeneration = CacheGeneration(cacheIdentity.readerCacheKeyPrefix),
         val rotatedByThumbnails: Set<Int> = emptySet(),
-    )
+    ) {
+        fun hasSameTargets(other: ChapterSource): Boolean =
+            generation === other.generation && pages == other.pages
+    }
 
     private class PageResponseException(
         val code: Int,
