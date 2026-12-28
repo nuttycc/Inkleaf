@@ -115,7 +115,12 @@ interface ComicDao {
         """UPDATE comics SET uri = :uri, sourceType = 'IMPORTED_ARCHIVE', archiveContentKey = :contentKey,
                folderId = NULL, isMissing = 0, pageCount = :pageCount WHERE id = :id"""
     )
-    suspend fun updateImportedIdentity(id: Long, uri: String, contentKey: String, pageCount: Int): Int
+    suspend fun updateImportedIdentity(
+        id: Long,
+        uri: String,
+        contentKey: String,
+        pageCount: Int,
+    ): Int
 
     @Query(
         """UPDATE comics SET archiveContentKey = :contentKey

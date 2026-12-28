@@ -539,12 +539,10 @@ class ComicRepository(context: Context) {
                             archives.replaceImportedIdentity(book, savedUri, key, count)
                         },
                     ) {
-                        ReaderCache.wipeBook(appContext, id)
-                        if (book.inUserFolder)
-                            archives.releaseIfUnused(book.uri.toUri().archiveTree())
+                        cleanUpPreviousArchive(book)
                     }
                 } finally {
-                    staged.delete()
+                    staged.discardStagedCopy()
                 }
             }
         }
@@ -601,17 +599,25 @@ class ComicRepository(context: Context) {
                             )
                         },
                     ) {
-                        if (previous != null) ReaderCache.wipeBook(appContext, previous.id)
-                        if (target != null && target.folderId == null)
-                            releaseDocument(target.uri.toUri())
-                        if (previous?.inUserFolder == true)
-                            archives.releaseIfUnused(previous.uri.toUri().archiveTree())
+                        if (previous != null) cleanUpPreviousArchive(previous)
                     }
                 } finally {
-                    staged.delete()
+                    staged.discardStagedCopy()
                 }
             }
         }
+
+    private suspend fun cleanUpPreviousArchive(previous: ComicEntity) {
+        // A cache failure must not prevent releasing the previous grant.
+        tryArchiveCleanup { ReaderCache.wipeBook(appContext, previous.id) }
+        if (previous.inUserFolder) {
+            archives.releaseIfUnused(previous.uri.toUri().archiveTree())
+        } else if (
+            previous.sourceType == BookSourceType.EXTERNAL_ARCHIVE && previous.folderId == null
+        ) {
+            releaseDocument(previous.uri.toUri())
+        }
+    }
 
     /** Runs in the same transaction as the copy's identity change. */
     private suspend fun saveImportedComic(

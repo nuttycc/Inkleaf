@@ -21,6 +21,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 
 internal val ComicEntity.inUserFolder: Boolean
     get() = sourceType == BookSourceType.IMPORTED_ARCHIVE && uri.startsWith("content://")
@@ -30,6 +31,30 @@ internal fun Uri.archiveTree(): Uri =
         checkNotNull(authority),
         DocumentsContract.getTreeDocumentId(this),
     )
+
+// Synchronous cleanup must preserve the original failure on rollback and in finally blocks.
+private inline fun deleteArchiveFile(delete: () -> Boolean): Boolean =
+    try {
+        delete().also { if (!it) Timber.w("Could not delete archive file") }
+    } catch (error: Exception) {
+        Timber.w("Archive file deletion failed: %s", error.javaClass.simpleName)
+        false
+    }
+
+internal fun File.discardStagedCopy() {
+    // Publishing to private storage may already have moved the staging file.
+    deleteArchiveFile { delete() || !exists() }
+}
+
+internal inline fun tryArchiveCleanup(action: () -> Unit) {
+    try {
+        action()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Timber.w("Post-commit archive cleanup failed: %s", error.javaClass.simpleName)
+    }
+}
 
 /** The preference only selects the next destination. Existing books always use their own URI. */
 internal class ArchiveStorage(private val context: Context) {
@@ -215,8 +240,8 @@ internal class ArchiveStorage(private val context: Context) {
                     saved.rollback()
                     throw error
                 }
-            // The database now points at the published file. Cleanup must never roll it back.
-            afterCommit()
+            // Reporting a cleanup error as a failed import would trigger a retry after commit.
+            tryArchiveCleanup { afterCommit() }
             result
         }
     }
@@ -233,7 +258,11 @@ internal class ArchiveStorage(private val context: Context) {
     }
 
     /** Only files allocated by this operation may be removed if its database write fails. */
-    private class Published(val uri: String, val rollback: () -> Unit)
+    private class Published(val uri: String, private val delete: (() -> Boolean)? = null) {
+        fun rollback() {
+            if (delete != null) deleteArchiveFile(delete)
+        }
+    }
 
     private suspend fun publish(
         staged: File,
@@ -247,11 +276,11 @@ internal class ArchiveStorage(private val context: Context) {
             val uri = Uri.fromFile(target).toString()
             if (target.exists()) {
                 check(target.isFile && archiveKey(target) == digest) { "已有副本与所选文件内容不一致" }
-                return Published(uri) {}
+                return Published(uri)
             }
             target.parentFile?.mkdirs()
             check(staged.renameTo(target)) { "无法保存漫画副本" }
-            return Published(uri) { target.delete() }
+            return Published(uri, target::delete)
         }
         val file =
             DocumentFile.fromTreeUri(context, root)
@@ -278,9 +307,9 @@ internal class ArchiveStorage(private val context: Context) {
             check(hasReadGrant(root)) {
                 "无法长期读取「$destination」，请在设置中重新授权文件夹"
             }
-            return Published(file.uri.toString()) { file.delete() }
+            return Published(file.uri.toString(), file::delete)
         } catch (e: Throwable) {
-            file.delete()
+            deleteArchiveFile(file::delete)
             throw e
         }
     }
@@ -328,19 +357,19 @@ internal class ArchiveStorage(private val context: Context) {
                                 replaceImportedIdentity(comic, uri, digest, comic.pageCount)
                             },
                         ) {
-                            moved++
                             if (comic.inUserFolder) {
                                 val previous = comic.uri.toUri().archiveTree()
                                 if (lastByTree[previous]?.id == comic.id) releaseIfUnused(previous)
-                            } else if (!source.delete()) retained++
+                            } else if (!deleteArchiveFile(source::delete)) retained++
                         }
+                        moved++
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         errors +=
                             "《${comic.title}》：${(e as? IllegalStateException)?.message ?: "请检查文件、目录权限和剩余空间"}"
                     } finally {
-                        staged.delete()
+                        staged.discardStagedCopy()
                     }
                 }
                 buildString {
