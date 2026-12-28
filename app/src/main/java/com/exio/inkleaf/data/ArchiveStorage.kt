@@ -192,15 +192,55 @@ internal class ArchiveStorage(private val context: Context) {
         return CopyMatch(comic, available = actual != null && hasDurableAccess(comic))
     }
 
-    /** Only files allocated by this operation may be removed if its database write fails. */
-    class Published(val uri: String, val rollback: () -> Unit)
-
-    suspend fun publish(
+    /**
+     * Caller holds syncMutex, outside any transaction. Copying and verification are cancellable;
+     * once published, finish the transaction and its cleanup before allowing cancellation again.
+     */
+    suspend fun <T> commitCopy(
         staged: File,
         title: String,
         fileKey: String,
         digest: String,
         root: Uri? = tree,
+        write: suspend (uri: String) -> T,
+        afterCommit: suspend () -> Unit,
+    ): T {
+        currentCoroutineContext().ensureActive()
+        val saved = publish(staged, title, fileKey, digest, root)
+        return withContext(NonCancellable) {
+            val result =
+                try {
+                    db.withTransaction { write(saved.uri) }
+                } catch (error: Throwable) {
+                    saved.rollback()
+                    throw error
+                }
+            // The database now points at the published file. Cleanup must never roll it back.
+            afterCommit()
+            result
+        }
+    }
+
+    /** Part of commitCopy's transaction. Only retire the old copy if its row took the new URI. */
+    suspend fun replaceImportedIdentity(
+        comic: ComicEntity,
+        uri: String,
+        digest: String,
+        pageCount: Int,
+    ) {
+        excludeRetainedFile(comic)
+        check(dao.updateImportedIdentity(comic.id, uri, digest, pageCount) == 1) { "漫画已移除" }
+    }
+
+    /** Only files allocated by this operation may be removed if its database write fails. */
+    private class Published(val uri: String, val rollback: () -> Unit)
+
+    private suspend fun publish(
+        staged: File,
+        title: String,
+        fileKey: String,
+        digest: String,
+        root: Uri?,
     ): Published {
         if (root == null) {
             val target = privateFile(fileKey)
@@ -278,22 +318,16 @@ internal class ArchiveStorage(private val context: Context) {
                             "副本内容已变化"
                         }
                         ComicBook.openOwned(source).close()
-                        val saved = publish(source, comic.title, comic.fileKey, digest, root)
-                        withContext(NonCancellable) {
-                            try {
-                                db.withTransaction {
-                                    excludeRetainedFile(comic)
-                                    dao.updateImportedIdentity(
-                                        comic.id,
-                                        saved.uri,
-                                        digest,
-                                        comic.pageCount,
-                                    )
-                                }
-                            } catch (e: Throwable) {
-                                saved.rollback()
-                                throw e
-                            }
+                        commitCopy(
+                            source,
+                            comic.title,
+                            comic.fileKey,
+                            digest,
+                            root,
+                            write = { uri ->
+                                replaceImportedIdentity(comic, uri, digest, comic.pageCount)
+                            },
+                        ) {
                             moved++
                             if (comic.inUserFolder) {
                                 val previous = comic.uri.toUri().archiveTree()

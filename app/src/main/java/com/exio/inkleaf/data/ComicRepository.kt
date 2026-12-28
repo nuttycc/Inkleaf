@@ -529,18 +529,16 @@ class ComicRepository(context: Context) {
                     ) {
                         "所选文件与原副本不一致，已保留原记录"
                     }
-                    currentCoroutineContext().ensureActive()
-                    val saved = archives.publish(staged, book.title, book.fileKey, key, root = null)
-                    withContext(NonCancellable) {
-                        try {
-                            db.withTransaction {
-                                archives.excludeRetainedFile(book)
-                                dao.updateImportedIdentity(id, saved.uri, key, count)
-                            }
-                        } catch (error: Throwable) {
-                            saved.rollback()
-                            throw error
-                        }
+                    archives.commitCopy(
+                        staged,
+                        book.title,
+                        book.fileKey,
+                        key,
+                        root = null,
+                        write = { savedUri ->
+                            archives.replaceImportedIdentity(book, savedUri, key, count)
+                        },
+                    ) {
                         ReaderCache.wipeBook(appContext, id)
                         if (book.inUserFolder)
                             archives.releaseIfUnused(book.uri.toUri().archiveTree())
@@ -587,29 +585,27 @@ class ComicRepository(context: Context) {
                     }
                     val previous = target ?: copy?.comic
                     val fileKey = previous?.fileKey ?: key
-                    currentCoroutineContext().ensureActive()
-                    val saved = archives.publish(staged, source.title, fileKey, key)
-                    withContext(NonCancellable) {
-                        val outcome =
-                            try {
-                                saveImportedComic(
-                                    fileKey,
-                                    key,
-                                    saved.uri,
-                                    source.title,
-                                    pageCount,
-                                    shelve = replaceId == null,
-                                )
-                            } catch (error: Throwable) {
-                                saved.rollback()
-                                throw error
-                            }
+                    archives.commitCopy(
+                        staged,
+                        source.title,
+                        fileKey,
+                        key,
+                        write = { uri ->
+                            saveImportedComic(
+                                fileKey,
+                                key,
+                                uri,
+                                source.title,
+                                pageCount,
+                                shelve = replaceId == null,
+                            )
+                        },
+                    ) {
                         if (previous != null) ReaderCache.wipeBook(appContext, previous.id)
                         if (target != null && target.folderId == null)
                             releaseDocument(target.uri.toUri())
                         if (previous?.inUserFolder == true)
                             archives.releaseIfUnused(previous.uri.toUri().archiveTree())
-                        outcome
                     }
                 } finally {
                     staged.delete()
@@ -617,6 +613,7 @@ class ComicRepository(context: Context) {
             }
         }
 
+    /** Runs in the same transaction as the copy's identity change. */
     private suspend fun saveImportedComic(
         fileKey: String,
         contentKey: String,
@@ -624,35 +621,33 @@ class ComicRepository(context: Context) {
         title: String,
         pageCount: Int,
         shelve: Boolean,
-    ): AddComicOutcome =
-        db.withTransaction {
-            val current = dao.getByFileKey(fileKey)
-            if (current == null) {
-                val id =
-                    dao.insert(
-                        ComicEntity(
-                            uri = uri,
-                            fileKey = fileKey,
-                            title = title,
-                            pageCount = pageCount,
-                            addedAt = System.currentTimeMillis(),
-                            sourceType = BookSourceType.IMPORTED_ARCHIVE,
-                            archiveContentKey = contentKey,
-                        )
+    ): AddComicOutcome {
+        val current = dao.getByFileKey(fileKey)
+        if (current == null) {
+            val id =
+                dao.insert(
+                    ComicEntity(
+                        uri = uri,
+                        fileKey = fileKey,
+                        title = title,
+                        pageCount = pageCount,
+                        addedAt = System.currentTimeMillis(),
+                        sourceType = BookSourceType.IMPORTED_ARCHIVE,
+                        archiveContentKey = contentKey,
                     )
-                check(id > 0) { "漫画已存在，请重新选择" }
-                return@withTransaction AddComicOutcome.Added(checkNotNull(dao.getById(id)))
-            }
-            archives.excludeRetainedFile(current)
-            if (shelve) dao.setOnShelf(current.id, true)
-            dao.updateImportedIdentity(current.id, uri, contentKey, pageCount)
-            val updated = checkNotNull(dao.getById(current.id))
-            when {
-                !current.onShelf && updated.onShelf -> AddComicOutcome.Added(updated)
-                current.isMissing -> AddComicOutcome.Restored(updated)
-                else -> AddComicOutcome.AlreadyInLibrary(updated)
-            }
+                )
+            check(id > 0) { "漫画已存在，请重新选择" }
+            return AddComicOutcome.Added(checkNotNull(dao.getById(id)))
         }
+        archives.replaceImportedIdentity(current, uri, contentKey, pageCount)
+        if (shelve) dao.setOnShelf(current.id, true)
+        val updated = checkNotNull(dao.getById(current.id))
+        return when {
+            !current.onShelf && updated.onShelf -> AddComicOutcome.Added(updated)
+            current.isMissing -> AddComicOutcome.Restored(updated)
+            else -> AddComicOutcome.AlreadyInLibrary(updated)
+        }
+    }
 
     private suspend fun copyImportedComic(uri: Uri, staged: File, preview: File?): String =
         try {
