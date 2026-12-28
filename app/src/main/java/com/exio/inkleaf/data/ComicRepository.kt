@@ -1100,7 +1100,7 @@ class ComicRepository(context: Context) {
                         dao.reconnect(target.id, folderId, uri)
                         checkNotNull(dao.getById(target.id))
                     }
-                val added = syncSeriesChapters(comic, scan.files, reconnect = target != null)
+                val added = syncSeriesChapters(comic, scan, reconnect = target != null)
                 val result =
                     AddSeriesFolderOutcome.Added(
                         comic = checkNotNull(dao.getById(comic.id)),
@@ -1425,7 +1425,7 @@ class ComicRepository(context: Context) {
                 if (!comic.isMissing) dao.setMissing(listOf(comic.id), true)
             } else if (scan.files.isNotEmpty()) {
                 if (comic.isMissing) dao.setMissing(listOf(comic.id), false)
-                added = syncSeriesChapters(comic, scan.files, scan.isComplete)
+                added = syncSeriesChapters(comic, scan, reconnect = false)
             }
 
             var updatedFolder = folder
@@ -1479,56 +1479,27 @@ class ComicRepository(context: Context) {
         return dao.getById(id) ?: error("系列漫画插入失败")
     }
 
-    /**
-     * 按扫描到的 PDF 列表同步章节表：新增、恢复、标记失效、清理已移除章节。 diff 计算在 [ChapterSync.computeDiff]（纯函数，单测覆盖），落库在
-     * `ChapterDao.applyDiff`（一个事务，原子提交）。返回实际新增的章节数。
-     */
+    /** 调用方在同一事务内读取最新的 [comic]，并提交章节变更和续读位置。 */
     private suspend fun syncSeriesChapters(
         comic: ComicEntity,
-        scannedPdfs: List<LibraryScanner.ScannedFile>,
-        completeScan: Boolean = true,
-        reconnect: Boolean = false,
+        scan: LibraryScanner.PdfScanResult,
+        reconnect: Boolean,
     ): Int {
         val chapterDao = db.chapterDao()
-        val existing = chapterDao.getByComicId(comic.id)
-        val lastRead = comic.lastReadPdfChapter(existing)
-        val diff =
-            ChapterSync.computeDiff(
-                existing = existing,
-                scanned = scannedPdfs,
-                comicId = comic.id,
-                titleOf = ::titleFromFileName,
-                completeScan = completeScan,
+        val plan =
+            ChapterSync.plan(
+                comic = comic,
+                existing = chapterDao.getByComicId(comic.id),
+                scan = scan,
                 reconnect = reconnect,
-                lastReadChapterIndex =
-                    lastRead?.chapterIndex ?: comic.lastReadChapterIndex.takeIf { comic.lastReadAt > 0 },
+                titleOf = ::titleFromFileName,
             )
-        val newIndex = lastRead?.let { ChapterSync.resolveChapterIndex(it, diff) }
-        if (reconnect && existing.isNotEmpty() && comic.lastReadAt > 0) {
-            // A chapter already absent at backup time may still be absent. Keep its identity
-            // pending without preventing the user from linking the rest of the series.
-            check(newIndex != null || lastRead?.wasMissingBeforeRestore == true) {
-                "无法确定上次阅读的章节，已保留原关联"
-            }
+        chapterDao.applyDiff(plan.chapters)
+        if (plan.markUpdated) dao.markUpdated(comic.id, System.currentTimeMillis())
+        plan.progress?.let { progress ->
+            dao.remapPdfProgress(comic.id, progress.chapterIndex, progress.pageId)
         }
-        chapterDao.applyDiff(diff)
-        if (existing.isNotEmpty() && diff.addedCount > 0) {
-            dao.markUpdated(comic.id, System.currentTimeMillis())
-        }
-
-        // Anchor legacy progress even on the very scan that first loses this chapter.
-        if (lastRead != null) {
-            val index = newIndex ?: comic.lastReadChapterIndex
-            if (comic.lastReadPageId == null || index != comic.lastReadChapterIndex) {
-                dao.remapPdfProgress(
-                    comic.id,
-                    index,
-                    BookmarkPageIdentity.pdf(lastRead, comic.lastReadPage),
-                )
-            }
-        }
-
-        return diff.addedCount
+        return plan.chapters.addedCount
     }
 
     private suspend fun findSeriesOverlap(

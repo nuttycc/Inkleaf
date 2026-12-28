@@ -1,11 +1,13 @@
 package com.exio.inkleaf.data
 
 import com.exio.inkleaf.data.db.ChapterEntity
+import com.exio.inkleaf.data.db.ComicEntity
 
 /**
- * 一次章节扫描 diff 的纯计算结果。落库由 [ChapterDao.applyDiff] 在一个事务里完成。
+ * 一次扫描对章节表的修改。由 ChapterDao.applyDiff 在仓库的扫描事务内写入。
  *
- * 普通扫描按 fileKey 匹配。重新关联可改变 fileKey，但保留章节主键和书签使用的 pageToken。 chapterIndex 仅代表展示顺序，重排后按章节主键映射阅读进度。
+ * 普通扫描按 fileKey 匹配。重新关联可改变 fileKey，但保留章节主键和书签使用的 pageToken。
+ * chapterIndex 仅代表展示顺序，重排后按章节主键映射阅读进度。
  */
 data class ChapterDiff(
     val toInsert: List<ChapterEntity>,
@@ -18,29 +20,35 @@ data class ChapterDiff(
         get() = toInsert.size
 }
 
-/**
- * 章节扫描 diff 的纯函数实现，无 DB / Android 依赖，可在 JVM 单测里覆盖 追加 / 中间插章 / 删中间章 / 全删 / 重排 / 恢复 等场景。
- *
- * 演化出的"先算后落"结构也让 [ComicRepository.syncSeriesChapters] 的逻辑 可读可测，不再和数据访问耦合在一起。
- */
-object ChapterSync {
+/** 用扫描前的章节和阅读记录一起决定章节变更与续读位置。 */
+internal object ChapterSync {
+    data class Plan(
+        val chapters: ChapterDiff,
+        val progress: ProgressRemap?,
+        val markUpdated: Boolean,
+    )
+
+    /** 扫描只能调整章节序号、补全页面身份，保留章内页码和阅读时间。 */
+    data class ProgressRemap(val chapterIndex: Int, val pageId: String)
 
     /**
-     * @param existing 库里该 comic 的全部章节（顺序不限）
-     * @param scanned 扫描到的 PDF，调用方已按章节顺序排好
-     * @param comicId 所属 comic id
-     * @param titleOf 扫描文件显示名 → 章节标题（通常是去扩展名）
+     * [existing] 包括缺失章节。先认出原章，再按 [scan] 的文件顺序分配新序号，
+     * 避免另一章占用旧序号后继承阅读进度。
      */
-    fun computeDiff(
+    fun plan(
+        comic: ComicEntity,
         existing: List<ChapterEntity>,
-        scanned: List<LibraryScanner.ScannedFile>,
-        comicId: Long,
+        scan: LibraryScanner.PdfScanResult,
+        reconnect: Boolean,
         titleOf: (String) -> String,
-        completeScan: Boolean = true,
-        reconnect: Boolean = false,
-        lastReadChapterIndex: Int? = null,
-    ): ChapterDiff {
+    ): Plan {
+        val scanned = scan.files
+        val completeScan = scan.isComplete
         require(!reconnect || completeScan)
+        val lastRead = comic.lastReadPdfChapter(existing)
+        // Keep all candidates at the saved index when the original chapter is ambiguous.
+        val protectedIndex =
+            lastRead?.chapterIndex ?: comic.lastReadChapterIndex.takeIf { comic.lastReadAt > 0L }
         val reservedTokens = existing.mapTo(mutableSetOf()) { BookmarkPageIdentity.pdfToken(it) }
         val hasConflicts = reservedTokens.size != existing.size
         // No old bookmark can tell us which of two already identical tokens it belongs to.
@@ -52,9 +60,10 @@ object ChapterSync {
                     matchReturningFiles(existing, scanned, reservedTokens)
                 else -> existing.associateBy { it.fileKey }
             }
-        val matchedIds = scanned.mapNotNullTo(mutableSetOf()) { existingByKey[it.fileKey]?.id }
         val titles = buildChapterTitles(scanned, titleOf)
 
+        // The same matches determine which chapters are missing and where reading resumes.
+        val matchedIndices = mutableMapOf<Long, Int>()
         val toInsert = mutableListOf<ChapterEntity>()
         val toUpdate = mutableListOf<ChapterEntity>()
         val toRestore = mutableListOf<Long>()
@@ -65,7 +74,7 @@ object ChapterSync {
                 if (!completeScan) return@forEachIndexed
                 toInsert.add(
                     ChapterEntity(
-                        comicId = comicId,
+                        comicId = comic.id,
                         chapterIndex = index,
                         uri = pdf.uri,
                         fileKey = pdf.fileKey,
@@ -97,14 +106,17 @@ object ChapterSync {
                         pageToken = BookmarkPageIdentity.pdfToken(cur),
                     )
                 if (updated != cur) toUpdate.add(updated)
-                if (completeScan && cur.isMissing) toRestore.add(cur.id)
+                if (completeScan) {
+                    matchedIndices[cur.id] = index
+                    if (cur.isMissing) toRestore.add(cur.id)
+                }
             }
         }
 
         // 文件消失的章节：之前正常 → 标记失效（保留进度，文件回来可恢复）
         val toMarkMissing =
             if (completeScan) {
-                existing.filter { !it.isMissing && it.id !in matchedIds }.map { it.id }
+                existing.filter { !it.isMissing && it.id !in matchedIndices }.map { it.id }
             } else {
                 emptyList()
             }
@@ -115,8 +127,8 @@ object ChapterSync {
                 existing
                     .filter {
                         it.isMissing &&
-                            it.id !in matchedIds &&
-                            it.chapterIndex != lastReadChapterIndex &&
+                            it.id !in matchedIndices &&
+                            it.chapterIndex != protectedIndex &&
                             (it.pageToken == null ||
                                 it.pageToken == BookmarkPageIdentity.pdfToken(it.fileKey))
                     }
@@ -125,7 +137,33 @@ object ChapterSync {
                 emptyList()
             }
 
-        return ChapterDiff(toInsert, toUpdate, toRestore, toMarkMissing, toDelete)
+        // A partial scan preserves the old order and availability, even for unseen chapters.
+        val readableIndex =
+            if (completeScan) lastRead?.let { matchedIndices[it.id] }
+            else lastRead?.takeUnless { it.isMissing }?.chapterIndex
+        if (reconnect && existing.isNotEmpty() && comic.lastReadAt > 0L) {
+            // A chapter already absent at backup time may stay pending after a successful link.
+            check(readableIndex != null || lastRead?.wasMissingBeforeRestore == true) {
+                "无法确定上次阅读的章节，已保留原关联"
+            }
+        }
+        return Plan(
+            chapters = ChapterDiff(toInsert, toUpdate, toRestore, toMarkMissing, toDelete),
+            progress = remapProgress(comic, lastRead, readableIndex),
+            markUpdated = existing.isNotEmpty() && toInsert.isNotEmpty(),
+        )
+    }
+
+    private fun remapProgress(
+        comic: ComicEntity,
+        lastRead: ChapterEntity?,
+        readableIndex: Int?,
+    ): ProgressRemap? {
+        if (lastRead == null) return null
+        // Anchor legacy progress even on the scan that first loses the chapter.
+        val index = readableIndex ?: comic.lastReadChapterIndex
+        if (comic.lastReadPageId != null && index == comic.lastReadChapterIndex) return null
+        return ProgressRemap(index, BookmarkPageIdentity.pdf(lastRead, comic.lastReadPage))
     }
 
     private fun reserveToken(fileKey: String, reserved: MutableSet<String>): String {
@@ -289,13 +327,6 @@ object ChapterSync {
 
     private fun metadataChanged(previous: Long?, scanned: Long?): Boolean =
         previous != null && scanned != null && previous != scanned
-
-    /** A missing chapter has no readable index until it returns. */
-    fun resolveChapterIndex(chapter: ChapterEntity, diff: ChapterDiff): Int? {
-        if (chapter.isMissing && chapter.id !in diff.toRestore) return null
-        if (chapter.id in diff.toMarkMissing) return null
-        return diff.toUpdate.find { it.id == chapter.id }?.chapterIndex ?: chapter.chapterIndex
-    }
 }
 
 internal fun groupScannedFilesByDisplayName(
