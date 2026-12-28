@@ -36,7 +36,8 @@ internal class ReaderThumbnails(
     private val lifetime = SupervisorJob(parent.coroutineContext.job)
     private val scope = parent + lifetime
     private val cache = ReaderThumbnailCache<Int>()
-    private val loading = mutableSetOf<Int>()
+    // A page stays in flight through the disk write. Until publication its value is null.
+    private val loading = mutableMapOf<Int, ImageBitmap?>()
     private var retired by mutableStateOf(false)
     private var prewarm: Job? = null
     private var pendingPage: Int? = null
@@ -94,10 +95,19 @@ internal class ReaderThumbnails(
         if (!active || page !in 0 until source.volume.totalPageCount) return
         // launch attaches to lifetime before entering here. Claim the page before the first
         // suspension, including when the prewarm loop calls us directly.
-        if (cache.get(page) != null || !loading.add(page)) return
+        if (cache.get(page) != null) return
+        val alreadyLoading = page in loading
         try {
+            if (alreadyLoading) {
+                // Eviction or an OOM on another page can drop a published image mid-write.
+                // Restore it for the new owner without decoding or writing it twice.
+                loading[page]?.let { cache.put(page, it) }
+                return
+            }
+            loading[page] = null
             source.load(page) publish@{ image ->
                 if (!active) return@publish false
+                loading[page] = image
                 cache.put(page, image)
                 active
             }
@@ -108,7 +118,7 @@ internal class ReaderThumbnails(
         } catch (_: Exception) {
             // Leave the cell empty and retryable the next time it becomes visible.
         } finally {
-            loading.remove(page)
+            if (!alreadyLoading) loading.remove(page)
         }
     }
 

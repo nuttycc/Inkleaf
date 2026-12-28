@@ -35,18 +35,16 @@ internal class ReaderThumbnailCache<K>(
     @MainThread
     fun get(key: K): ImageBitmap? = entries[key]?.bitmap
 
-    /** Returns false when the bitmap is too large to retain under the cache budget. */
     @MainThread
-    fun put(key: K, bitmap: ImageBitmap): Boolean {
+    fun put(key: K, bitmap: ImageBitmap) {
         val allocation = bitmap.asAndroidBitmap().allocationByteCount.toLong()
         remove(key)
-        if (allocation <= 0L || allocation > budgetBytes) return false
+        if (allocation <= 0L || allocation > budgetBytes) return
 
         entries[key] = Entry(bitmap)
         images[key] = bitmap
         bytes += allocation
         trim()
-        return entries[key]?.bitmap === bitmap
     }
 
     @MainThread
