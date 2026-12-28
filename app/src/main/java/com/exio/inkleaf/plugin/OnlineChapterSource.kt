@@ -19,7 +19,7 @@ internal sealed interface OnlineChapterRevalidation {
     data object None : OnlineChapterRevalidation
 
     /** The active volume adopted fresh descriptors in place, under an unchanged revision. */
-    data class Replaced(val cacheKeyPrefixChanged: Boolean) : OnlineChapterRevalidation
+    data object Replaced : OnlineChapterRevalidation
 
     /** The source moved to a new revision, so [volume] replaces the active one. */
     data class NewRevision(val volume: OnlineChapterVolume, val revision: String) :
@@ -72,14 +72,11 @@ internal class OnlineChapterSource(
         }
         val pageIdentities = onlinePageIdentities(revision, response.pages)
         val identity = cacheIdentity(fetched.pluginVersion, response, chapter.chapterId, revision)
-        val previousCacheKeyPrefix = opened.cacheKeyPrefix
         if (!opened.replaceDescriptors(OnlineChapterRefresh(response.pages, identity))) {
             return OnlineChapterRevalidation.None
         }
         cache.writeManifest(identity, pageIdentities, fetched.fetchedAtMs)
-        return OnlineChapterRevalidation.Replaced(
-            cacheKeyPrefixChanged = opened.cacheKeyPrefix != previousCacheKeyPrefix
-        )
+        return OnlineChapterRevalidation.Replaced
     }
 
     /**

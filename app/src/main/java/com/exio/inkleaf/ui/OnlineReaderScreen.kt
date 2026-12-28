@@ -42,15 +42,11 @@ fun OnlineReaderScreen(
             bookmarkPages = viewModel.bookmarkPages.keys,
             bookmarks = viewModel.bookmarks,
             favoritePages = viewModel.favoritePages.keys,
-            thumbnailsByKey = viewModel.thumbnailsByKey,
             bookmarkPageKeys = viewModel.bookmarkPageKeys.keys,
             favoritePageKeys = viewModel.favoritePageKeys.keys,
         )
     val actions =
         ReaderPresentationActions(
-            onNeedThumbnail = viewModel::requestThumbnail,
-            onAcquireThumbnail = viewModel::acquireThumbnail,
-            onReleaseThumbnail = viewModel::releaseThumbnail,
             onToggleBookmark = viewModel::toggleBookmark,
             onRemoveBookmark = viewModel::removeBookmark,
             onBookmarkSelected = viewModel::openBookmark,

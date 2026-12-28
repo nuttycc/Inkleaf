@@ -227,9 +227,6 @@ fun ReaderScreen(
     }
     val actions =
         ReaderPresentationActions(
-            onNeedThumbnail = viewModel::requestThumbnail,
-            onAcquireThumbnail = viewModel::acquireThumbnail,
-            onReleaseThumbnail = viewModel::releaseThumbnail,
             onToggleBookmark = if (isPreview) null else viewModel::toggleBookmark,
             onRemoveBookmark =
                 if (isPreview) {
@@ -469,6 +466,7 @@ private fun ComicPager(
         LocalDiagnostics.trail.add("Reader page ${currentRealPage + 1}/${currentVolume.totalPageCount}")
     }
     val isCurrentVolumeActive = actions.isVolumeActive(currentVolume)
+    val currentThumbnails = features.thumbnails?.forVolume(currentVolume)
     val currentTransition = (currentWindowItem as? ReaderChapterWindowItem.Boundary)?.transition
     val isTransitionPage = currentTransition != null
     val bottomControlsMode =
@@ -674,7 +672,6 @@ private fun ComicPager(
                 when (val item = window.items.getOrNull(page) ?: return@HorizontalPager) {
                     is ReaderChapterWindowItem.Page<*> -> {
                         val content = item.chapter.payload as ReaderWindowChapterContent
-                        val isActiveVolume = actions.isVolumeActive(content.volume)
                         val pageStateKey = item.pageKey.toReaderPageStateKey()
                         ComicPage(
                             volume = content.volume,
@@ -683,11 +680,7 @@ private fun ComicPager(
                             pageStateKey = pageStateKey,
                             zoom = zoom.takeIf { pageStateKey == currentPageStateKey },
                             cacheKeyPrefix = content.cacheKeyPrefix,
-                            thumbnail =
-                                features.thumbnailsByKey[pageStateKey]
-                                    ?: features.thumbnails[item.pageIndex].takeIf {
-                                        isActiveVolume
-                                    },
+                            thumbnail = features.thumbnails?.forVolume(content.volume)?.cached(item.pageIndex),
                             onVolumeTaskStarted = actions.onVolumeTaskStarted,
                             onVolumeTaskFinished = actions.onVolumeTaskFinished,
                         )
@@ -729,7 +722,7 @@ private fun ComicPager(
                     pageBitmaps = pageBitmaps,
                     onPageReady = actions.onPageReady,
                     initialViewportSize = initialSize,
-                    thumbnail = features.thumbnails[page],
+                    thumbnail = features.thumbnails?.forVolume(volume)?.cached(page),
                     onVolumeTaskStarted = actions.onVolumeTaskStarted,
                     onVolumeTaskFinished = actions.onVolumeTaskFinished,
                 )
@@ -813,13 +806,8 @@ private fun ComicPager(
                 if (target >= 0) scope.launch { pagerState.scrollToPage(target) }
             },
             chapterCount = readerChapterCount,
-            thumbnails = features.thumbnails,
+            thumbnails = currentThumbnails,
             bookmarkPages = features.bookmarkPages,
-            onNeedThumbnail = { page ->
-                if (actions.isVolumeActive(currentVolume)) actions.onNeedThumbnail(page)
-            },
-            onAcquireThumbnail = actions.onAcquireThumbnail,
-            onReleaseThumbnail = actions.onReleaseThumbnail,
             onPagesSelected = { activePanel = null },
             onHeightChanged = { bottomControlsHeightPx = it },
             activePanel = activePanel,
@@ -851,16 +839,10 @@ private fun ComicPager(
                     ReaderPanel.Bookmarks ->
                         ReaderBookmarksPanelContent(
                             bookmarks = features.bookmarks,
-                            thumbnails = features.thumbnails,
+                            thumbnails = currentThumbnails,
                             isCurrentBookmarked = isCurrentPageBookmarked,
                             isPreview = actions.onImport != null,
                             onToggleBookmark = onToggleBookmarkAction,
-                            onNeedThumbnail = { page ->
-                                if (actions.isVolumeActive(currentVolume))
-                                    actions.onNeedThumbnail(page)
-                            },
-                            onAcquireThumbnail = actions.onAcquireThumbnail,
-                            onReleaseThumbnail = actions.onReleaseThumbnail,
                             onSelect = { item ->
                                 activePanel = null
                                 val target =
@@ -1083,11 +1065,8 @@ private fun ReaderBottomControls(
     pageDirection: ReaderPageDirection,
     onPageSelected: (Int) -> Unit,
     chapterCount: Int,
-    thumbnails: Map<Int, ImageBitmap>,
+    thumbnails: ReaderThumbnails?,
     bookmarkPages: Set<Int>,
-    onNeedThumbnail: (Int) -> Unit,
-    onAcquireThumbnail: (Int, Any) -> Unit,
-    onReleaseThumbnail: (Int, Any) -> Unit,
     onPagesSelected: () -> Unit,
     onHeightChanged: (Int) -> Unit,
     activePanel: ReaderPanel?,
@@ -1159,9 +1138,6 @@ private fun ReaderBottomControls(
                             listState = filmstripListState,
                             thumbnails = thumbnails,
                             bookmarkPages = bookmarkPages,
-                            onNeedThumbnail = onNeedThumbnail,
-                            onAcquireThumbnail = onAcquireThumbnail,
-                            onReleaseThumbnail = onReleaseThumbnail,
                             currentPage = shownPage,
                             accent = accent,
                             isDragging = draggingValue != null,
@@ -1466,11 +1442,8 @@ private fun FilmstripRow(
     pageCount: Int,
     pageDirection: ReaderPageDirection,
     listState: LazyListState,
-    thumbnails: Map<Int, ImageBitmap>,
+    thumbnails: ReaderThumbnails?,
     bookmarkPages: Set<Int>,
-    onNeedThumbnail: (Int) -> Unit,
-    onAcquireThumbnail: (Int, Any) -> Unit,
-    onReleaseThumbnail: (Int, Any) -> Unit,
     currentPage: Int,
     accent: Color,
     isDragging: Boolean,
@@ -1532,10 +1505,7 @@ private fun FilmstripRow(
         items(count = pageCount, key = { it }) { page ->
             FilmstripThumb(
                 page = page,
-                thumbnail = thumbnails[page],
-                onNeedThumbnail = onNeedThumbnail,
-                onAcquireThumbnail = onAcquireThumbnail,
-                onReleaseThumbnail = onReleaseThumbnail,
+                thumbnail = thumbnails?.image(page),
                 selected = page == currentPage,
                 bookmarked = page in bookmarkPages,
                 accent = accent,
@@ -1549,28 +1519,12 @@ private fun FilmstripRow(
 private fun FilmstripThumb(
     page: Int,
     thumbnail: ImageBitmap?,
-    onNeedThumbnail: (Int) -> Unit,
-    onAcquireThumbnail: (Int, Any) -> Unit,
-    onReleaseThumbnail: (Int, Any) -> Unit,
     selected: Boolean,
     bookmarked: Boolean,
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val owner = remember(page) { Any() }
-    DisposableEffect(page, thumbnail) {
-        if (thumbnail != null) onAcquireThumbnail(page, owner)
-        onDispose {
-            if (thumbnail != null) onReleaseThumbnail(page, owner)
-        }
-    }
-
-    // Request a missing thumbnail when its cell becomes visible. The ViewModel deduplicates work.
-    if (thumbnail == null) {
-        LaunchedEffect(page) { onNeedThumbnail(page) }
-    }
-
     // 非当前页的暗化量带动画：翻页时高亮在胶片上"流动"过去，而不是生硬跳格
     val dimAlpha by
         animateFloatAsState(

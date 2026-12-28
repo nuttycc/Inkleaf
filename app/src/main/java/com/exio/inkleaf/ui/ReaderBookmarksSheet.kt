@@ -29,8 +29,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,13 +48,10 @@ import com.exio.inkleaf.R
 @Composable
 internal fun ColumnScope.ReaderBookmarksPanelContent(
     bookmarks: List<ReaderBookmarkItem>,
-    thumbnails: Map<Int, ImageBitmap>,
+    thumbnails: ReaderThumbnails?,
     isCurrentBookmarked: Boolean,
     isPreview: Boolean,
     onToggleBookmark: (() -> Unit)?,
-    onNeedThumbnail: (Int) -> Unit,
-    onAcquireThumbnail: (Int, Any) -> Unit,
-    onReleaseThumbnail: (Int, Any) -> Unit,
     onSelect: (ReaderBookmarkItem) -> Unit,
     removalsInFlight: Set<String>,
     onRemove: ((ReaderBookmarkItem) -> Unit)?,
@@ -126,11 +121,8 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
                 ) { item ->
                     ReaderBookmarkRow(
                         bookmark = item,
-                        thumbnail = item.thumbnailPage?.let { thumbnails[it] },
+                        thumbnail = if (item.stale) null else item.thumbnailPage?.let { thumbnails?.image(it) },
                         removalInFlight = item.key in removalsInFlight,
-                        onNeedThumbnail = onNeedThumbnail,
-                        onAcquireThumbnail = onAcquireThumbnail,
-                        onReleaseThumbnail = onReleaseThumbnail,
                         onClick = {
                             when {
                                 !item.available -> Unit
@@ -176,31 +168,9 @@ private fun ReaderBookmarkRow(
     bookmark: ReaderBookmarkItem,
     thumbnail: ImageBitmap?,
     removalInFlight: Boolean,
-    onNeedThumbnail: (Int) -> Unit,
-    onAcquireThumbnail: (Int, Any) -> Unit,
-    onReleaseThumbnail: (Int, Any) -> Unit,
     onClick: () -> Unit,
     onRemove: (() -> Unit)?,
 ) {
-    val owner = remember(bookmark.key) { Any() }
-    val thumbnailPage = bookmark.thumbnailPage
-    DisposableEffect(bookmark.key, thumbnailPage, thumbnail, bookmark.stale) {
-        if (!bookmark.stale && thumbnailPage != null && thumbnail != null) {
-            onAcquireThumbnail(thumbnailPage, owner)
-        }
-        onDispose {
-            if (!bookmark.stale && thumbnailPage != null && thumbnail != null) {
-                onReleaseThumbnail(thumbnailPage, owner)
-            }
-        }
-    }
-
-    if (!bookmark.stale) {
-        LaunchedEffect(thumbnailPage) {
-            if (thumbnailPage != null) onNeedThumbnail(thumbnailPage)
-        }
-    }
-
     Surface(
         onClick = onClick,
         enabled = !removalInFlight && bookmark.available,

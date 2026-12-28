@@ -16,7 +16,6 @@ import java.util.LinkedHashMap
  */
 internal class ReaderThumbnailCache<K>(
     private val budgetBytes: Long = DEFAULT_BUDGET_BYTES,
-    private val onEvicted: (K, ImageBitmap) -> Unit = { _, _ -> },
 ) {
     init {
         require(budgetBytes > 0L) { "Thumbnail cache budget must be positive" }
@@ -76,7 +75,6 @@ internal class ReaderThumbnailCache<K>(
         val removed = entries.remove(key) ?: return
         bytes -= removed.bitmap.asAndroidBitmap().allocationByteCount.toLong()
         images.remove(key)
-        onEvicted(key, removed.bitmap)
     }
 
     private fun trim() {
@@ -88,7 +86,6 @@ internal class ReaderThumbnailCache<K>(
             iterator.remove()
             bytes -= candidate.value.bitmap.asAndroidBitmap().allocationByteCount.toLong()
             images.remove(candidate.key)
-            onEvicted(candidate.key, candidate.value.bitmap)
         }
     }
 

@@ -9,9 +9,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -24,7 +21,6 @@ import com.exio.inkleaf.data.OnlineChapterIdentity
 import com.exio.inkleaf.data.OnlineContentIdentity
 import com.exio.inkleaf.data.OnlinePageIdentity
 import com.exio.inkleaf.data.OnlinePageLocation
-import com.exio.inkleaf.data.ReaderCache
 import com.exio.inkleaf.data.ReadingSessionEndReason
 import com.exio.inkleaf.data.galleryDisplayName
 import com.exio.inkleaf.data.saveImageBytesToGallery
@@ -46,7 +42,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -97,15 +92,6 @@ internal class OnlineReaderViewModel(
     var state by mutableStateOf<ReaderPresentationState>(ReaderPresentationState.Loading)
         private set
 
-    val thumbnailsByKey = mutableStateMapOf<ReaderPageStateKey, ImageBitmap>()
-    private val thumbnailCache =
-        ReaderThumbnailCache<Int> { _, evicted ->
-            thumbnailsByKey
-                .filterValues { it === evicted }
-                .keys
-                .forEach(thumbnailsByKey::remove)
-        }
-    val thumbnails = thumbnailCache.images
     val bookmarkPages = mutableStateMapOf<Int, Unit>()
     val bookmarkPageKeys = mutableStateMapOf<ReaderPageStateKey, Unit>()
     val bookmarks = mutableStateListOf<ReaderBookmarkItem>()
@@ -129,9 +115,9 @@ internal class OnlineReaderViewModel(
     private var bookmarkEntriesByKey = emptyMap<String, OnlinePageBookmark>()
     private var favoriteEntriesByKey = emptyMap<String, OnlinePageFavorite>()
     private var pendingBookmarkTarget: ReaderBookmarkTarget.Online? = null
-    private val thumbnailInFlight = mutableSetOf<Int>()
-    private val thumbnailJobs = mutableSetOf<Job>()
-    private val thumbnailMutex = Mutex()
+    private val chapterThumbnails =
+        OnlineReaderThumbnails(viewModelScope, application, volumeUses) { currentPage }
+    val thumbnails: ReaderThumbnails? get() = chapterThumbnails.current
     private val bookmarkMutationMutex = Mutex()
     private var galleryExportInFlight = false
 
@@ -372,18 +358,6 @@ internal class OnlineReaderViewModel(
 
     fun preloadPreviousChapter() {
         prepareAdjacentChapter(ReaderTransitionDirection.PREVIOUS)
-    }
-
-    fun requestThumbnail(page: Int) {
-        launchThumbnailJob { loadThumbnail(page) }
-    }
-
-    fun acquireThumbnail(page: Int, owner: Any) {
-        thumbnailCache.acquire(page, owner)
-    }
-
-    fun releaseThumbnail(page: Int, owner: Any) {
-        thumbnailCache.release(page, owner)
     }
 
     private fun schedulePagePrefetch(
@@ -656,7 +630,6 @@ internal class OnlineReaderViewModel(
             currentRevision = openedChapter.revision
             volume = opened
             previousOpened?.takeIf { it !== opened }?.let(::closeVolumeWhenUnused)
-            cancelThumbnailJobs()
             clearChapterPresentation()
             val restored = restorePage(snapshot?.position, opened)
             val startPage = restored.page
@@ -672,6 +645,7 @@ internal class OnlineReaderViewModel(
                 repository.setAvailability(pluginId, sourceId, OnlineAvailability.AVAILABLE)
             }
             refreshUserRecords()
+            chapterThumbnails.bind(opened, startPage)
             state =
                 ReaderPresentationState.Ready(
                     volume = opened,
@@ -682,7 +656,6 @@ internal class OnlineReaderViewModel(
             transitionStatuses.clear()
             revealedAdjacentChapters.clear()
             publishReaderWindow()
-            prewarmThumbnails(opened, startPage)
             scheduleDescriptorRevalidation(chapter, opened)
             schedulePagePrefetch(opened, startPage, direction = 1)
             if (restored.stale) {
@@ -800,7 +773,8 @@ internal class OnlineReaderViewModel(
             cancelPagePrefetch()
             descriptorRefreshJob?.cancel()
             descriptorRefreshJob = null
-            cancelThumbnailJobs()
+            chapterThumbnails.bind(candidate, startPage)
+            if (sessionRecorder.isEnded) return
             clearChapterPresentation()
             activeChapterId = chapter.chapterId
             activeRequestedRevision = chapter.revision
@@ -844,7 +818,6 @@ internal class OnlineReaderViewModel(
             withContext(NonCancellable + Dispatchers.IO) {
                 runCatching { persistPositionOnIo(committedLocation) }
             }
-            prewarmThumbnails(candidate, startPage)
             scheduleDescriptorRevalidation(chapter, candidate)
             schedulePagePrefetch(
                 candidate,
@@ -929,13 +902,7 @@ internal class OnlineReaderViewModel(
                         )
                 ) {
                     OnlineChapterRevalidation.None -> Unit
-                    is OnlineChapterRevalidation.Replaced -> {
-                        if (revalidation.cacheKeyPrefixChanged) {
-                            cancelThumbnailJobs()
-                            thumbnailCache.clear()
-                            thumbnailsByKey.clear()
-                            prewarmThumbnails(opened, currentPage)
-                        }
+                    OnlineChapterRevalidation.Replaced -> {
                         publishReaderWindow()
                         return@launch
                     }
@@ -1200,8 +1167,6 @@ internal class OnlineReaderViewModel(
     }
 
     private fun clearChapterPresentation() {
-        thumbnailCache.clear()
-        thumbnailsByKey.clear()
         bookmarkPages.clear()
         bookmarkPageKeys.clear()
         bookmarks.clear()
@@ -1353,92 +1318,6 @@ internal class OnlineReaderViewModel(
         )
     }
 
-    private suspend fun loadThumbnail(page: Int) {
-        val opened = volume ?: return
-        if (page !in 0 until opened.totalPageCount) return
-        thumbnailMutex.withLock {
-            if (thumbnailCache.get(page) != null || !thumbnailInFlight.add(page)) return
-        }
-        if (!acquireVolumeTask(opened)) {
-            thumbnailMutex.withLock { thumbnailInFlight -= page }
-            return
-        }
-        try {
-            val namespace = opened.cacheKeyPrefix
-            val pageIdentity = opened.pageIdentity(page)
-            val cached =
-                ReaderCache.readOnlineThumbnail(
-                    application,
-                    namespace,
-                    page,
-                    pageIdentity,
-                )
-            if (cached != null) {
-                val image = cached.asImageBitmap()
-                if (thumbnailCache.put(page, image)) {
-                    thumbnailsByKey[opened.readerPageStateKey(page)] = image
-                }
-                return
-            }
-            val rendered =
-                withContext(Dispatchers.IO) {
-                    opened.renderThumbnail(page, THUMB_TARGET_WIDTH)
-                } ?: return
-            if (thumbnailCache.put(page, rendered)) {
-                thumbnailsByKey[opened.readerPageStateKey(page)] = rendered
-            }
-            ReaderCache.writeOnlineThumbnail(
-                application,
-                namespace,
-                page,
-                pageIdentity,
-                rendered.asAndroidBitmap(),
-            )
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            // A failed thumbnail remains retryable and never blocks the full-size page.
-        } finally {
-            thumbnailMutex.withLock { thumbnailInFlight -= page }
-            releaseVolumeTask(opened)
-        }
-    }
-
-    private fun prewarmThumbnails(opened: OnlineChapterVolume, startPage: Int) {
-        launchThumbnailJob {
-            // The prewarm is bound to the volume that requested it; a chapter switch may have
-            // replaced the active volume before the job runs.
-            if (volume === opened) loadThumbnail(startPage)
-        }
-    }
-
-    private fun launchThumbnailJob(block: suspend () -> Unit) {
-        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { block() }
-        synchronized(thumbnailJobs) { thumbnailJobs += job }
-        job.invokeOnCompletion { synchronized(thumbnailJobs) { thumbnailJobs -= job } }
-        job.start()
-    }
-
-    private suspend fun cancelThumbnailJobs() {
-        val jobs =
-            synchronized(thumbnailJobs) {
-                thumbnailJobs.toList().also { thumbnailJobs.clear() }
-            }
-        jobs.forEach { it.cancel() }
-        jobs.joinAll()
-        thumbnailMutex.withLock { thumbnailInFlight.clear() }
-    }
-
-    private fun cancelThumbnailJobsImmediately() {
-        val jobs =
-            synchronized(thumbnailJobs) {
-                thumbnailJobs.toList().also { thumbnailJobs.clear() }
-            }
-        jobs.forEach { it.cancel() }
-        thumbnailCache.clear()
-        thumbnailsByKey.clear()
-    }
-
     private fun locationForOrNull(page: Int): OnlinePageLocation? {
         val opened = volume ?: return null
         if (page !in opened.pages.indices) return null
@@ -1514,7 +1393,7 @@ internal class OnlineReaderViewModel(
      */
     private fun finishSession() {
         if (sessionRecorder.isEnded) return
-        cancelThumbnailJobsImmediately()
+        chapterThumbnails.close()
         sessionRecorder.end(ReadingSessionEndReason.LEFT_READER, locationForOrNull(currentPage))
         detachProcessLifecycle()
         val finalLocation = locationForOrNull(currentPage)
@@ -1538,7 +1417,6 @@ internal class OnlineReaderViewModel(
         "online:${PluginContentCodec.json.encodeToString(identity)}"
 
     override fun onCleared() {
-        cancelThumbnailJobsImmediately()
         descriptorRefreshJob?.cancel()
         descriptorRefreshJob = null
         cancelPagePrefetch()
@@ -1565,7 +1443,6 @@ internal class OnlineReaderViewModel(
         const val UNMETERED_PREFETCH_PAGES = 5
         const val ADJACENT_PREFETCH_DISTANCE = 2
         const val SPECULATIVE_DOWNLOADS = 2
-        const val THUMB_TARGET_WIDTH = 168
         const val PROGRESS_WRITE_INTERVAL_MS = 500L
     }
 }
