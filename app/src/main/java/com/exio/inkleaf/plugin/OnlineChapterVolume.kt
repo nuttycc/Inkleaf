@@ -23,6 +23,11 @@ import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,7 +62,7 @@ internal class OnlineChapterVolume(
     private val decodeRetriedPages = ConcurrentHashMap.newKeySet<Int>()
     private val protectedIdentities = ConcurrentHashMap.newKeySet<OnlinePageCacheIdentity>()
     private val protectionLock = Any()
-    @Volatile private var currentSource = ChapterSource(pages, initialCacheIdentity)
+    private val source = MutableStateFlow(ChapterSource(pages, initialCacheIdentity))
     // Keep source-provided IDs separate from revision/index fallbacks so they cannot collide.
     private val pageIdentities = onlinePageIdentities(sourceRevision, pages)
 
@@ -80,10 +85,19 @@ internal class OnlineChapterVolume(
     }
 
     internal val pages: List<PageDescriptor>
-        get() = currentSource.pages
+        get() = source.value.pages
+
+    // Reference identity distinguishes A → B → A even if a slow observer never saw B.
+    internal class CacheGeneration(val prefix: String)
+
+    internal val cacheGeneration: CacheGeneration
+        get() = source.value.generation
+
+    internal val cacheGenerations: Flow<CacheGeneration> =
+        source.map { it.generation }.distinctUntilChanged()
 
     internal val cacheKeyPrefix: String
-        get() = currentSource.cacheIdentity.readerCacheKeyPrefix
+        get() = cacheGeneration.prefix
 
     override val totalPageCount: Int = pages.size
     override val chapterCount: Int = 1
@@ -144,8 +158,14 @@ internal class OnlineChapterVolume(
 
     internal fun replaceDescriptors(refresh: OnlineChapterRefresh): Boolean {
         if (!sameStablePages(refresh.pages)) return false
-        currentSource = ChapterSource(refresh.pages, refresh.cacheIdentity)
         protect(refresh.cacheIdentity)
+        // HTTP retries and periodic revalidation can race. Publish descriptors, disk identity
+        // and generation together; rotating URLs alone must not invalidate thumbnails.
+        val prefix = refresh.cacheIdentity.readerCacheKeyPrefix
+        source.update { previous ->
+            val generation = previous.generation.takeIf { it.prefix == prefix } ?: CacheGeneration(prefix)
+            ChapterSource(refresh.pages, refresh.cacheIdentity, generation)
+        }
         // The replacement brings fresh bytes for the same stable pages, so each page deserves
         // a new decode retry against the new cache identity.
         decodeRetriedPages.clear()
@@ -213,10 +233,10 @@ internal class OnlineChapterVolume(
         }
 
     private fun targetFor(page: Int): PageTarget {
-        val source = currentSource
+        val snapshot = source.value
         return PageTarget(
-            descriptor = source.pages[page],
-            key = OnlinePageCacheKey.create(source.cacheIdentity, pageIdentities[page]),
+            descriptor = snapshot.pages[page],
+            key = OnlinePageCacheKey.create(snapshot.cacheIdentity, pageIdentities[page]),
         )
     }
 
@@ -371,9 +391,10 @@ internal class OnlineChapterVolume(
         val key: OnlinePageCacheKey,
     )
 
-    private data class ChapterSource(
+    private class ChapterSource(
         val pages: List<PageDescriptor>,
         val cacheIdentity: OnlinePageCacheIdentity,
+        val generation: CacheGeneration = CacheGeneration(cacheIdentity.readerCacheKeyPrefix),
     )
 
     private class PageResponseException(
