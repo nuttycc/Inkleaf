@@ -26,11 +26,13 @@ internal fun InkleafActionListItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     supporting: String? = null,
+    enabled: Boolean = true,
     leadingContent: @Composable (() -> Unit)? = null,
     trailingContent: @Composable (() -> Unit)? = null,
 ) {
     ListItem(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier,
         leadingContent = leadingContent,
         trailingContent = trailingContent,
@@ -140,6 +142,8 @@ internal fun InkleafPrecisionField(
     modifier: Modifier = Modifier,
     placeholder: String? = null,
     singleLine: Boolean = true,
+    enabled: Boolean = true,
+    isError: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
@@ -148,6 +152,8 @@ internal fun InkleafPrecisionField(
         onValueChange = onValueChange,
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
+        enabled = enabled,
+        isError = isError,
         singleLine = singleLine,
         shape = OutlinedTextFieldDefaults.roundedShape,
         colors = OutlinedTextFieldDefaults.tonalColors(),

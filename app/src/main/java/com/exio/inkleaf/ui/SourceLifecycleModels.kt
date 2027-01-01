@@ -8,10 +8,13 @@ import com.exio.inkleaf.plugin.PluginRepoIndex
 import com.exio.inkleaf.plugin.PluginUpdatePlanner
 import com.exio.inkleaf.plugin.isUsable
 
-/** The single action one source row offers. */
+/** The install action offered alongside an existing source's detail entry. */
 enum class SourceRowAction {
     /** Nothing installed for this id: the row installs it from the repository. */
     Install,
+
+    /** The package is present, but activation did not complete. */
+    Reinstall,
 
     /** Installed, and the repository advertises a strictly newer version. */
     Update,
@@ -74,6 +77,7 @@ object SourceLifecycleRows {
             action =
                 when {
                     plugin == null -> SourceRowAction.Install
+                    plugin.state.activeVersion == null && entry != null -> SourceRowAction.Reinstall
                     entryState is PluginEntryState.UpdateAvailable -> SourceRowAction.Update
                     else -> SourceRowAction.Manage
                 },

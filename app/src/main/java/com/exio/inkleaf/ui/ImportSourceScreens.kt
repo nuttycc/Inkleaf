@@ -37,15 +37,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.exio.inkleaf.R
 import com.exio.inkleaf.plugin.PluginDownloadSource
 import com.exio.inkleaf.plugin.PluginInstallResult
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
- * Import a plugin package from an HTTP(S) download link.
+ * Import a plugin package from an HTTPS download link.
  *
  * The install itself goes through the shared [SourceInstallCoordinator] so "one install at a time"
  * holds across every entry point; only the channel differs. The outcome is placed here rather than
@@ -62,6 +65,23 @@ fun ImportFromUrlScreen(
     var url by rememberSaveable { mutableStateOf("") }
     var outcome by remember { mutableStateOf<PluginInstallResult?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
+
+    fun install() {
+        if (coordinator.busy || url.isBlank()) return
+        val address = url.trim()
+        if (address.toHttpUrlOrNull()?.isHttps != true) {
+            failure = "请输入以 https:// 开头的完整下载链接"
+            return
+        }
+        focusManager.clearFocus()
+        failure = null
+        outcome = null
+        coordinator.installUrl(PluginDownloadSource(address)) { result, reason ->
+            outcome = result
+            failure = reason
+        }
+    }
 
     BackHandler { onBack() }
     Scaffold(
@@ -77,22 +97,20 @@ fun ImportFromUrlScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                text = "输入插件包的下载链接。Inkleaf 校验包内容后安装并启用。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
             OutlinedTextField(
                 value = url,
-                onValueChange = { url = it },
-                label = { Text("插件包 URL") },
+                onValueChange = {
+                    url = it
+                    outcome = null
+                    failure = null
+                },
+                label = { Text("漫画源下载链接") },
                 leadingIcon = {
                     Icon(painter = painterResource(R.drawable.ic_file), contentDescription = null)
                 },
                 supportingText = {
                     Text(
-                        text = failure ?: "支持 HTTP 和 HTTPS 下载链接",
+                        text = failure ?: "仅支持 HTTPS 格式的 ZIP 下载链接",
                         color =
                             if (failure != null) MaterialTheme.colorScheme.error
                             else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -101,16 +119,13 @@ fun ImportFromUrlScreen(
                 isError = failure != null,
                 singleLine = true,
                 enabled = !coordinator.busy,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions =
-                    KeyboardActions(
-                        onGo = { if (url.isNotBlank()) installFromUrl(coordinator, url) { r, f -> outcome = r; failure = f } }
-                    ),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { install() }),
                 modifier = Modifier.fillMaxWidth(),
             )
 
             Button(
-                onClick = { installFromUrl(coordinator, url) { r, f -> outcome = r; failure = f } },
+                onClick = ::install,
                 enabled = !coordinator.busy && url.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -126,7 +141,7 @@ fun ImportFromUrlScreen(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                Text(if (coordinator.busy) "正在安装…" else "下载并安装")
+                Text(if (coordinator.busy) "正在安装…" else "下载并安装", Modifier.padding(start = 8.dp))
             }
 
             outcome?.let { result ->
@@ -153,6 +168,8 @@ fun ImportFromFileScreen(
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             if (uri != null) {
+                outcome = null
+                failure = null
                 coordinator.installFile(uri) { result, reason ->
                     outcome = result
                     failure = reason
@@ -174,7 +191,7 @@ fun ImportFromFileScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "选择 .zip 插件包。安装成功后立即启用，无需重启应用。",
+                text = "选择已下载的漫画源 ZIP 包。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -215,14 +232,6 @@ fun ImportFromFileScreen(
     }
 }
 
-private fun installFromUrl(
-    coordinator: SourceInstallCoordinator,
-    url: String,
-    onOutcome: (PluginInstallResult?, String?) -> Unit,
-) {
-    coordinator.installUrl(PluginDownloadSource(url), onOutcome)
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportTopBar(title: String, onBack: () -> Unit) {
@@ -252,9 +261,9 @@ private fun InstallOutcomeCard(outcome: PluginInstallResult, onOpen: () -> Unit)
                     if (message.isError) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurface,
             )
-            if (outcome.pluginId != null) {
+            if (message.openPluginId != null) {
                 TextButton(onClick = onOpen, modifier = Modifier.align(Alignment.End)) {
-                    Text("设置此漫画源")
+                    Text(if (message.isError) "查看漫画源详情" else "设置此漫画源")
                 }
             }
         }

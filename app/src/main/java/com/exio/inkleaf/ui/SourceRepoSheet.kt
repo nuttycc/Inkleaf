@@ -15,7 +15,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.exio.inkleaf.plugin.PluginRepoIndex
 
@@ -33,26 +35,28 @@ internal fun SourceRepoSheetContent(
     onLoad: (String) -> Unit,
     onUseDefault: () -> Unit,
 ) {
-    SheetColumn(
-        modifier = Modifier.imePadding().padding(horizontal = 16.dp, vertical = 8.dp),
-        scrollable = true,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            StandardSheetTitle("插件仓库")
-
-            Text(
-                text = "仓库索引是一份 HTTPS JSON 清单，列出可安装的漫画源插件及其版本。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    val focusManager = LocalFocusManager.current
+    fun load() {
+        if (busy || url.isBlank()) return
+        focusManager.clearFocus()
+        onLoad(url.trim())
+    }
+    SheetColumn(modifier = Modifier.imePadding(), scrollable = true) {
+        StandardSheetTitle("仓库设置")
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
 
             InkleafPrecisionField(
                 value = url,
                 onValueChange = { onUrlChange(it) },
-                label = "仓库索引 URL",
+                label = "仓库索引地址（HTTPS）",
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { onLoad(url) }),
+                enabled = !busy,
+                isError = error != null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { load() }),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -69,15 +73,15 @@ internal fun SourceRepoSheetContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(onClick = { onLoad(url) }, enabled = !busy) {
-                    Text(if (loadedIndex == null) "加载" else "重新加载")
+                Button(onClick = ::load, enabled = !busy && url.isNotBlank()) {
+                    Text(if (busy) "加载中…" else "加载")
                 }
                 TextButton(onClick = onUseDefault, enabled = !busy) { Text("恢复默认仓库") }
             }
 
             loadedIndex?.let { index ->
                 Text(
-                    text = "${index.repoName ?: "插件仓库"} · ${index.plugins.size} 个插件",
+                    text = "当前：${index.repoName ?: "源仓库"} · ${index.plugins.size} 个漫画源",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

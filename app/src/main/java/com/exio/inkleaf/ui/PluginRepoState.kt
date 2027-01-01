@@ -29,10 +29,14 @@ class PluginRepoState(private val repository: PluginRepoRepository) {
         private set
     var fetchedAtMs by mutableStateOf<Long?>(null)
         private set
+    var restored by mutableStateOf(false)
+        private set
 
     /** Shows the last good index immediately, then re-fetches quietly once it passes its lifetime. */
     suspend fun restore() {
-        val cached = repository.cachedIndex() ?: return
+        val cached = repository.cachedIndex()
+        restored = true
+        if (cached == null) return
         apply(cached.index, cached.sourceUrl ?: url, cached.fetchedAtMs)
         if (repository.isCacheExpired(cached)) {
             runCatching {
@@ -75,7 +79,7 @@ internal fun relativeAge(thenMs: Long): String {    val minutes = Duration.ofMil
 internal fun repoSummary(repo: PluginRepoState): String {
     val index = repo.index ?: return "仓库目录尚未加载"
     val age = repo.fetchedAtMs?.let { " · 缓存于 ${relativeAge(it)}" } ?: ""
-    return "${index.repoName ?: "插件仓库"} · ${index.plugins.size} 个插件$age"
+    return "${index.repoName ?: "源仓库"} · ${index.plugins.size} 个漫画源$age"
 }
 
 /** A repository entry is a download source with the integrity claims the index published. */

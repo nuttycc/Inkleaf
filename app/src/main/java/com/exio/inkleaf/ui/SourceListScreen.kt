@@ -91,6 +91,7 @@ internal fun SourceListScreen(
     val scope = rememberCoroutineScope()
 
     var plugins by remember { mutableStateOf<List<InstalledPlugin>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
     var showAddMenu by rememberSaveable { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -99,6 +100,7 @@ internal fun SourceListScreen(
 
     suspend fun refresh() {
         plugins = withContext(Dispatchers.IO) { application.pluginManager.installed() }
+        loaded = true
     }
 
     val coordinator =
@@ -120,11 +122,12 @@ internal fun SourceListScreen(
             try {
                 repo.load(url)
                 showSettings = false
-                feedback.show("已从插件仓库读取 ${repo.index?.plugins?.size ?: 0} 个插件")
+                feedback.show("已读取 ${repo.index?.plugins?.size ?: 0} 个漫画源")
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                settingsError = error.message ?: "无法读取插件仓库"
+                settingsError = error.message ?: "无法读取源仓库"
+                if (!showSettings) feedback.show("无法读取源仓库，请在仓库设置中重试", SourceFeedbackKind.ERROR)
             }
         }
     }
@@ -152,7 +155,7 @@ internal fun SourceListScreen(
                     Text(
                         when (mode) {
                             SourceListMode.Device -> "漫画源管理"
-                            SourceListMode.Repository -> "插件仓库"
+                            SourceListMode.Repository -> "源仓库"
                         }
                     )
                 },
@@ -230,7 +233,7 @@ internal fun SourceListScreen(
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp)) }
             }
 
-            if (mode == SourceListMode.Repository) {
+            if (mode == SourceListMode.Repository && repo.index != null) {
                 item(key = "repo-status") {
                     Text(
                         text = repoSummary(repo),
@@ -250,16 +253,17 @@ internal fun SourceListScreen(
                 }
             }
 
-            if (mode == SourceListMode.Device) {
+            if (mode == SourceListMode.Device && loaded && rows.isNotEmpty()) {
                 item(key = "sources-header") {
                     Text(
-                        text = "漫画源 · ${SourceLifecycleRows.usableCount(plugins)} 个可用",
+                        text = "已安装 ${rows.size} 个 · ${SourceLifecycleRows.usableCount(plugins)} 个可用",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-
+            }
+            if (mode == SourceListMode.Device && loaded) {
                 if (rows.isEmpty()) {
                     item(key = "sources-empty") {
                         Surface(
@@ -282,17 +286,23 @@ internal fun SourceListScreen(
                 }
             }
 
-            if (mode == SourceListMode.Repository && repo.index == null) {
+            if (mode == SourceListMode.Repository && repo.restored && repo.index == null) {
                 item(key = "repo-load") {
-                    Text(
-                        text = "仓库目录尚未加载。点右上角「源选项」填写索引地址并加载。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    InkleafActionListItem(
+                        headline = "加载源仓库",
+                        supporting = "使用默认仓库或填写其他索引地址",
+                        enabled = !busy,
+                        onClick = {
+                            settingsDraft = repo.url
+                            settingsError = null
+                            showSettings = true
+                        },
+                        trailingContent = { ForwardIcon() },
                     )
                 }
             }
 
-            items(rows, key = { it.pluginId }) { row ->
+            items(if (loaded) rows else emptyList(), key = { it.pluginId }) { row ->
                 SourceLifecycleRowItem(
                     row = row,
                     busy = busy,
@@ -301,10 +311,10 @@ internal fun SourceListScreen(
                             ?.plugins
                             ?.firstOrNull { it.id == row.pluginId }
                             ?.let { entry ->
-                                if (mode == SourceListMode.Repository) {
-                                    coordinator.install(entry)
-                                } else {
+                                if (row.action == SourceRowAction.Update) {
                                     coordinator.update(entry, row.name)
+                                } else {
+                                    coordinator.install(entry)
                                 }
                             }
                     },

@@ -22,11 +22,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlinedR
 
-/**
- * One row of a source list: identity and state, plus the single action that state allows. Installed
- * rows navigate; the enable switch lives on the detail screen, where its consequences can be
- * explained — a row that both navigates and toggles tells the user neither.
- */
+/** Keep details reachable during an available update. Only the explicit button changes a package. */
 @Composable
 internal fun SourceLifecycleRowItem(
     row: SourceLifecycleRow,
@@ -37,6 +33,7 @@ internal fun SourceLifecycleRowItem(
     val actionLabel =
         when (row.action) {
             SourceRowAction.Install -> "安装"
+            SourceRowAction.Reinstall -> "重新安装"
             SourceRowAction.Update -> "更新"
             SourceRowAction.Manage -> null
         }
@@ -46,19 +43,27 @@ internal fun SourceLifecycleRowItem(
             ?.let { "${row.statusText} · $it" }
             ?: row.statusText
 
-    InkleafActionListItem(
-        headline = row.name,
-        supporting = supporting,
-        onClick = if (row.action == SourceRowAction.Manage) onOpen else onActivate,
-        leadingContent = { SourceIcon() },
-        trailingContent = {
-            if (actionLabel == null) {
-                ForwardIcon()
-            } else {
-                TextButton(onClick = onActivate, enabled = !busy) { Text(actionLabel) }
-            }
-        },
-    )
+    val trailing: @Composable () -> Unit = {
+        if (actionLabel == null) ForwardIcon()
+        else TextButton(onClick = onActivate, enabled = !busy) { Text(actionLabel) }
+    }
+    if (row.action == SourceRowAction.Install) {
+        InkleafInfoListItem(
+            headline = row.name,
+            supporting = supporting,
+            leadingContent = { SourceIcon() },
+            trailingContent = trailing,
+        )
+    } else {
+        InkleafActionListItem(
+            headline = row.name,
+            supporting = supporting,
+            onClick = onOpen,
+            enabled = !busy,
+            leadingContent = { SourceIcon() },
+            trailingContent = trailing,
+        )
+    }
 }
 
 @Composable

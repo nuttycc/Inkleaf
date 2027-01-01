@@ -50,6 +50,7 @@ internal class SourceFeedback(
                         kind = kind,
                         actionLabel = actionLabel,
                         withDismissAction = actionLabel != null,
+                        duration = if (kind == SourceFeedbackKind.ERROR) SnackbarDuration.Long else SnackbarDuration.Short,
                     )
                 )
             if (result == SnackbarResult.ActionPerformed) onAction()
