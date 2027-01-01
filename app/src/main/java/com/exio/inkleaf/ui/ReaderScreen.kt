@@ -21,7 +21,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,16 +37,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -335,7 +338,7 @@ internal fun SharedReaderScreen(
                             { action(exitReader) }
                         },
                     actionLabel = errorActionLabel,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().safeDrawingPadding(),
                 )
 
             is ReaderPresentationState.Ready ->
@@ -656,7 +659,7 @@ private fun ComicPager(
                 Modifier.fillMaxSize().readerTaps(
                     pagerState = pagerState,
                     chapterWindow = pagerChapterWindow,
-                    zoom = zoom,
+                    zoom = zoom?.takeUnless { it.pageFailed },
                     pageDirection = settings.pageDirection,
                     onTurnPage = turnPage,
                     onToggleControls = onToggleControls,
@@ -671,7 +674,7 @@ private fun ComicPager(
                         ComicPage(
                             volume = content.volume,
                             page = item.pageIndex,
-                            contentColor = stagePalette.content,
+                            stagePalette = stagePalette,
                             pageStateKey = pageStateKey,
                             zoom = zoom.takeIf { pageStateKey == currentPageStateKey },
                             cacheKeyPrefix = content.cacheKeyPrefix,
@@ -710,7 +713,7 @@ private fun ComicPager(
                 ComicPage(
                     volume = volume,
                     page = page,
-                    contentColor = stagePalette.content,
+                    stagePalette = stagePalette,
                     pageStateKey = pageStateKey,
                     zoom = zoom.takeIf { pageStateKey == currentPageStateKey },
                     cacheKeyPrefix = cacheKeyPrefix,
@@ -941,7 +944,8 @@ private fun ReaderChapterTransitionPage(
     val directionLabel =
         if (transition.direction == ReaderTransitionDirection.NEXT) "下一章" else "上一章"
     Column(
-        modifier = modifier.background(backgroundColor),
+        modifier = modifier.background(backgroundColor).safeDrawingPadding()
+            .wrapContentHeight().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -957,6 +961,9 @@ private fun ReaderChapterTransitionPage(
                 text = transition.title,
                 color = contentColor,
                 style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(modifier = Modifier.height(12.dp))
@@ -1632,7 +1639,7 @@ private fun readerColorOnDarkSurface(first: Color, second: Color): Color =
 private fun ComicPage(
     volume: ComicVolume,
     page: Int,
-    contentColor: Color,
+    stagePalette: ReaderStagePalette,
     pageStateKey: ReaderPageStateKey,
     zoom: ReaderZoomState?,
     cacheKeyPrefix: String,
@@ -1645,6 +1652,7 @@ private fun ComicPage(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val contentColor = stagePalette.content
     var viewportSize by remember(pageStateKey) { mutableStateOf(initialViewportSize) }
     var decodeRetryRequest by remember(pageStateKey) { mutableIntStateOf(0) }
     // 网络类失败的手动重试：点击错误页触发 produceState 重跑（滑走再滑回的显式替代）
@@ -1748,6 +1756,21 @@ private fun ComicPage(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val failure = (content as? PageContent.Error)?.error ?: decodeFailure
+        if (failure != null) {
+            DisposableEffect(zoom) {
+                zoom?.reset()
+                zoom?.pageFailed = true
+                onDispose { zoom?.pageFailed = false }
+            }
+            ReaderPageFailure(
+                error = failure,
+                stagePalette = stagePalette,
+                onRetry = { pageRetryRequest += 1 },
+            )
+            return@Box
+        }
+
         var imageReady by remember(page, content) { mutableStateOf(content is PageContent.Bitmap) }
 
         Box(
@@ -1777,8 +1800,7 @@ private fun ComicPage(
             // 原图加载完成后移除垫底层，避免在 Fit 留白处形成持久光晕。
             // blur 依赖 RenderEffect（API 31+），更低版本宁可黑屏也不展示糊图
             val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-            val showBlurPlaceholder =
-                !imageReady && thumbnail != null && canBlur && content !is PageContent.Error
+            val showBlurPlaceholder = !imageReady && thumbnail != null && canBlur
             if (showBlurPlaceholder) {
                 Image(
                     bitmap = thumbnail,
@@ -1826,9 +1848,9 @@ private fun ComicPage(
                                     if (decodeRetryRequest == 0 && volume.invalidatePage(page)) {
                                         decodeRetryRequest += 1
                                     } else {
-                                        decodeFailure = plainContentLoadError("页面图片无法解码")
-                                            .recordFailure("Decode page ${page + 1}", it.result.throwable)
-                                        imageReady = true
+                                        decodeFailure =
+                                            plainContentLoadError("页面图片无法解码", retryable = false)
+                                                .recordFailure("Decode page ${page + 1}", it.result.throwable)
                                     }
                                 },
                                 contentScale = ContentScale.Fit,
@@ -1839,111 +1861,74 @@ private fun ComicPage(
                     else -> null
                 }
 
-            val pageArtwork: @Composable () -> Unit = {
-                when (val c = content) {
-                    is PageContent.Error -> {
-                        // 可重试的错误（网络类）整页可点；不可重试（解码/内容缺失）只给解释
-                        val columnModifier =
-                            if (c.error.retryable) {
-                                Modifier.fillMaxSize().clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    role = Role.Button,
-                                ) {
-                                    pageRetryRequest += 1
-                                }
-                            } else {
-                                Modifier.fillMaxSize()
-                            }
-                        Column(
-                            modifier = columnModifier.padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(c.error.kind.errorIconRes()),
-                                contentDescription = null,
-                                tint = contentColor.copy(alpha = 0.85f),
-                                modifier = Modifier.size(40.dp),
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = c.error.message,
-                                color = contentColor,
-                                style = MaterialTheme.typography.bodyLarge,
-                                textAlign = TextAlign.Center,
-                            )
-                            c.error.hint?.let { hint ->
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = hint,
-                                    color = contentColor.copy(alpha = 0.7f),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            if (c.error.retryable) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "点击重试",
-                                    color = contentColor.copy(alpha = 0.6f),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
-                            CopyErrorButton(c.error, contentColor)
-                        }
-                    }
-
-                    PageContent.Loading -> {
-                        // 没有模糊垫底（预热未到/系统不支持）才显示转圈
-                        if (!showBlurPlaceholder) {
-                            DelayedSpinner(showDelay = 200.milliseconds, color = contentColor)
-                        }
-                    }
-
-                    is PageContent.Bitmap,
-                    is PageContent.Bytes -> {
-                        val failure = decodeFailure
-                        if (failure != null) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = failure.message,
-                                    color = contentColor,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(32.dp),
-                                )
-                                CopyErrorButton(failure, contentColor)
-                            }
-                        } else if (pagePainter == null) {
-                            DelayedSpinner(showDelay = 200.milliseconds, color = contentColor)
-                        } else {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(
-                                    painter = pagePainter,
-                                    contentDescription = "第 ${page + 1} 页",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                if (isCurrentPage && imageReady && onPageReady != null) {
-                                    // Give the decoded image a frame before maintenance can use
-                                    // the archive or PDF renderer. Placeholders never qualify.
-                                    LaunchedEffect(pageStateKey) {
-                                        withFrameNanos {}
-                                        onPageReady()
-                                    }
-                                }
-                            }
-                        }
+            if (pagePainter == null) {
+                if (!showBlurPlaceholder) {
+                    DelayedSpinner(showDelay = 200.milliseconds, color = contentColor)
+                }
+            } else {
+                Image(
+                    painter = pagePainter,
+                    contentDescription = "第 ${page + 1} 页",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (isCurrentPage && imageReady && onPageReady != null) {
+                    // Give the decoded image a frame before maintenance can use the archive or PDF
+                    // renderer. Placeholders never qualify.
+                    LaunchedEffect(pageStateKey) {
+                        withFrameNanos {}
+                        onPageReady()
                     }
                 }
             }
-
-            pageArtwork()
         }
+    }
+}
+
+@Composable
+private fun ReaderPageFailure(
+    error: ContentLoadError,
+    stagePalette: ReaderStagePalette,
+    onRetry: () -> Unit,
+) {
+    val contentColor = stagePalette.content
+    Column(
+        modifier = Modifier.fillMaxSize().safeDrawingPadding().wrapContentHeight()
+            .verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            painter = painterResource(error.kind.errorIconRes()),
+            contentDescription = null,
+            tint = contentColor.copy(alpha = 0.85f),
+            modifier = Modifier.size(40.dp),
+        )
+        Text(
+            text = error.message,
+            color = contentColor,
+            style = MaterialTheme.typography.bodyLarge,
+            textAlign = TextAlign.Center,
+        )
+        error.hint?.let { hint ->
+            Text(
+                text = hint,
+                color = contentColor.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+        }
+        // Keep the rest of the page available for controls and edge taps.
+        if (error.retryable) {
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = contentColor,
+                    contentColor = stagePalette.background,
+                ),
+            ) { Text("重试") }
+        }
+        CopyErrorButton(error, contentColor)
     }
 }
 

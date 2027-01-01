@@ -43,6 +43,8 @@ internal class ReaderZoomState {
 
     // Composition only needs the threshold. The graphics layer reads the continuous values.
     val isZoomed by computedStateOf { scale > ZOOMED_THRESHOLD }
+    // A failed page still accepts navigation taps, but has no artwork to transform.
+    var pageFailed by mutableStateOf(false)
     var isMultiTouchGesture by mutableStateOf(false)
         private set
     val blocksPaging: Boolean
@@ -206,7 +208,7 @@ internal fun Modifier.readerTaps(
                     return@awaitEachGesture
                 }
                 if (zoom == null) {
-                    // Chapter boundaries have no image to zoom.
+                    // Boundaries and failed pages have no image to zoom.
                     toggleControls()
                     return@awaitEachGesture
                 }

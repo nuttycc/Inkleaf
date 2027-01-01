@@ -3,6 +3,7 @@ package com.exio.inkleaf.ui
 import android.content.ActivityNotFoundException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -147,17 +149,27 @@ private fun FavoriteViewer(
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(
             state = pagerState,
+            key = { favorites[it].id },
             beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val favorite = favorites[page]
+            var failed by remember(favorite.id, favorite.imagePath) { mutableStateOf(false) }
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                AsyncImage(
-                    model = File(favorite.imagePath),
-                    contentDescription = "${favorite.sourceTitle} 第 ${favorite.pageIndex + 1} 页",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (failed) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("收藏图片无法打开", color = Color.White)
+                        TextButton(onClick = { failed = false }) { Text("重试", color = Color.White) }
+                    }
+                } else {
+                    AsyncImage(
+                        model = File(favorite.imagePath),
+                        contentDescription = "${favorite.sourceTitle} 第 ${favorite.pageIndex + 1} 页",
+                        contentScale = ContentScale.Fit,
+                        onError = { failed = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
