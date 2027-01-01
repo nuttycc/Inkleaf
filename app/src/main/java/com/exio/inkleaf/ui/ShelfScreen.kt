@@ -300,7 +300,7 @@ fun ShelfScreen(
             }
         }
 
-    var showAddSheet by remember { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
 
     SnackbarMessageEffect(
         message = scanState.message,
@@ -412,7 +412,7 @@ fun ShelfScreen(
                                 Text("整夹加入书架")
                             }
                         } else if (section == ShelfSection.OWNED) {
-                            TextButton(onClick = { exportTree.launch(null) }) { Text("导出全部副本") }
+                            TextButton(onClick = { exportTree.launch(null) }) { Text("导出全部副本和图册") }
                         }
                     }
                 }
@@ -618,7 +618,10 @@ fun ShelfScreen(
     }
 
     if (showLibraryOptions) {
-        ModalBottomSheet(onDismissRequest = { showLibraryOptions = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showLibraryOptions = false },
+            sheetState = rememberExpandOnlySheetState(),
+        ) {
             SheetColumn(scrollable = true) {
                 StandardSheetTitle("本地书库")
                 InkleafInfoListItem(
@@ -1044,6 +1047,19 @@ private fun ShelfFilterSheetContent(
 }
 
 @Composable
+private fun NestedSheetTitle(title: String, backLabel: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backLabel)
+        }
+        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
+    }
+}
+
+@Composable
 private fun GroupManagementSheetContent(
     groups: List<GroupWithCount>,
     onBack: () -> Unit,
@@ -1053,19 +1069,7 @@ private fun GroupManagementSheetContent(
     modifier: Modifier = Modifier,
 ) {
     SheetColumn(modifier = modifier, scrollable = false) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回筛选")
-            }
-            Text(
-                text = "管理分组",
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-        }
+        NestedSheetTitle("管理分组", "返回筛选", onBack)
         if (groups.isEmpty()) {
             Text(
                 text = "还没有自定义分组。新建一个，把本地和在线漫画归到一起。",
@@ -1422,7 +1426,7 @@ private fun GroupNameDialog(
                 supporting = error?.takeIf { name.isNotEmpty() },
                 isError = error != null && name.isNotEmpty(),
                 singleLine = true,
-                modifier = modifier.fillMaxWidth(),
+                modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             )
         },
         confirmButton = {
@@ -1527,9 +1531,6 @@ private fun ShelfFilterBar(label: String, onClick: () -> Unit, modifier: Modifie
     }
 }
 
-/**
- * 添加入口的 sheet 内容：三个动作行。sheet 行的宽度优势用来放说明文字—— 把"目录 = 长期同步的库 / PDF 目录 = 单本多章 / 单本 = 一次性导入"的本质差异讲清楚
- */
 @Composable
 private fun AddSheetContent(
     onCreateAlbum: () -> Unit,
@@ -1538,14 +1539,19 @@ private fun AddSheetContent(
     onAddFile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    SheetColumn(modifier = modifier, scrollable = true) {
-        var choosingFolder by rememberSaveable { mutableStateOf(false) }
-        StandardSheetTitle(if (choosingFolder) "关联漫画文件夹" else "添加漫画")
-        if (choosingFolder) {
+    var choosingFolder by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = choosingFolder) { choosingFolder = false }
+    val addScroll = rememberScrollState()
+    if (choosingFolder) {
+        SheetColumn(modifier = modifier, scrollable = true) {
+            NestedSheetTitle("关联漫画文件夹", "返回添加漫画") { choosingFolder = false }
             InkleafActionListItem("每个压缩包是一本漫画", onAddFolder, supporting = "同步 ZIP 和 CBZ 文件到本地书库")
             InkleafActionListItem("每个 PDF 是一章", onAddSeriesFolder, supporting = "合并为一本漫画，包含子文件夹")
-            return@SheetColumn
         }
+        return
+    }
+    SheetColumn(modifier = modifier, scrollable = true, scrollState = addScroll) {
+        StandardSheetTitle("添加漫画")
         InkleafActionListItem(
             headline = "打开漫画文件",
             supporting = "从最近使用、下载内容或其他应用中选择 ZIP、CBZ，可多选",
