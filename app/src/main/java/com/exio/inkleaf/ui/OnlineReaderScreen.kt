@@ -1,7 +1,6 @@
 package com.exio.inkleaf.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,8 +33,11 @@ fun OnlineReaderScreen(
             resumeFromPersistedPosition = resumeFromPersistedPosition,
         )
     }
-    val settingsViewModel: ReaderSettingsViewModel = viewModel()
-    val readerSettings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    val settingsViewModel: ReaderSettingsViewModel = viewModel {
+        val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]!!
+        ReaderSettingsViewModel(app, "online:${pluginId.length}:$pluginId$sourceId")
+    }
+    val readerSettings = settingsViewModel.settings.collectAsStateWithLifecycle().value ?: return
     val features =
         ReaderPresentationFeatures(
             thumbnails = viewModel.thumbnails,

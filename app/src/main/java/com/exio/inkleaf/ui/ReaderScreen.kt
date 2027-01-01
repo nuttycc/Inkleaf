@@ -198,8 +198,11 @@ fun ReaderScreen(
     LaunchedEffect(viewModel.importedComicId) {
         viewModel.importedComicId?.let { onImported(it, viewModel.currentPage) }
     }
-    val settingsViewModel: ReaderSettingsViewModel = viewModel()
-    val readerSettings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    val settingsViewModel: ReaderSettingsViewModel = viewModel {
+        val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]!!
+        ReaderSettingsViewModel(app, if (previewUri == null) "local:$comicId" else null)
+    }
+    val readerSettings = settingsViewModel.settings.collectAsStateWithLifecycle().value ?: return
     val bookmarksByKey =
         viewModel.resolvedBookmarks.associate { resolved ->
             "local:${resolved.bookmark.id}" to resolved.bookmark
