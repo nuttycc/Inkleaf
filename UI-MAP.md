@@ -134,7 +134,8 @@
 | 入口 | 操作与状态 |
 | --- | --- |
 | 漫画源管理（`SourcesRoute` · [SourceListScreen](app/src/main/java/com/exio/inkleaf/ui/SourceListScreen.kt)） | 从设置、发现或账号空态进入设备列表。初次读取、失败重试、无源提示、可用数量、本地导入、版本和异常状态。添加菜单 → 文件、URL、源仓库。 |
-| 源仓库（`PluginRepoRoute`） | 同一列表的仓库模式。无目录时打开[仓库设置](app/src/main/java/com/exio/inkleaf/ui/SourceRepoSheet.kt)：HTTPS 索引、加载或恢复默认。两处已安装行进详情，按钮负责安装、重新安装或更新。若回退旧版且新版包兼容、摘要无冲突，可单独「重试更新」。全部更新区分成功、失败和未尝试，遇到运行环境不可用停止。 |
+| 源仓库（`PluginRepoRoute`） | 漫画源管理 → ＋ → 从源仓库安装。无缓存时点「加载源仓库」打开[仓库设置](app/src/main/java/com/exio/inkleaf/ui/SourceRepoSheet.kt)，再点「加载」读取预填的默认地址或自填 HTTPS 地址。两处列表都能从「⋮ → 仓库设置」重新加载或恢复默认。[目录恢复](app/src/main/java/com/exio/inkleaf/ui/PluginRepoState.kt)时先显示缓存，满 4 小时尝试刷新，失败保留旧目录。 |
+| 安装与更新 | 仓库未安装行只有「安装」按钮可操作。两处列表的已安装行和结果提示的「打开」均进源详情，返回原列表；右侧可重新安装或更新。若回退旧版且新版包兼容、摘要无冲突，可单独「重试更新」。全部更新汇总成功、失败和未尝试数量，遇到运行环境不可用停止。 |
 | [从文件或 URL 导入](app/src/main/java/com/exio/inkleaf/ui/ImportSourceScreens.kt)（`ImportFromFileRoute`、`ImportFromUrlRoute`） | 选漫画源 ZIP 包或填写 HTTPS 下载地址 → 安装中 → 失败说明或结果卡。未激活时详情不请求设置或账号，恢复默认不可用。仓库中有对应条目时可重新安装，否则重新导入原包。 |
 | 漫画源详情（`SourceDetailRoute` · [SourceDetailScreen](app/src/main/java/com/exio/inkleaf/ui/SourceDetailScreen.kt)） | 源信息、异常与恢复运行、按源分区排列的设置和动作、选项面板、受保护值编辑、账号面板。更多 → 恢复默认或卸载确认。忙碌时限制返回，普通退出先保存待写入项。 |
 | 漫画源账号（`SourceAccountsRoute` · [SourceAccountsScreen](app/src/main/java/com/exio/inkleaf/ui/SourceAccountsScreen.kt)） | 从发现或设置进入。未安装或均不可用可进漫画源管理；有可用源但无账号能力时说明范围。读取失败可重试，部分失败保留可用列表。点源进账号面板；已登录时按源能力提供上架联动偏好和网站收藏入口。 |
