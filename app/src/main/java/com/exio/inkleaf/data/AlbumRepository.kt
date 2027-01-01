@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import androidx.documentfile.provider.DocumentFile
 import androidx.room.withTransaction
 import com.exio.inkleaf.data.db.AlbumPageEntity
@@ -132,15 +134,7 @@ class AlbumRepository(context: Context) {
         val documents =
             withContext(Dispatchers.IO) {
                 requireSessionId(sessionId)
-                val root =
-                    DocumentFile.fromTreeUri(appContext, treeUri)
-                        ?: throw IllegalArgumentException("无法打开所选文件夹")
-                root
-                    .listFiles()
-                    .filter { it.isFile && isImageCandidate(it.name, it.type) }
-                    .sortedWith { a, b ->
-                        ChapterSort.compareNatural(a.name.orEmpty(), b.name.orEmpty())
-                    }
+                folderImages(treeUri)
             }
         return albumFileMutex.withLock {
             withContext(Dispatchers.IO) {
@@ -148,12 +142,48 @@ class AlbumRepository(context: Context) {
                 val failures = mutableListOf<String>()
                 documents.forEach { document ->
                     val name = document.name ?: "未命名图片"
-                    val page = catchImportFailure { stageUri(sessionId, document.uri, name) }
+                    val page = catchImportFailure {
+                        stageUri(sessionId, document.uri, name, document.mimeType)
+                    }
                     if (page == null) failures += name else pages += page
                 }
                 AlbumImportResult(pages, failures)
             }
         }
+    }
+
+    private class FolderImage(val uri: Uri, val name: String?, val mimeType: String)
+
+    /** DocumentFile getters query the provider, including on every comparison during sorting. */
+    private suspend fun folderImages(treeUri: Uri): List<FolderImage> {
+        val root = DocumentFile.fromTreeUri(appContext, treeUri)?.uri
+            ?: throw IllegalArgumentException("无法打开所选文件夹")
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            root, DocumentsContract.getDocumentId(root),
+        )
+        val projection = arrayOf(
+            Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
+        )
+        val images = mutableListOf<FolderImage>()
+        val cursor = resolver.query(children, projection, null, null, null)
+            ?: throw IOException("无法读取所选文件夹")
+        cursor.use {
+            val idColumn = it.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
+            val nameColumn = it.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
+            val typeColumn = it.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
+            while (it.moveToNext()) {
+                currentCoroutineContext().ensureActive()
+                val id = it.getString(idColumn) ?: continue
+                val type = it.getString(typeColumn)
+                if (type.isNullOrEmpty() || type == Document.MIME_TYPE_DIR) continue
+                val name = it.getString(nameColumn)
+                if (!isImageCandidate(name, type)) continue
+                val uri = DocumentsContract.buildDocumentUriUsingTree(root, id)
+                images += FolderImage(uri, name, type)
+            }
+        }
+        images.sortWith { a, b -> ChapterSort.compareNatural(a.name.orEmpty(), b.name.orEmpty()) }
+        return images
     }
 
     suspend fun saveAlbum(
@@ -358,11 +388,15 @@ class AlbumRepository(context: Context) {
         }
     }
 
-    private fun stageUri(sessionId: String, uri: Uri, displayName: String): AlbumPageDraft {
+    private fun stageUri(
+        sessionId: String,
+        uri: Uri,
+        displayName: String,
+        mimeType: String? = resolver.getType(uri),
+    ): AlbumPageDraft {
         val id = UUID.randomUUID().toString()
         val sourceExtension = extensionOf(displayName)
-        val mimeType = resolver.getType(uri)?.lowercase()
-        val preservedExtension = preservedExtension(sourceExtension, mimeType)
+        val preservedExtension = preservedExtension(sourceExtension, mimeType?.lowercase())
         val session = sessionDirectory(sessionId).apply { mkdirs() }
 
         if (preservedExtension != null) {
