@@ -413,7 +413,9 @@ class PdfComicVolume(
                 ?: throw ComicOpenException("无法打开章节 PDF: ${chapters[chapterIndex].title}")
         val stream = java.io.ByteArrayOutputStream()
         try {
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                throw ComicOpenException("无法将 PDF 页面保存为图片")
+            }
         } finally {
             bitmap.recycle()
         }

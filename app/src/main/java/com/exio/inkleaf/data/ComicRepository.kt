@@ -1588,11 +1588,17 @@ class ComicRepository(context: Context) {
                 val coverChapter = volume.firstReadableChapterIndex()
                 val coverPage = coverChapter?.let { volume.chapterStartPage(it) }
                 if (coverPage != null) {
-                    val bytes = runCatching { volume.loadPageBytes(coverPage) }.getOrNull()
-                    bytes?.let {
-                        val cover = Covers.createCoverFile(appContext, updatedComic.id, it)
-                        cover?.let { file -> applyGeneratedCover(updatedComic, file) }
-                    }
+                    val cover =
+                        try {
+                            Covers.createReaderCover(appContext, updatedComic.id, volume, coverPage)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            null
+                        } catch (_: OutOfMemoryError) {
+                            null
+                        }
+                    if (cover != null) applyGeneratedCover(updatedComic, cover)
                 }
             } finally {
                 volume.close()
