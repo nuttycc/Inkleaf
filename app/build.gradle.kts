@@ -99,6 +99,10 @@ android {
         compose = true
     }
     packaging {
+        resources {
+            // KiteJS's Android and native artifacts ship the same QuickJS-NG license.
+            pickFirsts += "META-INF/LICENSE-quickjs-ng"
+        }
         jniLibs {
             // Pdfium bundles the 16 KB-aligned C++ runtime. Keep one shared copy.
             pickFirsts += "lib/**/libc++_shared.so"
