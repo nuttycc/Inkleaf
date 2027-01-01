@@ -105,8 +105,10 @@
 
 | 形态 | 状态归属 / 搜索入口 | 事件、状态与约束 |
 | --- | --- | --- |
-| 混 | `SourceListScreen`、`PluginRepoState`、`PluginUpdatePlanner` | 设备/仓库 → 恢复索引或按地址加载 → 比较可用版本、兼容性和健康状态 → 安装、更新、详情或恢复。 |
-| 隐 | `ImportSourceScreens`、`SourceInstallCoordinator` | 文件/地址/索引选择 → 单操作占用 → 下载或复制 → 安装结果 → 刷新；批量更新逐项汇总，失败释放占用。 |
+| 混 | `PluginRepoState`、`PluginRepoRepository` | 两处列表共享 Activity 状态。先读独立保存的 HTTPS 地址（旧缓存有地址时迁入），仅展示匹配目录；进入仓库无缓存就加载，两处列表进入时缓存满 4 小时则刷新。手动切仓取消旧请求，成功才替换地址，落盘串行；失败保留原目录，草稿错误随修改清除。 |
+| 混 | `SourceListScreen`、`SourceLifecycleRows`、`PluginUpdatePlanner` | 已安装集合与目录按 ID 对照，安装状态未知时不显示可安装行。区分同版摘要冲突、不兼容、未激活及更新回退。已在盘的兼容新版只给单项重试；其他严格较新、可更新项才进入批量候选。 |
+| 混 | `SourceInstallCoordinator`、`SourceUpdateReportStore` | 列表共享操作占用 → 单项或串行更新 → 重新读取安装状态 → 释放占用并通知发现与账号。运行环境不可用时停止，区分失败与未尝试。私有目录保存一份未解决记录，按仓库、源、原活动版本匹配，有目录条目时再核对目标版本及摘要。单项成功清除对应记录，重启不自动执行。 |
+| 隐 | `ImportSourceScreens`、`SourceInstallCoordinator` | 文件或 HTTPS 链接 → 表单内单操作占用 → 复制或下载 → 原地显示结果。离开表单结束其协程作用域；回到管理页重新读取已安装列表。 |
 | 混 | `PluginPackageStore.installLocked`、`PluginPackageValidator` | 校验 → 解包暂存 → 发布版本并写状态 / 拒绝或回滚 → 清理旧版本。同版本冲突、重复安装和降级分开处理。 |
 | 混 | `PluginManager`、`PluginHealth` | 激活/停用、运行异常、存储损坏、恢复与卸载。检查已安装版本、活动版本、健康度；派生缓存和在线内容可用性也要同步。 |
 | 混 | `PluginRuntimeManager.acquire`、`withRuntime` | 每个书源一次只执行 1 个顶层 RPC，排队时取消只移除等待者。最多 3 个活跃实例；满员时淘汰最久未用的空闲实例，全部忙碌则等待释放或超时。预留后在锁外启动和预热。 |
