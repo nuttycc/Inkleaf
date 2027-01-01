@@ -30,20 +30,26 @@ internal fun ComicCover(cover: PageImage?, modifier: Modifier, crop: CoverCrop =
 }
 
 @Composable
-internal fun LocalComicCover(path: String?, modifier: Modifier, crop: CoverCrop = CoverCrop.CROP) {
+internal fun LocalComicCover(
+    path: String?,
+    modifier: Modifier,
+    crop: CoverCrop = CoverCrop.CROP,
+    fallbackPath: String? = null,
+) {
     // 让 Coil 在后台处理文件缺失、失效和解码错误。
     val file = remember(path) { path?.takeIf(String::isNotBlank)?.let(::File) }
-    CoverImage(file, modifier, crop)
+    val fallback = remember(fallbackPath) { fallbackPath?.takeIf(String::isNotBlank)?.let(::File) }
+    CoverImage(file, modifier, crop, fallback)
 }
 
 @Composable
-private fun CoverImage(model: Any?, modifier: Modifier, crop: CoverCrop) {
-    var failed by remember(model) { mutableStateOf(false) }
+private fun CoverImage(model: Any?, modifier: Modifier, crop: CoverCrop, fallback: File? = null) {
+    var current by remember(model, fallback) { mutableStateOf(model ?: fallback) }
     Box(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
-        if (model == null || failed) {
+        if (current == null) {
             Icon(
                 painterResource(R.drawable.ic_image),
                 contentDescription = null,
@@ -51,11 +57,11 @@ private fun CoverImage(model: Any?, modifier: Modifier, crop: CoverCrop) {
             )
         } else {
             AsyncImage(
-                model = model,
+                model = current,
                 contentDescription = null,
                 contentScale = if (crop == CoverCrop.CONTAIN) ContentScale.Fit else ContentScale.Crop,
                 alignment = if (crop == CoverCrop.TOP_CROP) Alignment.TopCenter else Alignment.Center,
-                onError = { failed = true },
+                onError = { current = fallback?.takeUnless { it == current } },
                 modifier = Modifier.fillMaxSize(),
             )
         }

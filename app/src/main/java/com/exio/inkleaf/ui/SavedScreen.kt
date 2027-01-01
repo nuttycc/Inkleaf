@@ -7,13 +7,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,20 +51,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.exio.inkleaf.R
 import com.exio.inkleaf.data.BookmarkResolution
 import com.exio.inkleaf.data.db.BookmarkEntity
 import com.exio.inkleaf.data.db.BookmarkWithComic
-import java.io.File
 
 private const val BOOKMARKS_TAB_INDEX = 0
 private const val FAVORITES_TAB_INDEX = 1
@@ -336,10 +330,15 @@ private fun BookmarksContent(
     modifier: Modifier = Modifier,
 ) {
     when {
-        bookmarks == null && onlineBookmarks == null -> Box(modifier = modifier)
-
-        bookmarks.orEmpty().isEmpty() && onlineBookmarks.orEmpty().isEmpty() ->
-            EmptyBookmarks(modifier = modifier)
+        bookmarks.isNullOrEmpty() && onlineBookmarks.isNullOrEmpty() -> {
+            if (bookmarks == null || onlineBookmarks == null) Box(modifier = modifier)
+            else LibraryEmptyState(
+                icon = R.drawable.ic_bookmark_border,
+                title = "还没有书签",
+                supporting = "阅读时轻点页面中央，\n选择「书签」→「标记当前页」。",
+                modifier = modifier,
+            )
+        }
 
         else -> {
             val groups = remember(bookmarks) { groupAndSortBookmarks(bookmarks.orEmpty()) }
@@ -349,8 +348,12 @@ private fun BookmarksContent(
                 }
             LazyColumn(modifier = modifier) {
                 groups.forEach { group ->
-                    item(key = "header-${group.comicId}") {
-                        BookmarkGroupHeader(group)
+                    stickyHeader(key = "header-${group.comicId}") {
+                        BookmarkGroupHeader(
+                            title = group.comicTitle,
+                            count = group.bookmarks.size,
+                            problem = if (group.bookmarks.first().isMissing) "原书不可用" else null,
+                        )
                     }
                     items(group.bookmarks, key = { it.bookmark.id }) { bookmarkWithComic ->
                         val bookmark = bookmarkWithComic.bookmark
@@ -358,20 +361,31 @@ private fun BookmarksContent(
                             onLoadThumbnail(bookmark)
                         }
                         BookmarkRow(
-                            item = bookmarkWithComic,
-                            thumbnailState = thumbnailStates[bookmark.id],
+                            bookTitle = bookmarkWithComic.comicTitle,
+                            chapter = bookmark.chapterTitle,
+                            pageIndex = bookmark.pageIndex,
+                            unavailable = bookmarkWithComic.isMissing,
+                            thumbnail = { bounds ->
+                                BookmarkThumbnail(bookmarkWithComic, thumbnailStates[bookmark.id], bounds)
+                            },
                             onClick = { onOpen(bookmark) },
                             onRemove = { onRemove(bookmark) },
                         )
                     }
                 }
                 onlineGroups.forEach { group ->
-                    item(key = "online-header-${group.key}") {
-                        OnlineBookmarkGroupHeader(group)
+                    stickyHeader(key = "online-header-${group.key}") {
+                        BookmarkGroupHeader(title = group.title, count = group.bookmarks.size)
                     }
                     items(group.bookmarks, key = { it.key }) { item ->
-                        OnlineBookmarkRow(
-                            item = item,
+                        val unavailable = !item.availability.canOpenReader()
+                        BookmarkRow(
+                            bookTitle = item.title,
+                            chapter = item.chapterTitle,
+                            pageIndex = item.pageIndex,
+                            unavailable = unavailable,
+                            issue = if (unavailable) item.availability.displayLabel() else null,
+                            thumbnail = { bounds -> ComicCover(item.cover, bounds) },
                             onClick = { onOpenOnline(item) },
                             onRemove = { onRemoveOnline(item) },
                         )
@@ -383,83 +397,87 @@ private fun BookmarksContent(
 }
 
 @Composable
-private fun OnlineBookmarkGroupHeader(group: OnlineSavedBookmarkGroup) {
-    val unavailable = group.bookmarks.none { it.availability.canOpenReader() }
+private fun BookmarkGroupHeader(title: String, count: Int, problem: String? = null) {
     Row(
         modifier =
             Modifier.fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .semantics(mergeDescendants = true) { heading() }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = group.title,
+            text = title,
             style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = if (unavailable) "来源不可用" else "${group.bookmarks.size} 个书签",
+            text = problem ?: "$count 个书签",
             style = MaterialTheme.typography.labelMedium,
             color =
-                if (unavailable) MaterialTheme.colorScheme.error
+                if (problem != null) MaterialTheme.colorScheme.error
                 else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
 @Composable
-private fun OnlineBookmarkRow(
-    item: OnlineSavedBookmarkUi,
+private fun BookmarkRow(
+    bookTitle: String,
+    chapter: String,
+    pageIndex: Int,
+    unavailable: Boolean,
+    thumbnail: @Composable (Modifier) -> Unit,
     onClick: () -> Unit,
     onRemove: () -> Unit,
+    issue: String? = null,
 ) {
-    val unavailable = !item.availability.canOpenReader()
     var showMenu by remember { mutableStateOf(false) }
     Row(
         modifier =
             Modifier.fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        OnlineBookmarkThumbnail(
-            item = item,
-            modifier =
-                Modifier.width(56.dp).aspectRatio(2f / 3f).alpha(if (unavailable) 0.55f else 1f),
+        thumbnail(
+            Modifier.width(56.dp)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(4.dp))
+                .alpha(if (unavailable) 0.55f else 1f)
         )
         Column(
             verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.weight(1f).alpha(if (unavailable) 0.7f else 1f),
+            modifier = Modifier.weight(1f),
         ) {
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "${item.chapterTitle} · 第 ${item.pageIndex + 1} 页",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (unavailable) {
+            val showChapter = chapter.isNotBlank() && chapter.trim() != bookTitle.trim()
+            if (showChapter) {
                 Text(
-                    text = item.availability.displayLabel(),
+                    text = chapter,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = "第 ${pageIndex + 1} 页",
+                style = if (showChapter) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                color = if (showChapter) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            )
+            if (issue != null) {
+                Text(
+                    text = issue,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
         }
-        Box(modifier = Modifier.align(Alignment.Bottom)) {
-            IconButton(
-                onClick = { showMenu = true },
-                modifier = Modifier.offset(x = 8.dp, y = 2.dp),
-            ) {
+        Box {
+            IconButton(onClick = { showMenu = true }) {
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
                     contentDescription = "书签操作",
@@ -490,165 +508,13 @@ private fun OnlineBookmarkRow(
 }
 
 @Composable
-private fun OnlineBookmarkThumbnail(
-    item: OnlineSavedBookmarkUi,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val request =
-        remember(item.cover) {
-            item.cover?.toImageRequest(context)
-        }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-    ) {
-        if (request != null) {
-            AsyncImage(
-                model = request,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Text(
-                text = item.title.take(1),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun BookmarkGroupHeader(group: SavedBookmarkGroup) {
-    val missing = group.bookmarks.first().isMissing
-    Row(
-        modifier =
-            Modifier.fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = group.comicTitle,
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = if (missing) "原书不可用" else "${group.bookmarks.size} 个书签",
-            style = MaterialTheme.typography.labelMedium,
-            color =
-                if (missing) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-        )
-    }
-}
-
-@Composable
-private fun BookmarkRow(
-    item: BookmarkWithComic,
-    thumbnailState: BookmarkThumbnailState?,
-    onClick: () -> Unit,
-    onRemove: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var showMenu by remember { mutableStateOf(false) }
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        BookmarkThumbnail(
-            item = item,
-            state = thumbnailState,
-            modifier =
-                Modifier.width(56.dp).aspectRatio(2f / 3f).alpha(if (item.isMissing) 0.55f else 1f),
-        )
-        Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.weight(1f).alpha(if (item.isMissing) 0.55f else 1f),
-        ) {
-            Text(
-                text = item.comicTitle,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = bookmarkLocationLabel(item.bookmark),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Box(modifier = Modifier.align(Alignment.Bottom)) {
-            IconButton(
-                onClick = { showMenu = true },
-                modifier = Modifier.offset(x = 8.dp, y = 2.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.MoreVert,
-                    contentDescription = "书签操作",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            DropdownMenu(
-                expanded = showMenu,
-                onDismissRequest = { showMenu = false },
-            ) {
-                DropdownMenuItem(
-                    text = { Text("跳转到此页") },
-                    onClick = {
-                        showMenu = false
-                        onClick()
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("取消书签") },
-                    onClick = {
-                        showMenu = false
-                        onRemove()
-                    },
-                )
-            }
-        }
-    }
-    HorizontalDivider(modifier = Modifier.padding(start = 84.dp))
-}
-
-private fun bookmarkLocationLabel(bookmark: BookmarkEntity): String {
-    val page = "第 ${bookmark.pageIndex + 1} 页"
-    return bookmark.chapterTitle.takeIf(String::isNotBlank)?.let { "$it · $page" } ?: page
-}
-
-@Composable
 private fun BookmarkThumbnail(
     item: BookmarkWithComic,
     state: BookmarkThumbnailState?,
     modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier =
-            modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
         when (state) {
@@ -660,60 +526,8 @@ private fun BookmarkThumbnail(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-            else -> BookmarkCoverFallback(item)
+            BookmarkThumbnailState.Unavailable -> LocalComicCover(item.coverPath, Modifier.fillMaxSize())
+            else -> Unit
         }
-    }
-}
-
-@Composable
-private fun BookmarkCoverFallback(item: BookmarkWithComic) {
-    val cover =
-        remember(item.coverPath) {
-            item.coverPath?.let(::File)?.takeIf(File::exists)
-        }
-    var coverFailed by remember(cover) { mutableStateOf(false) }
-    if (cover != null && !coverFailed) {
-        AsyncImage(
-            model = cover,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            onError = { coverFailed = true },
-            modifier = Modifier.fillMaxSize(),
-        )
-    } else {
-        Text(
-            text = item.comicTitle.firstOrNull()?.toString().orEmpty(),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun EmptyBookmarks(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.padding(horizontal = 32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_bookmark_border),
-            contentDescription = null,
-            modifier = Modifier.size(48.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = "还没有书签",
-            style = MaterialTheme.typography.titleLarge,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "阅读时轻点页面中央，选择「书签」→「标记当前页」。",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
     }
 }
