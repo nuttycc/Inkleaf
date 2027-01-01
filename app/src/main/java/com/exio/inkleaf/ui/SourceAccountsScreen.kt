@@ -15,6 +15,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +52,13 @@ private data class AccountSource(
     val description: PluginDescribeResponse,
 )
 
+private data class AccountSourceLoadResult(
+    val sources: List<AccountSource>,
+    val hasInstalledSources: Boolean,
+    val hasUsableSources: Boolean,
+    val failures: Int,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SourceAccountsScreen(
@@ -63,6 +71,9 @@ internal fun SourceAccountsScreen(
     var sources by remember { mutableStateOf(emptyList<AccountSource>()) }
     var loading by remember { mutableStateOf(true) }
     var refresh by remember { mutableStateOf(0) }
+    var hasInstalledSources by remember { mutableStateOf(false) }
+    var hasUsableSources by remember { mutableStateOf(false) }
+    var failedSources by remember { mutableStateOf(0) }
     LifecycleResumeEffect(Unit) {
         refresh++
         onPauseOrDispose {}
@@ -71,12 +82,12 @@ internal fun SourceAccountsScreen(
         loading = true
         var failures = 0
         try {
-            sources =
+            val result =
                 withContext(Dispatchers.IO) {
-                    app.pluginManager
-                        .installed()
-                        .filter { it.isUsable }
-                        .mapNotNull { plugin ->
+                    val installed = app.pluginManager.installed()
+                    val usable = installed.filter { it.isUsable }
+                    val accountSources =
+                        usable.mapNotNull { plugin ->
                             val id = plugin.state.pluginId
                             try {
                                 val description =
@@ -98,15 +109,30 @@ internal fun SourceAccountsScreen(
                                 null
                             }
                         }
+                    AccountSourceLoadResult(
+                        sources = accountSources,
+                        hasInstalledSources = installed.isNotEmpty(),
+                        hasUsableSources = usable.isNotEmpty(),
+                        failures = failures,
+                    )
                 }
+            sources = result.sources
+            hasInstalledSources = result.hasInstalledSources
+            hasUsableSources = result.hasUsableSources
+            failures = result.failures
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             failures++
         } finally {
             loading = false
+            failedSources = failures
         }
-        if (failures > 0) messages.showSnackbar("部分漫画源暂时无法读取，请稍后刷新")
+        if (failures > 0 && sources.isNotEmpty()) {
+            val result =
+                messages.showSnackbar("部分漫画源暂时无法读取，请稍后刷新", actionLabel = "重试")
+            if (result == SnackbarResult.ActionPerformed) refresh++
+        }
     }
     Scaffold(
         topBar = {
@@ -122,8 +148,27 @@ internal fun SourceAccountsScreen(
     ) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (!loading && sources.isEmpty())
-                InkleafInfoListItem("暂无可管理的账号", supporting = "支持登录或收藏的漫画源会显示在这里。无需登录也能加入书架。")
+            if (!loading && sources.isEmpty()) {
+                when {
+                    failedSources > 0 ->
+                        InkleafActionListItem(
+                            "重新读取漫画源账号",
+                            { refresh++ },
+                            supporting = "暂时无法读取漫画源信息，请稍后重试。",
+                            enabled = !loading,
+                        )
+                    hasInstalledSources && !hasUsableSources ->
+                        InkleafInfoListItem(
+                            "已安装的漫画源暂不可用",
+                            supporting = "请返回漫画源管理，检查激活状态或运行异常。",
+                        )
+                    else ->
+                        InkleafInfoListItem(
+                            "暂无可管理的账号",
+                            supporting = "支持登录或收藏的漫画源会显示在这里。无需登录也能加入书架。",
+                        )
+                }
+            }
             sources.forEach { source ->
                 key(source.id) {
                     val id = source.id

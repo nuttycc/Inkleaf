@@ -125,6 +125,12 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
     private val _installedPlugins = MutableStateFlow<List<InstalledPlugin>>(emptyList())
     val installedPlugins: StateFlow<List<InstalledPlugin>> = _installedPlugins.asStateFlow()
 
+    private val _isLoadingSources = MutableStateFlow(true)
+    val isLoadingSources: StateFlow<Boolean> = _isLoadingSources.asStateFlow()
+
+    private val _sourceLoadError = MutableStateFlow<String?>(null)
+    val sourceLoadError: StateFlow<String?> = _sourceLoadError.asStateFlow()
+
     private val _feeds = MutableStateFlow<List<Feed>>(emptyList())
     val feeds: StateFlow<List<Feed>> = _feeds.asStateFlow()
 
@@ -224,34 +230,43 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshSources() {
         val generation = ++installedLoadGeneration
         installedLoadJob?.cancel()
+        _isLoadingSources.value = true
+        _sourceLoadError.value = null
         installedLoadJob = viewModelScope.launch {
-            val plugins =
-                try {
-                    withContext(Dispatchers.IO) { pluginManager.installed() }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Throwable) {
-                    // Preserve the last usable list during a transient metadata read failure.
-                    null
+            try {
+                var loadError: String? = null
+                val plugins =
+                    try {
+                        withContext(Dispatchers.IO) { pluginManager.installed() }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        // Preserve the last usable list during a transient metadata read failure.
+                        loadError = error.message?.takeIf { it.isNotBlank() } ?: "暂时无法读取漫画源"
+                        null
+                    }
+                if (generation != installedLoadGeneration) return@launch
+                _sourceLoadError.value = loadError
+                if (plugins != null) {
+                    _installedPlugins.value = plugins
+                    retainAvailablePluginSelections(
+                        DiscoverSources.usable(plugins).mapTo(linkedSetOf()) { it.state.pluginId }
+                    )
+                    val signature = DiscoverSources.searchSignature(plugins)
+                    if (
+                        loadedSearchSignature != null &&
+                            loadedSearchSignature != signature &&
+                            _mode.value == Mode.SEARCH &&
+                            _search.value !is DiscoverSearchState.Editing
+                    ) {
+                        performSearch()
+                    }
+                    loadedSearchSignature = signature
                 }
-            if (generation != installedLoadGeneration) return@launch
-            if (plugins != null) {
-                _installedPlugins.value = plugins
-                retainAvailablePluginSelections(
-                    DiscoverSources.usable(plugins).mapTo(linkedSetOf()) { it.state.pluginId }
-                )
-                val signature = DiscoverSources.searchSignature(plugins)
-                if (
-                    loadedSearchSignature != null &&
-                        loadedSearchSignature != signature &&
-                        _mode.value == Mode.SEARCH &&
-                        _search.value !is DiscoverSearchState.Editing
-                ) {
-                    performSearch()
-                }
-                loadedSearchSignature = signature
+                loadFeeds()
+            } finally {
+                if (generation == installedLoadGeneration) _isLoadingSources.value = false
             }
-            loadFeeds()
         }
     }
 

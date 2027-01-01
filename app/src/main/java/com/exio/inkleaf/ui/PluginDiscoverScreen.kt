@@ -115,6 +115,8 @@ fun PluginDiscoverScreen(
     val mode by viewModel.mode.collectAsStateWithLifecycle()
     val layoutSettings by viewModel.layoutSettings.collectAsStateWithLifecycle()
     val installedPlugins by viewModel.installedPlugins.collectAsStateWithLifecycle()
+    val isLoadingSources by viewModel.isLoadingSources.collectAsStateWithLifecycle()
+    val sourceLoadError by viewModel.sourceLoadError.collectAsStateWithLifecycle()
     val feeds by viewModel.feeds.collectAsStateWithLifecycle()
     val isLoadingFeeds by viewModel.isLoadingFeeds.collectAsStateWithLifecycle()
     val feedLoadError by viewModel.feedLoadError.collectAsStateWithLifecycle()
@@ -495,8 +497,22 @@ fun PluginDiscoverScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(if (isListLayout) 0.dp else 12.dp),
             ) {
-                if (activeHealthyPlugins.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { NoSources(onOpenSources) }
+                if (activeHealthyPlugins.isEmpty() && isLoadingSources) {
+                    item(span = { GridItemSpan(maxLineSpan) }) { CenteredProgress() }
+                } else if (activeHealthyPlugins.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        if (sourceLoadError != null) {
+                            M3ErrorBanner(
+                                message = sourceLoadError!!,
+                                onRetry = viewModel::refreshSources,
+                            )
+                        } else {
+                            NoSources(
+                                hasInstalledSources = installedPlugins.isNotEmpty(),
+                                onOpenSources = onOpenSources,
+                            )
+                        }
+                    }
                 } else if (mode == DiscoverViewModel.Mode.BROWSE) {
                     browseContent(
                         layout = browseLayout,
@@ -1408,7 +1424,7 @@ private fun SourceSignInState(
 }
 
 @Composable
-private fun NoSources(onOpenSources: () -> Unit) {
+private fun NoSources(hasInstalledSources: Boolean, onOpenSources: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1423,8 +1439,23 @@ private fun NoSources(onOpenSources: () -> Unit) {
             modifier = Modifier.size(48.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text("暂无可用的漫画源", style = MaterialTheme.typography.titleMedium)
-        Button(onClick = onOpenSources) { Text("管理漫画源") }
+        Text(
+            if (hasInstalledSources) "已安装的漫画源暂不可用" else "还没有漫画源",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            if (hasInstalledSources) {
+                "当前安装的漫画源无法运行，请在源管理中查看激活状态或运行异常。"
+            } else {
+                "先安装一个漫画源，再开始浏览和搜索。"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Button(onClick = onOpenSources) {
+            Text(if (hasInstalledSources) "查看漫画源" else "管理漫画源")
+        }
     }
 }
 

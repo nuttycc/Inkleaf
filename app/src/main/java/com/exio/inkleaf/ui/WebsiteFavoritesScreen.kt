@@ -40,7 +40,9 @@ import com.exio.inkleaf.InkleafApplication
 import com.exio.inkleaf.plugin.ComicSummary
 import com.exio.inkleaf.plugin.FavoritePreferences
 import com.exio.inkleaf.plugin.PluginActionKind
+import com.exio.inkleaf.plugin.PluginErrorCode
 import com.exio.inkleaf.plugin.PluginFilterOption
+import com.exio.inkleaf.plugin.PluginRpcException
 import com.exio.inkleaf.plugin.PluginSessionState
 import com.exio.inkleaf.plugin.folders
 import java.io.IOException
@@ -81,6 +83,8 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
     var message by mutableStateOf<String?>(null)
     var error by mutableStateOf<String?>(null)
     var syncWarning by mutableStateOf<String?>(null)
+    var pageError by mutableStateOf(false)
+    var authRequired by mutableStateOf(false)
     val hasMore
         get() = cursor != null
 
@@ -100,6 +104,8 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                 message = null
                 error = null
                 syncWarning = null
+                pageError = false
+                authRequired = false
                 busy = false
                 cursor = null
                 if (next.signedIn) load(allFavorites)
@@ -138,11 +144,16 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
         selection -= onShelf
     }
 
-    private fun perform(block: suspend (PluginSessionState) -> Unit) {
+    private fun perform(
+        block: suspend (PluginSessionState) -> Unit,
+        onFailure: (Exception) -> Unit = {},
+    ) {
         val session = account ?: return
         if (busy || !session.signedIn) return
         busy = true
         error = null
+        pageError = false
+        authRequired = false
         val operation =
             viewModelScope.launch(start = CoroutineStart.LAZY) {
                 try {
@@ -153,8 +164,12 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                     // A failed IO operation can still resume after the account collector cancels it.
                     ensureActive()
                     if (session != account) return@launch
+                    onFailure(e)
+                    authRequired =
+                        (e as? PluginRpcException)?.error?.code == PluginErrorCode.AUTH_REQUIRED
                     error =
-                        if (e is IllegalStateException) e.message ?: "收藏夹已变更"
+                        if (authRequired) "网站登录已失效，请重新登录"
+                        else if (e is IllegalStateException) e.message ?: "收藏夹已变更"
                         else e.toContentLoadError().message
                 } finally {
                     if (session == account) {
@@ -175,48 +190,53 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
         if (!busy && generation != app.pluginBrowseRepository.cacheGeneration(id)) load(folder)
     }
 
-    fun load(target: PluginFilterOption, append: Boolean = false) = perform { session ->
-        if (!append) {
-            folder = target
-            pageGeneration = null
-            folderReady = false
-            cursor = null
-            comics = emptyList()
-            selection = emptySet()
-            preferences = repository.preferences(id, session)
-            canChooseDefault =
-                app.pluginCatalog.describe(id).actions.any {
-                    it.enabled &&
-                        it.kind == PluginActionKind.FAVORITE &&
-                        !it.destructive &&
-                        it.optionTitle != null
+    fun load(target: PluginFilterOption, append: Boolean = false) =
+        perform(
+            block = { session ->
+                if (!append) {
+                    folder = target
+                    pageGeneration = null
+                    folderReady = false
+                    cursor = null
+                    comics = emptyList()
+                    selection = emptySet()
+                    preferences = repository.preferences(id, session)
+                    canChooseDefault =
+                        app.pluginCatalog.describe(id).actions.any {
+                            it.enabled &&
+                                it.kind == PluginActionKind.FAVORITE &&
+                                !it.destructive &&
+                                it.optionTitle != null
+                        }
                 }
-        }
-        // The cursor and the response both belong to the generation that started the request.
-        val generation = app.pluginBrowseRepository.cacheGeneration(id)
-        if (append && generation != pageGeneration) return@perform
-        pageGeneration = generation
-        val page = repository.page(id, session, target.id, cursor)
-        currentCoroutineContext().ensureActive()
-        if (generation != app.pluginBrowseRepository.cacheGeneration(id)) return@perform
-        if (!append) {
-            // The source's aggregate folder is a browse filter, never a write target.
-            folders =
-                listOf(allFavorites) + page.folders.filterNot { it.id == "0" || it.id.isEmpty() }
-            val current = folders.firstOrNull { it.id == target.id }
-            if (current == null) {
-                folder = allFavorites
-                error("收藏夹已失效，请刷新全部收藏或选择其他收藏夹")
-            }
-            folder = current
-            folderReady = true
-        } else if (target.id.isNotEmpty() && page.folders.isNotEmpty()) {
-            check(page.folders.any { it.id == target.id }) { "收藏夹已变更，请刷新" }
-        }
-        check(cursor == null || page.nextCursor != cursor) { "网站没有返回下一页" }
-        cursor = page.nextCursor
-        comics = (comics + page.items).distinctBy { it.sourceId }
-    }
+                // The cursor and the response both belong to the generation that started the request.
+                val generation = app.pluginBrowseRepository.cacheGeneration(id)
+                if (append && generation != pageGeneration) return@perform
+                pageGeneration = generation
+                val page = repository.page(id, session, target.id, cursor)
+                currentCoroutineContext().ensureActive()
+                if (generation != app.pluginBrowseRepository.cacheGeneration(id)) return@perform
+                if (!append) {
+                    // The source's aggregate folder is a browse filter, never a write target.
+                    folders =
+                        listOf(allFavorites) +
+                            page.folders.filterNot { it.id == "0" || it.id.isEmpty() }
+                    val current = folders.firstOrNull { it.id == target.id }
+                    if (current == null) {
+                        folder = allFavorites
+                        error("收藏夹已失效，请刷新全部收藏或选择其他收藏夹")
+                    }
+                    folder = current
+                    folderReady = true
+                } else if (target.id.isNotEmpty() && page.folders.isNotEmpty()) {
+                    check(page.folders.any { it.id == target.id }) { "收藏夹已变更，请刷新" }
+                }
+                check(cursor == null || page.nextCursor != cursor) { "网站没有返回下一页" }
+                cursor = page.nextCursor
+                comics = (comics + page.items).distinctBy { it.sourceId }
+            },
+            onFailure = { pageError = append },
+        )
 
     fun chooseDefault() = perform { session ->
         repository.edit(id, session) { it.copy(defaultFolder = folder) }
@@ -389,13 +409,28 @@ internal fun WebsiteFavoritesScreen(
                             }
                         }
             }
-            model.error?.let { error ->
+            if (model.authRequired) {
                 item {
                     InkleafActionListItem(
-                        "刷新网站收藏",
-                        { model.load(model.folder) },
-                        supporting = error,
+                        "重新登录",
+                        onAccount,
+                        supporting = model.error ?: "网站登录已失效，请重新登录。",
+                        trailingContent = { ForwardIcon() },
                     )
+                }
+            } else {
+                model.error?.let { error ->
+                    item {
+                        InkleafActionListItem(
+                            if (model.pageError) "重试加载更多" else "刷新网站收藏",
+                            {
+                                if (model.pageError) model.load(model.folder, append = true)
+                                else model.load(model.folder)
+                            },
+                            supporting = error,
+                            enabled = !model.busy,
+                        )
+                    }
                 }
             }
             if (model.comics.isEmpty() && !model.busy && model.error == null)
@@ -416,6 +451,7 @@ internal fun WebsiteFavoritesScreen(
                     comic.title,
                     { onOpen(comic) },
                     supporting = comic.subtitle,
+                    enabled = !model.busy,
                     leadingContent = { ComicCover(comic.cover, Modifier.size(46.dp, 64.dp)) },
                     trailingContent = {
                         if (id in model.onShelf) Text("已在书架")
