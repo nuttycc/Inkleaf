@@ -49,7 +49,12 @@ class FoldersViewModel(app: Application) : AndroidViewModel(app) {
             when (val outcome = repo.addFolderAndSync(uri)) {
                 AddFolderOutcome.Duplicate -> message = "该文件夹已关联"
                 is AddFolderOutcome.Rejected -> message = outcome.message
-                is AddFolderOutcome.Added -> Unit
+                is AddFolderOutcome.Added -> {
+                    // The repository scans all linked folders, not just the newly picked one.
+                    if (outcome.scan.failedFolders.isNotEmpty() || outcome.scan.warnings.isNotEmpty()) {
+                        message = "部分文件夹未能完整同步，请查看漫画文件夹中的提示"
+                    }
+                }
             }
         }
     }

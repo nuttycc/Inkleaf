@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -149,7 +150,7 @@ fun SettingsScreen(
     restoreUri?.let { uri ->
         ConfirmDialog(
             "合并备份到本机？",
-            "仅恢复自己信任的备份。保留已有漫画与分组，合并书签和历史，采用较新的阅读进度。新恢复的副本先存入应用内，可在设置中迁移。关联的文件夹需要重新授权。",
+            "仅恢复可信备份。保留已有漫画和分组，合并书签和历史，采用较新的进度。新恢复的副本先存入应用内。外部漫画可能需要重选文件或重新关联文件夹。",
             "合并恢复",
             {
                 restoreUri = null
@@ -161,10 +162,14 @@ fun SettingsScreen(
     transfer?.let { status ->
         AlertDialog(
             onDismissRequest = {},
-            title = { Text(status) },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
                     Text("请保持应用开启，直到操作完成。")
                 }
             },
@@ -209,6 +214,12 @@ fun SettingsScreen(
         hostState = snackbarHostState,
         onConsumed = viewModel::consumeCacheMessage,
     )
+    // Folder synchronization can finish after the user closes its sheet.
+    SnackbarMessageEffect(
+        message = if (showFoldersSheet) null else foldersViewModel.message,
+        hostState = snackbarHostState,
+        onConsumed = foldersViewModel::consumeMessage,
+    )
 
     val treePicker =
         rememberLauncherForActivityResult(contract = ActivityResultContracts.OpenDocumentTree()) {
@@ -241,6 +252,7 @@ fun SettingsScreen(
             modifier =
                 Modifier.fillMaxSize()
                     .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = 16.dp)
         ) {
@@ -304,7 +316,7 @@ fun SettingsScreen(
             InkleafActionListItem(
                 "导出备份",
                 { exportBackup.launch("Inkleaf-${System.currentTimeMillis()}.zip") },
-                supporting = "含书架与分组、独立副本、图册、阅读记录和已保存的页面。备份未加密，不含关联的原文件或网站登录凭据。",
+                supporting = "含书架与分组、独立副本、图册、书签、阅读记录和已保存的页面。备份未加密，不含关联的原文件或网站登录凭据。",
             )
             InkleafActionListItem(
                 "从备份恢复",
@@ -476,7 +488,7 @@ fun SettingsScreen(
             AlertDialog(
                 onDismissRequest = { updateViewModel.dismissState() },
                 title = { Text("更新失败") },
-                text = { Text(state.message) },
+                text = { Text(state.message, modifier = Modifier.verticalScroll(rememberScrollState())) },
                 confirmButton = {
                     TextButton(onClick = { updateViewModel.checkForUpdate() }) { Text("重试") }
                 },

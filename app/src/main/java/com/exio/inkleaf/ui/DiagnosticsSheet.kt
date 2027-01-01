@@ -2,6 +2,7 @@ package com.exio.inkleaf.ui
 
 import android.content.ClipData
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
@@ -45,12 +46,28 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
     var selected by rememberSaveable { mutableStateOf<File?>(null) }
     var selectedTime by rememberSaveable { mutableStateOf("") }
     val record = selected
+    BackHandler(enabled = record != null) { selected = null }
+
+    // Keep the loaded rows while inspecting a record. Measuring a temporary empty list on return
+    // would clamp the saved scroll position before the I/O finishes.
+    var entries by remember { mutableStateOf<List<Pair<File, String>>?>(null) }
+    LaunchedEffect(record) {
+        if (record == null) {
+            entries = withContext(Dispatchers.IO) {
+                val format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
+                LocalDiagnostics.history.records().map { it to format.format(Date(it.lastModified())) }
+            }
+        }
+    }
+
     // Keep the current report separate from any historical report opened to inspect an error.
     val reportDescription = rememberSaveable { mutableStateOf("") }
     val reportScreenshot = rememberSaveable { mutableStateOf<Uri?>(null) }
     val reportScroll = rememberScrollState()
-    var description by if (record == null) reportDescription else rememberSaveable(record) { mutableStateOf("") }
-    var screenshot by if (record == null) reportScreenshot else rememberSaveable(record) { mutableStateOf<Uri?>(null) }
+    var description by
+        if (record == null) reportDescription else rememberSaveable(record) { mutableStateOf("") }
+    var screenshot by
+        if (record == null) reportScreenshot else rememberSaveable(record) { mutableStateOf<Uri?>(null) }
     val pickImage = rememberLauncherForActivityResult(PickVisualMedia()) { screenshot = it }
     val save = rememberLauncherForActivityResult(CreateDocument("application/zip")) { uri ->
         if (uri != null) onSave(uri, description, record, screenshot)
@@ -64,15 +81,14 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
         var confirmDelete by remember { mutableStateOf(false) }
         var preview by remember { mutableStateOf<String?>(null) }
         var unavailable by remember { mutableStateOf(false) }
-        val canExport = record == null || preview != null && !unavailable
+        val canExport = record == null || (preview != null && !unavailable)
         val feedback = inset.semantics { liveRegion = LiveRegionMode.Polite }
         LaunchedEffect(record) {
             if (record != null) {
-                preview = try {
-                    LocalDiagnostics.report("", record).summary
+                try {
+                    preview = LocalDiagnostics.report("", record).summary
                 } catch (_: IOException) {
                     unavailable = true
-                    "记录已过期或无法读取"
                 }
             }
         }
@@ -83,11 +99,17 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
                 }
             }
             StandardSheetTitle(if (record == null) "诊断报告" else "历史错误详情")
-            if (record != null) Text(selectedTime, style = MaterialTheme.typography.bodyMedium, modifier = inset)
+            if (record != null) {
+                Text(selectedTime, style = MaterialTheme.typography.bodyMedium, modifier = inset)
+                if (unavailable) {
+                    Text("记录已过期或无法读取", color = MaterialTheme.colorScheme.error, modifier = feedback)
+                }
+            }
             InkleafNameField(
                 value = description,
                 onValueChange = { description = it.take(2000) },
                 label = "问题描述（选填）",
+                enabled = !unavailable,
                 supporting = "仅在本机生成。可填写复现步骤，请勿填写账号或密码。",
                 singleLine = false,
                 modifier = inset,
@@ -118,13 +140,14 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
             InkleafActionListItem(
                 headline = if (screenshot == null) "添加截图（选填）" else "移除已选截图",
                 supporting = "截图仅随 ZIP 保存，图片内容不会自动遮挡",
+                enabled = !unavailable || screenshot != null,
                 onClick = {
                     if (screenshot == null) pickImage.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
                     else screenshot = null
                 },
             )
             if (record == null) {
-                HistoryList { file, time ->
+                HistoryList(entries) { file, time ->
                     selectedTime = time
                     selected = file
                 }
@@ -136,7 +159,9 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
                 if (deleteError) {
                     Text("删除失败，请重试", color = MaterialTheme.colorScheme.error, modifier = feedback)
                 }
-                Text(preview ?: "正在读取…", style = MaterialTheme.typography.bodySmall, modifier = inset)
+                if (!unavailable) {
+                    Text(preview ?: "正在读取…", style = MaterialTheme.typography.bodySmall, modifier = inset)
+                }
                 if (confirmDelete) {
                     ConfirmDialog(
                         title = "删除这条错误记录？",
@@ -145,8 +170,13 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
                         onConfirm = {
                             confirmDelete = false
                             scope.launch {
-                                val removed = withContext(Dispatchers.IO) { record.delete() || !record.exists() }
-                                if (removed) selected = null else deleteError = true
+                                val removed = withContext(Dispatchers.IO) {
+                                    record.delete() || !record.exists()
+                                }
+                                if (removed) {
+                                    entries = entries?.filterNot { it.first == record }
+                                    selected = null
+                                } else deleteError = true
                             }
                         },
                         onDismiss = { confirmDelete = false },
@@ -159,14 +189,7 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
 }
 
 @Composable
-private fun HistoryList(onSelect: (File, String) -> Unit) {
-    var entries by remember { mutableStateOf<List<Pair<File, String>>?>(null) }
-    LaunchedEffect(Unit) {
-        entries = withContext(Dispatchers.IO) {
-            val format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
-            LocalDiagnostics.history.records().map { it to format.format(Date(it.lastModified())) }
-        }
-    }
+private fun HistoryList(entries: List<Pair<File, String>>?, onSelect: (File, String) -> Unit) {
     InkleafInfoListItem(
         headline = "历史错误",
         supporting = when {
