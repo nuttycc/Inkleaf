@@ -2,7 +2,7 @@ package com.exio.inkleaf.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -13,7 +13,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -60,17 +59,19 @@ internal fun SourceRepoSheetContent(
                 )
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(onClick = { load(url) }, enabled = canLoad) {
-                    Text(when {
-                        repo.changing || (sameAddress && repo.loading) -> "加载中…"
-                        sameAddress -> "刷新"
-                        else -> "使用此仓库"
-                    })
+                    Text(
+                        when {
+                            repo.changing || (sameAddress && repo.loading) -> "加载中…"
+                            sameAddress -> "刷新"
+                            else -> "使用此仓库"
+                        }
+                    )
                 }
                 if (repo.url != PluginRepoContract.DEFAULT_REPO_URL || url != repo.url) {
                     TextButton(

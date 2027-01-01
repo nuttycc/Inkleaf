@@ -1,18 +1,33 @@
 package com.exio.inkleaf.ui
 
 import com.exio.inkleaf.plugin.InstalledPlugin
+import com.exio.inkleaf.plugin.PluginCapabilities
 import com.exio.inkleaf.plugin.PluginEntryState
 import com.exio.inkleaf.plugin.PluginHealth
 import com.exio.inkleaf.plugin.PluginRepoEntry
 import com.exio.inkleaf.plugin.PluginRepoIndex
 import com.exio.inkleaf.plugin.PluginUpdatePlanner
 import com.exio.inkleaf.plugin.hasOnlyIncompatiblePackages
-import com.exio.inkleaf.plugin.isUsable
+
+/** The v1 index does not have a purpose flag. Search-only sources are normal reading sources. */
+internal const val FIXTURE_SOURCE_ID = "io.inkleaf.fixture"
+
+/** Login capability alone says nothing about whether an account is required. */
+internal val PluginRepoEntry.usageCondition: String?
+    get() = when {
+        id == FIXTURE_SOURCE_ID -> null
+        id == "io.inkleaf.source.picacg" && PluginCapabilities.LOGIN in capabilities -> "使用前需登录"
+        PluginCapabilities.SEARCH in capabilities && PluginCapabilities.BROWSE !in capabilities -> "仅支持搜索"
+        else -> null
+    }
 
 /** The install action offered alongside an existing source's detail entry. */
 enum class SourceRowAction {
     /** Nothing installed for this id: the button installs it from the repository. */
     Install,
+
+    /** The catalog describes a package incompatible with this host. */
+    Inspect,
 
     /** The package is present, but activation did not complete. */
     Reinstall,
@@ -32,11 +47,12 @@ data class SourceLifecycleRow(
     val pluginId: String,
     val name: String,
     val action: SourceRowAction,
-    val statusText: String,
-    val description: String?,
+    val statusText: String?,
     val activeVersion: String?,
     val entry: PluginRepoEntry?,
-)
+) {
+    val installed: Boolean get() = action != SourceRowAction.Install && action != SourceRowAction.Inspect
+}
 
 /**
  * Turns a repository index and the installed set into rows. Which of the two the list shows is a
@@ -50,15 +66,9 @@ object SourceLifecycleRows {
         index: PluginRepoIndex?,
         installed: List<InstalledPlugin>,
     ): List<SourceLifecycleRow> {
-        val entries = index?.plugins.orEmpty()
-        val advertisedIds = entries.mapTo(hashSetOf()) { it.id }
-        val unlisted = installed.filterNot { it.state.pluginId in advertisedIds }
-        val fromIndex =
-            entries.filter { entry -> installed.any { it.state.pluginId == entry.id } }.map { entry ->
-                val plugin = installed.first { it.state.pluginId == entry.id }
-                row(plugin, entry)
-            }
-        return unlisted.map { row(it, entry = null) } + fromIndex
+        // Keep the device list in the same order when a refresh or an address change completes.
+        val byId = index?.plugins.orEmpty().associateBy { it.id }
+        return installed.map { row(it, byId[it.state.pluginId]) }
     }
 
     /** Everything the index advertises, marked with local state. */
@@ -70,11 +80,8 @@ object SourceLifecycleRows {
         return index?.plugins.orEmpty().map { entry -> row(byId[entry.id], entry) }
     }
 
-    /** Counts the sources browsing can actually offer, matching the discover screen's filter. */
-    fun usableCount(installed: List<InstalledPlugin>): Int = installed.count { it.isUsable }
-
     private fun row(plugin: InstalledPlugin?, entry: PluginRepoEntry?): SourceLifecycleRow {
-        val entryState = if (plugin != null && entry != null) PluginUpdatePlanner.state(entry, plugin) else null
+        val entryState = entry?.let { PluginUpdatePlanner.state(it, plugin) }
         val retryUpdate = plugin != null && entry != null && entryState == PluginEntryState.UpToDate &&
             PluginUpdatePlanner.canRetryUpdate(entry, plugin)
         return SourceLifecycleRow(
@@ -82,6 +89,7 @@ object SourceLifecycleRows {
             name = plugin?.manifest?.name ?: entry?.name ?: plugin?.state?.pluginId.orEmpty(),
             action =
                 when {
+                    plugin == null && entryState == PluginEntryState.Incompatible -> SourceRowAction.Inspect
                     plugin == null -> SourceRowAction.Install
                     entryState == PluginEntryState.Incompatible || entryState == PluginEntryState.VersionConflict ->
                         SourceRowAction.Manage
@@ -91,7 +99,6 @@ object SourceLifecycleRows {
                     else -> SourceRowAction.Manage
                 },
             statusText = statusText(plugin, entryState, entry, retryUpdate),
-            description = plugin?.manifest?.description ?: entry?.description,
             activeVersion = plugin?.state?.activeVersion,
             entry = entry,
         )
@@ -102,23 +109,25 @@ object SourceLifecycleRows {
         entryState: PluginEntryState?,
         entry: PluginRepoEntry?,
         retryUpdate: Boolean,
-    ): String {
+    ): String? {
         if (plugin == null) {
-            return entry?.let { "未安装 · v${it.version}" } ?: "未安装"
+            return if (entryState == PluginEntryState.Incompatible) "与当前 Inkleaf 不兼容" else entry?.usageCondition
         }
         val state = plugin.state
         val current = state.activeVersion?.let { "当前 v$it" } ?: "未激活"
         val lifecycle =
             when {
                 entryState == PluginEntryState.VersionConflict -> "$current · 同版本安装包冲突，请换用新版"
-                entryState == PluginEntryState.Incompatible -> "$current · 仓库版本不兼容"
+                entryState == PluginEntryState.Incompatible -> "$current · 仓库版本不兼容，请换用兼容版本"
                 state.hasOnlyIncompatiblePackages && entry == null -> "未激活 · 请导入兼容版本"
                 retryUpdate && entry != null ->
                     "当前 v${state.activeVersion} · v${entry.version} 未激活"
                 entryState is PluginEntryState.UpdateAvailable ->
-                    "有更新 · 当前 v${entryState.installedVersion}，仓库 v${entryState.repositoryVersion}"
+                    "当前 v${entryState.installedVersion} · 仓库 v${entryState.repositoryVersion}"
                 state.activeVersion == null ->
-                    entry?.let { "已安装，未激活 · 仓库 v${it.version}" } ?: "已安装，未激活"
+                    if (entry != null && state.versions.none { it.version == entry.version }) {
+                        "未激活 · 仓库 v${entry.version}"
+                    } else "已安装，未激活"
                 else -> "已安装 · v${state.activeVersion}"
             }
         val condition =

@@ -516,6 +516,15 @@ fun PluginDiscoverScreen(
                             )
                         }
                     }
+                } else if (mode == DiscoverViewModel.Mode.BROWSE && activeHealthyPlugins.all { it.state.pluginId == FIXTURE_SOURCE_ID }) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        NoSources(
+                            hasInstalledSources = installedPlugins.any { it.state.pluginId != FIXTURE_SOURCE_ID },
+                            onOpenSources = onOpenSources,
+                            onOpenRepository = onOpenRepository,
+                            fixtureOnly = true,
+                        )
+                    }
                 } else if (mode == DiscoverViewModel.Mode.BROWSE) {
                     browseContent(
                         layout = browseLayout,
@@ -1427,7 +1436,12 @@ private fun SourceSignInState(
 }
 
 @Composable
-private fun NoSources(hasInstalledSources: Boolean, onOpenSources: () -> Unit, onOpenRepository: () -> Unit) {
+private fun NoSources(
+    hasInstalledSources: Boolean,
+    onOpenSources: () -> Unit,
+    onOpenRepository: () -> Unit,
+    fixtureOnly: Boolean = false,
+) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1443,7 +1457,11 @@ private fun NoSources(hasInstalledSources: Boolean, onOpenSources: () -> Unit, o
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            if (hasInstalledSources) "已安装的漫画源暂不可用" else "还没有漫画源",
+            when {
+                fixtureOnly -> "只有调试源可用"
+                hasInstalledSources -> "已安装的漫画源暂不可用"
+                else -> "还没有漫画源"
+            },
             style = MaterialTheme.typography.titleMedium,
         )
         Button(onClick = if (hasInstalledSources) onOpenSources else onOpenRepository) {

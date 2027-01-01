@@ -796,6 +796,7 @@ class MainActivity : AppCompatActivity() {
                             val route = entry.toRoute<SourceDetailRoute>()
                             SourceDetailScreen(
                                 pluginId = route.pluginId,
+                                repositoryEntry = sourceRepo.index?.plugins?.firstOrNull { it.id == route.pluginId },
                                 openAccount = route.openAccount,
                                 onBack = { outerNavController.popBackStack() },
                             )

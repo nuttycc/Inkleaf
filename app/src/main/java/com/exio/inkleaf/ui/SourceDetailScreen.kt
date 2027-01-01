@@ -78,6 +78,7 @@ import com.exio.inkleaf.plugin.InstalledPlugin
 import com.exio.inkleaf.plugin.PluginActionDescriptor
 import com.exio.inkleaf.plugin.PluginActionKind
 import com.exio.inkleaf.plugin.PluginHealth
+import com.exio.inkleaf.plugin.PluginRepoEntry
 import com.exio.inkleaf.plugin.PluginSessionState
 import com.exio.inkleaf.plugin.PluginSettingDescriptor
 import com.exio.inkleaf.plugin.hasOnlyIncompatiblePackages
@@ -93,6 +94,7 @@ fun SourceDetailScreen(
     pluginId: String,
     onBack: () -> Unit,
     openAccount: Boolean = false,
+    repositoryEntry: PluginRepoEntry? = null,
     modifier: Modifier = Modifier,
     viewModel: SourceDetailViewModel = viewModel(),
 ) {
@@ -113,6 +115,7 @@ fun SourceDetailScreen(
     var editingDescriptor by remember { mutableStateOf<PluginSettingDescriptor?>(null) }
     var choosingSettingId by remember { mutableStateOf<String?>(null) }
     var showAccountSheet by rememberSaveable(pluginId) { mutableStateOf(openAccount) }
+    var showInfo by rememberSaveable(pluginId) { mutableStateOf(false) }
 
     LaunchedEffect(pluginId) { viewModel.load(pluginId) }
 
@@ -198,6 +201,7 @@ fun SourceDetailScreen(
                     plugin = plugin,
                     pluginId = pluginId,
                     busy = busy,
+                    onShowInfo = { showInfo = true },
                     onRecover = { viewModel.recover() },
                 )
             }
@@ -294,6 +298,9 @@ fun SourceDetailScreen(
         }
     }
 
+    if (showInfo && plugin != null) {
+        SourceInfoSheet(entry = repositoryEntry, installed = plugin, onDismiss = { showInfo = false })
+    }
     if (showAccountSheet) {
         accountArea?.let { area ->
             AccountSheet(
@@ -523,6 +530,7 @@ private fun SourceIdentityCard(
     plugin: InstalledPlugin?,
     pluginId: String,
     busy: Boolean,
+    onShowInfo: () -> Unit,
     onRecover: () -> Unit,
 ) {
     val state = plugin?.state
@@ -537,7 +545,11 @@ private fun SourceIdentityCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().clickable(
+                    enabled = plugin != null && !busy,
+                    onClickLabel = "查看源信息",
+                    onClick = onShowInfo,
+                ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
@@ -567,25 +579,16 @@ private fun SourceIdentityCard(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Text(
-                        text = state?.activeVersion?.let { "v$it · $pluginId" } ?: pluginId,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    (state?.activeVersion ?: plugin?.manifest?.version)?.let { version ->
+                        Text(
+                            text = "v$version",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
+                if (plugin != null) ForwardIcon()
             }
-
-            plugin
-                ?.manifest
-                ?.description
-                ?.takeIf { it.isNotBlank() }
-                ?.let { description ->
-                    Text(
-                        text = description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
 
             if (state != null && state.activeVersion == null) {
                 Text(

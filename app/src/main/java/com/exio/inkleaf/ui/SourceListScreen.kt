@@ -46,8 +46,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlinedR
@@ -87,14 +89,16 @@ internal fun SourceListScreen(
     val loadFailed = coordinator.loadFailed
     val progress = coordinator.progress
     var showAddMenu by rememberSaveable { mutableStateOf(false) }
+    var previewId by rememberSaveable(repo.url) { mutableStateOf<String?>(null) }
+    var showDevelopment by rememberSaveable(repo.url) { mutableStateOf(false) }
     val busy = coordinator.busy || repo.changing
 
     val rows =
-        remember(repo.index, plugins) {
+        remember(mode, repo.index, plugins) {
             when (mode) {
                 SourceListMode.Device -> SourceLifecycleRows.installedRows(repo.index, plugins)
                 SourceListMode.Repository -> SourceLifecycleRows.catalogRows(repo.index, plugins)
-            }
+            }.sortedBy { it.pluginId == FIXTURE_SOURCE_ID }
         }
     val updates =
         remember(repo.index, plugins) {
@@ -198,14 +202,14 @@ internal fun SourceListScreen(
                             repo.index == null -> "重试加载源仓库"
                             else -> "重试刷新源仓库"
                         },
-                        supporting = repo.fetchedAtMs?.let { "$reason。仍显示${relativeAge(it)}的目录。" } ?: reason,
+                        supporting = repo.fetchedAtMs?.let { "$reason。仍在使用${relativeAge(it)}的目录。" } ?: reason,
                         enabled = !busy && !repo.loading,
                         onClick = { if (failedSelection != null) repo.edit(failedSelection) else repo.refresh() },
                     )
                 }
             }
 
-            if (loaded && updates.isNotEmpty()) {
+            if (loaded && updates.size > 1) {
                 item(key = "batch-update") {
                     UpdateBanner(
                         count = updates.size,
@@ -215,16 +219,6 @@ internal fun SourceListScreen(
                 }
             }
 
-            if (mode == SourceListMode.Device && loaded && rows.isNotEmpty()) {
-                item(key = "sources-header") {
-                    Text(
-                        text = "已安装 ${rows.size} 个 · ${SourceLifecycleRows.usableCount(plugins)} 个可用",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            }
             if (mode == SourceListMode.Device && loaded && rows.isEmpty()) {
                 item(key = "sources-empty") {
                     Column(
@@ -239,6 +233,19 @@ internal fun SourceListScreen(
             }
 
             items(if (loaded) rows else emptyList(), key = { "source:${it.pluginId}" }) { row ->
+                if (row.pluginId == FIXTURE_SOURCE_ID) {
+                    // Never fold away an installed source, an update problem or the only catalog entry.
+                    if (row.installed || rows.size == 1) {
+                        Text(
+                            "开发调试",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(start = 16.dp, top = 16.dp).semantics { heading() },
+                        )
+                    } else {
+                        DevelopmentToggle(showDevelopment, enabled = !busy) { showDevelopment = !showDevelopment }
+                        if (!showDevelopment) return@items
+                    }
+                }
                 SourceLifecycleRowItem(
                     row = row,
                     busy = busy,
@@ -253,7 +260,9 @@ internal fun SourceListScreen(
                             }
                         }
                     },
-                    onOpen = { onOpenSource(row.pluginId) },
+                    onOpen = {
+                        if (row.installed) onOpenSource(row.pluginId) else previewId = row.pluginId
+                    },
                 )
             }
 
@@ -261,6 +270,10 @@ internal fun SourceListScreen(
         }
     }
 
+    val preview = rows.firstOrNull { it.pluginId == previewId && !it.installed }?.entry
+    if (preview != null && repo.draft == null) {
+        SourceInfoSheet(entry = preview, onDismiss = { previewId = null })
+    }
     repo.draft?.let { draft ->
         ModalBottomSheet(
             onDismissRequest = { repo.edit(null) },
@@ -272,6 +285,21 @@ internal fun SourceListScreen(
             )
         }
     }
+}
+
+@Composable
+private fun DevelopmentToggle(expanded: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    InkleafActionListItem(
+        headline = "开发调试",
+        onClick = onToggle,
+        enabled = enabled,
+        modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+        trailingContent = {
+            if (expanded) {
+                Icon(painterResource(MaterialSymbolsOutlinedR.drawable.materialsymbols_ic_expand_more_outlined), null)
+            } else ForwardIcon()
+        },
+    )
 }
 
 /** Keep the operation visible without changing the scroll position or covering a row. */
