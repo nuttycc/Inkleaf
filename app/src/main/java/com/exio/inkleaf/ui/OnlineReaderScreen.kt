@@ -60,6 +60,8 @@ fun OnlineReaderScreen(
             onStageBackgroundChanged = settingsViewModel::setStageBackground,
             onPageStatusPositionChanged = settingsViewModel::setPageStatusPosition,
             onPageStatusColorChanged = settingsViewModel::setPageStatusColor,
+            onImagesChanged = settingsViewModel::updateImages,
+            onBookImageOverrideChanged = settingsViewModel::setBookImageOverride,
             onVolumeDisposed = viewModel::releaseInactiveVolume,
             onVolumeTaskStarted = viewModel::acquireVolumeTask,
             onVolumeTaskFinished = viewModel::releaseVolumeTask,

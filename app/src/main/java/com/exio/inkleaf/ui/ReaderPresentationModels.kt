@@ -3,6 +3,7 @@ package com.exio.inkleaf.ui
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import com.exio.inkleaf.data.ComicVolume
+import com.exio.inkleaf.data.ReaderImageSettings
 import com.exio.inkleaf.data.ReaderPageDirection
 import com.exio.inkleaf.data.ReaderPageStatusColor
 import com.exio.inkleaf.data.ReaderPageStatusPosition
@@ -218,6 +219,8 @@ internal data class ReaderPresentationActions(
     val onStageBackgroundChanged: (ReaderStageBackground) -> Unit,
     val onPageStatusPositionChanged: (ReaderPageStatusPosition) -> Unit,
     val onPageStatusColorChanged: (ReaderPageStatusColor) -> Unit,
+    val onImagesChanged: ((ReaderImageSettings) -> ReaderImageSettings) -> Unit,
+    val onBookImageOverrideChanged: (Boolean) -> Unit,
     val onVolumeDisposed: (ComicVolume) -> Unit = {},
     val onVolumeTaskStarted: (ComicVolume) -> Boolean = { true },
     val onVolumeTaskFinished: (ComicVolume) -> Unit = {},

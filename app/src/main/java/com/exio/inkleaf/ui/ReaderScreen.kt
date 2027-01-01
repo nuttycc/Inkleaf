@@ -278,6 +278,8 @@ fun ReaderScreen(
             onStageBackgroundChanged = settingsViewModel::setStageBackground,
             onPageStatusPositionChanged = settingsViewModel::setPageStatusPosition,
             onPageStatusColorChanged = settingsViewModel::setPageStatusColor,
+            onImagesChanged = settingsViewModel::updateImages,
+            onBookImageOverrideChanged = settingsViewModel::setBookImageOverride,
             readerMessage = viewModel.readerMessage,
             onReaderMessageConsumed = viewModel::consumeReaderMessage,
         )
@@ -943,14 +945,28 @@ private fun ComicPager(
                                     }
                                 },
                         )
-                    ReaderPanel.Settings ->
-                        ReaderSettingsPanelContent(
-                            settings = settings,
-                            onPageDirectionChanged = actions.onPageDirectionChanged,
-                            onStageBackgroundChanged = actions.onStageBackgroundChanged,
-                            onPageStatusPositionChanged = actions.onPageStatusPositionChanged,
-                            onPageStatusColorChanged = actions.onPageStatusColorChanged,
-                        )
+                    ReaderPanel.Settings -> {
+                        if (editingImages) {
+                            ReaderImageSettingsPanel(
+                                settings = settings,
+                                comparison = comparison,
+                                onChange = actions.onImagesChanged,
+                                onOverride = actions.onBookImageOverrideChanged,
+                                onBack = { editingImages = false },
+                            )
+                        } else {
+                            ReaderSettingsPanelContent(
+                                settings = settings,
+                                onPageDirectionChanged = actions.onPageDirectionChanged,
+                                onStageBackgroundChanged = actions.onStageBackgroundChanged,
+                                onPageStatusPositionChanged = actions.onPageStatusPositionChanged,
+                                onPageStatusColorChanged = actions.onPageStatusColorChanged,
+                                onOpenImages = if (currentVolume.supportsImageProcessing) {
+                                    { editingImages = true }
+                                } else null,
+                            )
+                        }
+                    }
                 }
             },
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -1913,8 +1929,9 @@ private fun ComicPage(
                 ReaderPageCacheKey.forPage(cacheKeyPrefix, page, PageIdentity.pageIdentity(volume, page))
             }
             if (comparison != null && imageReady && viewportSize != IntSize.Zero) {
-                LaunchedEffect(comparison, viewportSize) {
+                LaunchedEffect(comparison, viewportSize, comparison.attempt) {
                     comparison.original = null
+                    comparison.failed = false
                     try {
                         comparison.original = when (val pageContent = content) {
                             is PageContent.Bitmap -> originalRequest?.let {
@@ -1930,6 +1947,7 @@ private fun ComicPage(
                     } catch (failure: Exception) {
                         Timber.w(failure, "Could not prepare original page comparison")
                     }
+                    comparison.failed = comparison.original == null
                 }
             }
             val pagePainter: Painter? =

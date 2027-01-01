@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -53,6 +54,14 @@ internal fun processedRenderRequest(
 internal class PageComparison {
     var original by mutableStateOf<ImageBitmap?>(null)
     var pressed by mutableStateOf(false)
+    var failed by mutableStateOf(false)
+    var attempt by mutableIntStateOf(0)
+        private set
+
+    fun retry() {
+        failed = false
+        attempt++
+    }
 }
 
 private fun pageImageRequest(

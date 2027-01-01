@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,6 +19,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -69,6 +71,7 @@ internal fun ReaderSettingsPanelContent(
     onStageBackgroundChanged: (ReaderStageBackground) -> Unit,
     onPageStatusPositionChanged: (ReaderPageStatusPosition) -> Unit,
     onPageStatusColorChanged: (ReaderPageStatusColor) -> Unit,
+    onOpenImages: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -80,6 +83,19 @@ internal fun ReaderSettingsPanelContent(
     ) {
         ReaderAttachedPanelHeader(title = ReaderPanel.Settings.title())
         ReaderAttachedPanelDivider()
+
+        if (onOpenImages != null) {
+            InkleafActionListItem(
+                headline = "图片处理",
+                onClick = onOpenImages,
+                trailingContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (settings.images.advanced) "高级" else settings.images.preset.label())
+                        ForwardIcon()
+                    }
+                },
+            )
+        }
 
         ReaderSettingsSectionLabel("阅读方向")
         SingleChoiceSegmentedButtonRow(
