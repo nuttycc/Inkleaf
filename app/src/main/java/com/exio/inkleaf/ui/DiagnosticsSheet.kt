@@ -184,7 +184,6 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
                 }
             }
         }
-        }
     }
 }
 
