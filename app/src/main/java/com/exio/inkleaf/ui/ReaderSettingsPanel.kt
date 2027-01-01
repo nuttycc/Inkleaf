@@ -21,6 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.exio.inkleaf.data.ReaderPageDirection
 import com.exio.inkleaf.data.ReaderPageStatusColor
@@ -118,17 +120,20 @@ internal fun ReaderSettingsPanelContent(
         }
 
         ReaderSettingsSectionLabel("页码位置")
+        val positions = ReaderPageStatusPosition.entries
+        val orderedPositions =
+            if (LocalLayoutDirection.current == LayoutDirection.Rtl) positions.asReversed() else positions
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
         ) {
-            ReaderPageStatusPosition.entries.forEachIndexed { index, position ->
+            orderedPositions.forEachIndexed { index, position ->
                 SegmentedButton(
                     selected = settings.pageStatusPosition == position,
                     onClick = { onPageStatusPositionChanged(position) },
                     shape =
                         SegmentedButtonDefaults.itemShape(
                             index,
-                            ReaderPageStatusPosition.entries.size,
+                            orderedPositions.size,
                         ),
                 ) {
                     Text(

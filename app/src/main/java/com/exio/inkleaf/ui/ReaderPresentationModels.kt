@@ -1,5 +1,6 @@
 package com.exio.inkleaf.ui
 
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import com.exio.inkleaf.data.ComicVolume
 import com.exio.inkleaf.data.ReaderPageDirection
@@ -35,9 +36,9 @@ internal fun readerPagerReverseLayout(pageDirection: ReaderPageDirection): Boole
 
 internal fun readerPageStatusAlignment(position: ReaderPageStatusPosition): Alignment =
     when (position) {
-        ReaderPageStatusPosition.START -> Alignment.BottomStart
+        ReaderPageStatusPosition.START -> AbsoluteAlignment.BottomLeft
         ReaderPageStatusPosition.CENTER -> Alignment.BottomCenter
-        ReaderPageStatusPosition.END -> Alignment.BottomEnd
+        ReaderPageStatusPosition.END -> AbsoluteAlignment.BottomRight
     }
 
 internal enum class ReaderPageStatusTone {

@@ -23,6 +23,7 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -35,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -97,6 +97,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -105,11 +110,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1067,7 +1075,9 @@ private fun ReaderPageSlider(
 ) {
     val direction =
         if (readerPagerReverseLayout(pageDirection)) LayoutDirection.Rtl else LayoutDirection.Ltr
-    val state = remember(pageCount) { SliderState(trackRange = 0f..(pageCount - 1).toFloat()) }
+    val state = remember(pageCount, pageDirection) {
+        SliderState(trackRange = 0f..(pageCount - 1).toFloat())
+    }
     state.value = value
     val page = value.roundToInt() + 1
     // Mirror the labels, track, thumb, keyboard and drag together. Keep logical indices unchanged.
@@ -1094,10 +1104,48 @@ private fun ReaderPageSlider(
                         inactiveTrackColor = Color.White.copy(alpha = 0.32f),
                     ),
                 modifier =
-                    Modifier.weight(1f).padding(horizontal = 12.dp).semantics {
-                        contentDescription = "跳转页码"
-                        stateDescription = "第 $page 页，共 $pageCount 页"
-                    },
+                    Modifier.weight(1f).padding(horizontal = 12.dp)
+                        // M3's continuous slider moves 1% per arrow. On a short chapter that
+                        // rounds back to the same page. Keep touch continuous and keys discrete.
+                        .onPreviewKeyEvent { event ->
+                            val step = when (event.key) {
+                                Key.DirectionLeft, Key.NumPadDirectionLeft -> -1
+                                Key.DirectionRight, Key.NumPadDirectionRight -> 1
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            when (event.type) {
+                                KeyEventType.KeyDown -> {
+                                    val delta = if (direction == LayoutDirection.Rtl) -step else step
+                                    onValueChange((state.value + delta).coerceIn(state.trackRange))
+                                }
+                                KeyEventType.KeyUp -> onFinished()
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            true
+                        }
+                        .semantics {
+                            contentDescription = "跳转页码"
+                            stateDescription = "第 $page 页，共 $pageCount 页"
+                            progressBarRangeInfo = ProgressBarRangeInfo(
+                                current = page.toFloat(),
+                                range = 1f..pageCount.toFloat(),
+                                steps = pageCount - 2,
+                            )
+                            setProgress { target ->
+                                // Two pages have zero intermediate steps. TalkBack then sends a
+                                // fraction of a page, so use the direction of that increment.
+                                val next = when {
+                                    pageCount > 2 -> target.roundToInt().coerceIn(1, pageCount)
+                                    target > page -> 2
+                                    target < page -> 1
+                                    else -> page
+                                }
+                                if (next == page) return@setProgress false
+                                onValueChange((next - 1).toFloat())
+                                onFinished()
+                                true
+                            }
+                        },
             )
             Text(
                 text = "$pageCount",
@@ -1132,7 +1180,7 @@ private fun ReaderBottomControls(
     modifier: Modifier = Modifier,
 ) {
     val accent = readerAccentColor()
-    // Keep the exact filmstrip position while another dock tab replaces the page content.
+    // Keep the list state outside the panel that temporarily replaces the filmstrip.
     val filmstripListState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage)
 
     AnimatedVisibility(
@@ -1179,7 +1227,9 @@ private fun ReaderBottomControls(
                     Column {
                         // 拖动中的临时值；null = 未在拖动，滑杆跟随真实页码。
                         // 松手才真正跳页：拖动中实时翻页会狂触发图片加载
-                        var draggingValue by remember(pageCount) { mutableStateOf<Float?>(null) }
+                        var draggingValue by remember(pageCount, pageDirection, currentPage) {
+                            mutableStateOf<Float?>(null)
+                        }
                         val shownPage = draggingValue?.roundToInt() ?: currentPage
 
                         // 胶片条与滑杆共享 shownPage：拖滑杆时胶片实时跟随滚动，
@@ -1445,6 +1495,8 @@ internal fun ReaderDockItem(
     }
 }
 
+private val FilmstripItemWidth = 56.dp
+
 /** 胶片式缩略图导航条：横向一行迷你缩略图，当前页高亮并保持居中。 横滑只是浏览，点击缩略图才跳页。 */
 @Composable
 private fun FilmstripRow(
@@ -1461,16 +1513,9 @@ private fun FilmstripRow(
 ) {
     // 当前页变化时让对应缩略图保持居中。
     // 用户手动横滑浏览时 currentPage 不变，不会触发回滚，互不打架
-    var hasCentered by remember(pageDirection) { mutableStateOf(false) }
-    LaunchedEffect(currentPage, isDragging, pageDirection) {
-        // 首帧布局完成前 viewport 宽度为 0，算不出居中偏移，等它就绪
-        snapshotFlow { listState.layoutInfo.viewportEndOffset }.first { it > 0 }
+    var hasCentered by remember(pageDirection, pageCount) { mutableStateOf(false) }
+    LaunchedEffect(currentPage, isDragging, pageDirection, pageCount) {
         val info = listState.layoutInfo
-        val viewportWidth =
-            info.viewportSize.width - info.beforeContentPadding - info.afterContentPadding
-        val itemWidth = info.visibleItemsInfo.firstOrNull()?.size ?: 0
-        // 负偏移 = 让条目起点落在视口中部偏左半个条目宽，即视觉居中
-        val centerOffset = -(viewportWidth - itemWidth) / 2
 
         // 跳转策略（与正文翻页的 scrollToPage 智慧对齐）：
         // - 首次定位/拖滑杆中：瞬时贴住。跟手场景播动画 = 动画刚起步就被
@@ -1483,11 +1528,11 @@ private fun FilmstripRow(
         val targetVisible = visibleItems.any { it.index == currentPage }
         when {
             !hasCentered || isDragging -> {
-                listState.scrollToItem(currentPage, centerOffset)
+                listState.scrollToItem(currentPage)
                 hasCentered = true
             }
 
-            targetVisible -> listState.animateScrollToItem(currentPage, centerOffset)
+            targetVisible -> listState.animateScrollToItem(currentPage)
 
             else -> {
                 val visibleCount = visibleItems.size.coerceAtLeast(1)
@@ -1496,31 +1541,33 @@ private fun FilmstripRow(
                 val jumpForward = currentPage > (visibleItems.firstOrNull()?.index ?: 0)
                 val approach =
                     if (jumpForward) currentPage - visibleCount else currentPage + visibleCount
-                listState.scrollToItem(approach.coerceIn(0, pageCount - 1), centerOffset)
-                listState.animateScrollToItem(currentPage, centerOffset)
+                listState.scrollToItem(approach.coerceIn(0, pageCount - 1))
+                listState.animateScrollToItem(currentPage)
             }
         }
     }
 
-    LazyRow(
-        state = listState,
-        reverseLayout = reverseReadingOrder(pageDirection),
-        // 顶部留白给选中格的放大腾空间：缩放锚点在底边，80dp 高的格子
-        // 放大 15% 全部向上生长（约 12dp）；可滚动容器会裁剪越界内容，
-        // 不留白会被切平。底部不生长，只留 2dp 呼吸空隙
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier,
-    ) {
-        items(count = pageCount, key = { it }) { page ->
-            FilmstripThumb(
-                page = page,
-                thumbnail = thumbnails?.image(page),
-                selected = page == currentPage,
-                bookmarked = page in bookmarkPages,
-                accent = accent,
-                onClick = { onPageSelected(page) },
-            )
+    BoxWithConstraints(modifier) {
+        // Make zero scroll offset the center for every page, including both ends and a lone page.
+        val gutter = ((maxWidth - FilmstripItemWidth) / 2).coerceAtLeast(0.dp)
+        LazyRow(
+            state = listState,
+            reverseLayout = reverseReadingOrder(pageDirection),
+            // The selected 80 dp image grows 15% upwards from its bottom edge.
+            contentPadding = PaddingValues(start = gutter, end = gutter, top = 12.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            items(count = pageCount, key = { it }) { page ->
+                FilmstripThumb(
+                    page = page,
+                    thumbnail = thumbnails?.image(page),
+                    selected = page == currentPage,
+                    bookmarked = page in bookmarkPages,
+                    accent = accent,
+                    onClick = { onPageSelected(page) },
+                )
+            }
         }
     }
 }
@@ -1549,7 +1596,10 @@ private fun FilmstripThumb(
             label = "thumb-scale",
         )
 
-    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier = modifier.width(FilmstripItemWidth),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         val shape = RoundedCornerShape(4.dp)
         Box(
             modifier =
@@ -1563,7 +1613,7 @@ private fun FilmstripThumb(
                         scaleY = scale
                         transformOrigin = TransformOrigin(0.5f, 1f)
                     }
-                    .size(width = 56.dp, height = 80.dp)
+                    .size(width = FilmstripItemWidth, height = 80.dp)
                     .clip(shape)
                     .background(Color.White.copy(alpha = 0.08f))
                     .then(
@@ -1616,6 +1666,8 @@ private fun FilmstripThumb(
             text = "${page + 1}",
             color = if (selected) Color.White else Color.White.copy(alpha = 0.6f),
             style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
