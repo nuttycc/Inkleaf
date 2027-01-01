@@ -13,9 +13,6 @@ interface FavoriteDao {
     @Query("SELECT * FROM favorite_pages WHERE sourceFileKey = :sourceFileKey")
     fun observeForSource(sourceFileKey: String): Flow<List<FavoritePageEntity>>
 
-    @Query("SELECT * FROM favorite_pages WHERE id = :id")
-    suspend fun getById(id: Long): FavoritePageEntity?
-
     @Query(
         "SELECT * FROM favorite_pages " +
             "WHERE sourceFileKey = :sourceFileKey AND pageIndex = :pageIndex LIMIT 1"

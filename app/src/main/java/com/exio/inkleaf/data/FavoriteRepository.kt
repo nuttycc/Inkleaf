@@ -10,8 +10,11 @@ import com.exio.inkleaf.data.db.FavoritePageEntity
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
-import java.security.MessageDigest
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
@@ -37,7 +40,8 @@ class FavoriteRepository(context: Context) {
                 return@withContext it
             }
 
-            val key = stableKey(comic.fileKey, pageIndex)
+            // A delayed removal of an old snapshot must never delete a new one of the same page.
+            val key = UUID.randomUUID().toString()
             val extension = imageExtension(pageBytes)
             val imageFile = File(pagesDir(), "$key.$extension")
             atomicWrite(imageFile, "收藏图片写入失败") { it.write(pageBytes) }
@@ -54,14 +58,21 @@ class FavoriteRepository(context: Context) {
                     thumbnailPath = thumbnailFile?.absolutePath,
                     addedAt = System.currentTimeMillis(),
                 )
-            val id = favoriteDao.insert(favorite)
-            favoriteDao.getById(id) ?: favorite.copy(id = id)
+            try {
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) { favorite.copy(id = favoriteDao.insert(favorite)) }
+            } catch (error: Throwable) {
+                deleteFiles(favorite)
+                throw error
+            }
         }
 
     suspend fun remove(favorite: FavoritePageEntity) =
         withContext(Dispatchers.IO) {
-            favoriteDao.deleteById(favorite.id)
-            deleteFiles(favorite)
+            withContext(NonCancellable) {
+                favoriteDao.deleteById(favorite.id)
+                deleteFiles(favorite)
+            }
         }
 
     suspend fun findSourceComic(favorite: FavoritePageEntity): ComicEntity? {
@@ -93,7 +104,9 @@ class FavoriteRepository(context: Context) {
         withContext(Dispatchers.IO) {
             val source =
                 File(favorite.imagePath).takeIf { it.exists() } ?: throw IOException("收藏图片不存在")
-            saveImageBytesToGallery(appContext, source.readBytes(), exportName(favorite))
+            saveImageToGallery(appContext, source.extension, exportName(favorite)) { output ->
+                source.inputStream().use { it.copyTo(output) }
+            }
         }
 
     private fun pagesDir(): File =
@@ -109,7 +122,7 @@ class FavoriteRepository(context: Context) {
                 try {
                     val file = File(thumbsDir(), "$key.jpg")
                     atomicWrite(file, "缩略图写入失败") { out ->
-                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+                        check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out))
                     }
                     file
                 } finally {
@@ -133,7 +146,6 @@ class FavoriteRepository(context: Context) {
         val tmp = File(file.parentFile, file.name + ".tmp")
         try {
             tmp.outputStream().use(write)
-            if (file.exists()) file.delete()
             if (!tmp.renameTo(file)) throw IOException(errorMessage)
         } catch (e: Throwable) {
             tmp.delete()
@@ -150,11 +162,5 @@ class FavoriteRepository(context: Context) {
         private const val THUMBS_DIR = "thumbs"
         private const val THUMB_TARGET_WIDTH = 360
 
-        private fun stableKey(sourceFileKey: String, pageIndex: Int): String {
-            val bytes =
-                MessageDigest.getInstance("SHA-256")
-                    .digest("$sourceFileKey\n$pageIndex".toByteArray())
-            return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        }
     }
 }

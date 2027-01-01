@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.IOException
+import java.io.OutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -14,9 +15,15 @@ suspend fun saveImageBytesToGallery(
     context: Context,
     bytes: ByteArray,
     displayName: String,
-): Uri {
-    val extension = imageExtension(bytes)
-    return withContext(Dispatchers.IO) {
+): Uri = saveImageToGallery(context, imageExtension(bytes), displayName) { it.write(bytes) }
+
+internal suspend fun saveImageToGallery(
+    context: Context,
+    extension: String,
+    displayName: String,
+    writeImage: (OutputStream) -> Unit,
+): Uri =
+    withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val values =
             ContentValues().apply {
@@ -34,19 +41,18 @@ suspend fun saveImageBytesToGallery(
                 ?: throw IOException("无法创建相册文件")
         try {
             resolver.openOutputStream(uri)?.use { output ->
-                output.write(bytes)
+                writeImage(output)
                 (output as? java.io.FileOutputStream)?.fd?.sync()
             } ?: throw IOException("无法写入相册文件")
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            if (resolver.update(uri, values, null, null) != 1) throw IOException("无法发布相册图片")
             uri
         } catch (e: Throwable) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }.onFailure { e.addSuppressed(it) }
             throw e
         }
     }
-}
 
 /** 从字节嗅探图片扩展名（jpg/png/webp/gif），未知格式回退 jpg */
 internal fun imageExtension(bytes: ByteArray): String =
