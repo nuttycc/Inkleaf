@@ -88,25 +88,34 @@ class SourceDetailViewModel(app: Application) : AndroidViewModel(app) {
         if (this.pluginId != pluginId) {
             reconcileJob?.cancel()
             sessionJob?.cancel()
+            loadedPluginId = null
+            _plugin.value = null
+            _describeError.value = null
             _settings.value = emptyList()
             _actions.value = emptyList()
             settingsDraft.load(emptyMap())
             _session.value = PluginSessionState()
-            sessionJob = viewModelScope.launch {
-                sessionHint.observe(pluginId).collect { _session.value = it }
-            }
         }
         this.pluginId = pluginId
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             try {
                 val app = app()
-                _plugin.value =
+                val installed =
                     withContext(Dispatchers.IO) {
                         app.pluginManager.installed().firstOrNull { it.state.pluginId == pluginId }
                     }
+                _plugin.value = installed
+                // 首次激活失败后仍保留安装包。此时没有运行版本，不能请求设置或网站会话。
+                if (installed?.state?.activeVersion == null) {
+                    _describeError.value = if (installed == null) "未找到此漫画源，请检查是否已卸载。" else null
+                    return@launch
+                }
                 settingsDraft.load(app.pluginSettingsRepository.storedValues(pluginId))
                 loadedPluginId = pluginId
+                sessionJob = viewModelScope.launch {
+                    sessionHint.observe(pluginId).collect { _session.value = it }
+                }
                 describe(pluginId)
                 // The hint can outlive the site session; confirm it off the main path.
                 reconcileJob?.cancel()

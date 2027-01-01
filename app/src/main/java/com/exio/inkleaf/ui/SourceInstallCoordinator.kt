@@ -14,6 +14,7 @@ import com.exio.inkleaf.plugin.PluginDownloadSource
 import com.exio.inkleaf.plugin.PluginInstallResult
 import com.exio.inkleaf.plugin.PluginManager
 import com.exio.inkleaf.plugin.PluginRepoEntry
+import com.exio.inkleaf.plugin.PluginRuntimeUnavailableException
 import com.exio.inkleaf.plugin.PluginUpdateCandidate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -60,7 +61,7 @@ internal class SourceInstallCoordinator(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                feedback.show("操作失败: ${error.message ?: "未知错误"}", SourceFeedbackKind.ERROR)
+                feedback.show("操作失败：${error.sourceFailureReason()}", SourceFeedbackKind.ERROR)
                 runCatching { refresh() }
             }
         }
@@ -135,7 +136,7 @@ internal class SourceInstallCoordinator(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
-            onOutcome(null, error.message ?: "安装失败")
+            onOutcome(null, error.sourceFailureReason())
         } finally {
             runCatching { refresh() }
         }
@@ -156,6 +157,14 @@ internal class SourceInstallCoordinator(
         }
     }
 }
+
+// 安装包可能已写入，但整个设备的 WebView 都无法启动漫画源。换下载地址不会解决问题。
+private fun Throwable.sourceFailureReason(): String =
+    if (this is PluginRuntimeUnavailableException) {
+        "WebView 不兼容，无法激活漫画源。请更新 Android System WebView，重启 Inkleaf 后重试。"
+    } else {
+        message?.takeIf(String::isNotBlank) ?: "未知错误"
+    }
 
 /**
  * The shared gate for screens that place their outcome instead of announcing it. The list screens

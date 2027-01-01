@@ -137,8 +137,6 @@ fun SourceDetailScreen(
     val leaveScreen = { viewModel.saveSettingsAndThen(onBack) }
     BackHandler { leaveScreen() }
 
-    val displayName = plugin?.manifest?.name ?: pluginId
-
     // Settings and actions merge by their declared section so an action sits with the fields it
     // acts on. Sign-in and sign-out actions move into the account row and its sheet instead.
     val areas = remember(settings, actions) { sourceAreas(settings, actions) }
@@ -149,7 +147,7 @@ fun SourceDetailScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text(displayName) },
+                title = { Text("漫画源详情") },
                 navigationIcon = {
                     IconButton(onClick = leaveScreen, enabled = !busy) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -163,6 +161,7 @@ fun SourceDetailScreen(
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text("恢复默认设置") },
+                                enabled = plugin?.state?.activeVersion != null,
                                 onClick = {
                                     showMenu = false
                                     showResetConfirm = true
@@ -562,7 +561,7 @@ private fun SourceIdentityCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "id: $pluginId · v${state?.activeVersion ?: "未启用"}",
+                        text = state?.activeVersion?.let { "v$it · $pluginId" } ?: pluginId,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -581,7 +580,13 @@ private fun SourceIdentityCard(
                     )
                 }
 
-            if (state != null && state.health != PluginHealth.HEALTHY) {
+            if (state != null && state.activeVersion == null) {
+                Text(
+                    text = "已安装，未激活。若安装时提示 WebView 不兼容，请先更新 Android System WebView。返回漫画源管理后重新安装此源。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (state != null && state.health != PluginHealth.HEALTHY) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
