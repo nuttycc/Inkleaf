@@ -71,5 +71,5 @@ class AppUpdateViewModel(app: Application) : AndroidViewModel(app) {
         update.consumeUpToDate()
     }
 
-    suspend fun checkOnStartup(): AppUpdateCheckResult = update.checkManifest()
+    suspend fun checkOnSettingsEntry(): AppUpdateCheckResult? = update.checkSilently()
 }

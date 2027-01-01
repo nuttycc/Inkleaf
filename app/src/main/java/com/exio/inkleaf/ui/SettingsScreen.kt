@@ -183,11 +183,11 @@ fun SettingsScreen(
             updateViewModel.onInstallPermissionResult()
         }
 
-    LaunchedEffect(Unit) {
-        when (val result = updateViewModel.checkOnStartup()) {
+    LaunchedEffect(updateViewModel) {
+        when (val result = updateViewModel.checkOnSettingsEntry()) {
             is AppUpdateCheckResult.UpdateAvailable -> inlineUpdateVersion = result.entry.version
             is AppUpdateCheckResult.UpToDate -> inlineUpdateVersion = null
-            is AppUpdateCheckResult.Error -> Unit
+            is AppUpdateCheckResult.Error, null -> Unit
         }
     }
 

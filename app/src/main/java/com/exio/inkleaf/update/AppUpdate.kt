@@ -56,12 +56,21 @@ internal class AppUpdate(
 ) {
     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
+    private var manualCheckRevision = 0L
+
+    /** A manual check may have finished and been dismissed while this request was in flight. */
+    suspend fun checkSilently(): AppUpdateCheckResult? {
+        if (_state.value != AppUpdateState.Idle) return null
+        val revision = manualCheckRevision
+        return checkManifest().takeIf { revision == manualCheckRevision }
+    }
 
     fun check(): Job? {
         when (_state.value) {
             AppUpdateState.Idle, AppUpdateState.UpToDate, is AppUpdateState.Error -> Unit
             else -> return null
         }
+        manualCheckRevision++
         _state.value = AppUpdateState.Checking
         return scope.launch {
             _state.value =
@@ -156,8 +165,7 @@ internal class AppUpdate(
         }
     }
 
-    /** Also used for the silent settings entry check, which must not open a dialog. */
-    suspend fun checkManifest(): AppUpdateCheckResult =
+    private suspend fun checkManifest(): AppUpdateCheckResult =
         try {
             platform.check()
         } catch (error: CancellationException) {
