@@ -18,6 +18,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import timber.log.Timber
 
 /** One local reader. All bookkeeping runs on Main; volumes perform the actual reads on IO. */
 internal class ReaderPageBitmaps(private val scope: CoroutineScope) {
@@ -77,7 +78,15 @@ internal class ReaderPageBitmaps(private val scope: CoroutineScope) {
             // cancellation. A dispatcher limit alone would let another page enter during IO.
             decodeMutex.withLock {
                 ensureActive()
-                key.volume.loadPageBitmap(key.page, key.request)
+                try {
+                    key.volume.loadPageBitmap(key.page, key.request)
+                } catch (error: OutOfMemoryError) {
+                    if (key.request.processing == null) throw error
+                    ensureActive()
+                    cache.evictAll()
+                    Timber.w("Retry local page without image processing")
+                    key.volume.loadPageBitmap(key.page, key.request.copy(processing = null))
+                }
             }
         }
         return Load(result).also { loads[key] = it }

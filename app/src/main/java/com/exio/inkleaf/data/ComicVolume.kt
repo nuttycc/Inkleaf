@@ -8,6 +8,7 @@ data class PageRenderRequest(
     val maxHeightPx: Int,
     val maxPixels: Long,
     val maxDimensionPx: Int,
+    val processing: PageProcessing? = null,
 ) {
     init {
         require(maxWidthPx > 0 && maxHeightPx > 0)
