@@ -45,7 +45,9 @@ class InkleafApplication : Application(), ImageLoaderFactory {
             if (error is CancellationException) return@CoroutineExceptionHandler
             Timber.e(error, "Uncaught application coroutine: %s", context)
         }
-    internal val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + coroutineErrorHandler)
+    internal val applicationScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + coroutineErrorHandler)
+    }
     private val pluginPackageStore: PluginPackageStore by lazy {
         PluginPackageStore(File(filesDir, "plugins"))
     }
@@ -136,6 +138,7 @@ class InkleafApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        if (Process.isIsolated()) return
         LocalDiagnostics.install(this, applicationScope)
         installUncaughtExceptionHandler()
 

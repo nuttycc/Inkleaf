@@ -94,6 +94,7 @@ android {
         }
     }
     buildFeatures {
+        aidl = true
         buildConfig = true
         compose = true
     }
@@ -148,6 +149,7 @@ dependencies {
 
     // The plugin runtime is feature-gated at startup and fails closed when the WebView lacks it.
     implementation(libs.androidx.javascriptengine)
+    implementation(libs.kitejs.quickjs)
 
     implementation(libs.coil.compose)
     implementation(libs.androidx.room.runtime)

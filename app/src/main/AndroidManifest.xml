@@ -64,6 +64,11 @@
                     android:scheme="file" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".plugin.PluginRuntimeService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":plugin" />
         <provider
             android:name=".InkleafFileProvider"
             android:authorities="${applicationId}.fileprovider"
