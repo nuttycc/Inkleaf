@@ -413,12 +413,12 @@ class PluginPackageStore(
         val targetDir =
             activeDir
                 ?: run {
-                    val newestCompatible =
-                        state.versions
-                            .filter { it.compatible }
-                            .maxByOrNull { it.installedAtMs }
-                            ?.version
-                    newestCompatible?.let { versionDirectory(directory, it) }
+                    // Even an incompatible package has a name and description. Reading its manifest
+                    // does not make its directory active or allow any runtime calls.
+                    val metadata = state.versions
+                        .filter { PluginVersion.parse(it.version) != null }
+                        .maxWithOrNull(compareBy<PluginVersionRecord> { it.compatible }.thenBy { it.installedAtMs })
+                    metadata?.let { versionDirectory(directory, it.version) }
                 }
         val manifest =
             targetDir

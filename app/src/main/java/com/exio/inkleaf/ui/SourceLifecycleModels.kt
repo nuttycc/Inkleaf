@@ -6,6 +6,7 @@ import com.exio.inkleaf.plugin.PluginHealth
 import com.exio.inkleaf.plugin.PluginRepoEntry
 import com.exio.inkleaf.plugin.PluginRepoIndex
 import com.exio.inkleaf.plugin.PluginUpdatePlanner
+import com.exio.inkleaf.plugin.hasOnlyIncompatiblePackages
 import com.exio.inkleaf.plugin.isUsable
 
 /** The install action offered alongside an existing source's detail entry. */
@@ -51,15 +52,13 @@ object SourceLifecycleRows {
     ): List<SourceLifecycleRow> {
         val entries = index?.plugins.orEmpty()
         val advertisedIds = entries.mapTo(hashSetOf()) { it.id }
-        val localOnly = installed.filterNot { it.state.pluginId in advertisedIds }
+        val unlisted = installed.filterNot { it.state.pluginId in advertisedIds }
         val fromIndex =
             entries.filter { entry -> installed.any { it.state.pluginId == entry.id } }.map { entry ->
                 val plugin = installed.first { it.state.pluginId == entry.id }
                 row(plugin, entry)
             }
-        // Locally imported sources have no catalog position; they lead because they are what the
-        // user already committed to.
-        return localOnly.map { row(it, entry = null) } + fromIndex
+        return unlisted.map { row(it, entry = null) } + fromIndex
     }
 
     /** Everything the index advertises, marked with local state. */
@@ -84,6 +83,8 @@ object SourceLifecycleRows {
             action =
                 when {
                     plugin == null -> SourceRowAction.Install
+                    entryState == PluginEntryState.Incompatible || entryState == PluginEntryState.VersionConflict ->
+                        SourceRowAction.Manage
                     plugin.state.activeVersion == null && entry != null -> SourceRowAction.Reinstall
                     retryUpdate -> SourceRowAction.RetryUpdate
                     entryState is PluginEntryState.UpdateAvailable -> SourceRowAction.Update
@@ -106,15 +107,18 @@ object SourceLifecycleRows {
             return entry?.let { "未安装 · v${it.version}" } ?: "未安装"
         }
         val state = plugin.state
+        val current = state.activeVersion?.let { "当前 v$it" } ?: "未激活"
         val lifecycle =
             when {
+                entryState == PluginEntryState.VersionConflict -> "$current · 同版本安装包冲突，请换用新版"
+                entryState == PluginEntryState.Incompatible -> "$current · 仓库版本不兼容"
+                state.hasOnlyIncompatiblePackages && entry == null -> "未激活 · 请导入兼容版本"
                 retryUpdate && entry != null ->
                     "当前 v${state.activeVersion} · v${entry.version} 未激活"
                 entryState is PluginEntryState.UpdateAvailable ->
                     "有更新 · 当前 v${entryState.installedVersion}，仓库 v${entryState.repositoryVersion}"
                 state.activeVersion == null ->
                     entry?.let { "已安装，未激活 · 仓库 v${it.version}" } ?: "已安装，未激活"
-                entry == null -> "本地导入 · v${state.activeVersion}"
                 else -> "已安装 · v${state.activeVersion}"
             }
         val condition =

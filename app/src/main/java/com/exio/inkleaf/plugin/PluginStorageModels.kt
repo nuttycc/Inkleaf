@@ -19,6 +19,10 @@ internal fun PluginState.isActiveAndReady(version: String): Boolean =
         health == PluginHealth.HEALTHY &&
         fatalFailureTimesMs.isEmpty()
 
+/** An absent or unreadable version record is not evidence of an API incompatibility. */
+internal val PluginState.hasOnlyIncompatiblePackages: Boolean
+    get() = activeVersion == null && versions.isNotEmpty() && versions.none { it.compatible }
+
 @Serializable
 data class PluginVersionRecord(
     val version: String,

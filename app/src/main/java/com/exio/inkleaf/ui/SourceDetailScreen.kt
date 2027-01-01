@@ -80,6 +80,7 @@ import com.exio.inkleaf.plugin.PluginActionKind
 import com.exio.inkleaf.plugin.PluginHealth
 import com.exio.inkleaf.plugin.PluginSessionState
 import com.exio.inkleaf.plugin.PluginSettingDescriptor
+import com.exio.inkleaf.plugin.hasOnlyIncompatiblePackages
 
 /**
  * Shows one comic source's settings, actions, status, and lifecycle management controls.
@@ -588,7 +589,12 @@ private fun SourceIdentityCard(
 
             if (state != null && state.activeVersion == null) {
                 Text(
-                    text = "已安装，未激活。可在漫画源管理中重新安装，或重新导入原包。",
+                    text = when {
+                        state.health == PluginHealth.STORAGE_CORRUPT -> "安装状态损坏，请检查安装包。"
+                        state.hasOnlyIncompatiblePackages ->
+                            "已安装的版本与当前 Inkleaf 不兼容。请从仓库安装或导入兼容版本。"
+                        else -> "已安装，未激活。可在漫画源管理中重新安装，或重新导入原包。"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )

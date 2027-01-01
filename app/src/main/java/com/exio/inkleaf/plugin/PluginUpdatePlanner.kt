@@ -5,6 +5,10 @@ sealed interface PluginEntryState {
     /** No plugin with this id is installed. */
     data object NotInstalled : PluginEntryState
 
+    /** This package cannot run on the host, or conflicts with a version already on disk. */
+    data object Incompatible : PluginEntryState
+    data object VersionConflict : PluginEntryState
+
     /** Installed, and the repository advertises a strictly newer version. */
     data class UpdateAvailable(
         val installedVersion: String,
@@ -47,15 +51,27 @@ object PluginUpdatePlanner {
     }
 
     fun state(entry: PluginRepoEntry, installed: InstalledPlugin?): PluginEntryState {
-        if (installed == null) return PluginEntryState.NotInstalled
-        if (installed.state.versions.any { it.version == entry.version }) {
+        val active = installed?.state?.activeVersion
+        val current = active?.let(PluginVersion::parse)
+        val available = PluginVersion.parse(entry.version)
+        if (current != null && available != null && available < current) return PluginEntryState.UpToDate
+
+        val record = installed?.state?.versions?.firstOrNull { it.version == entry.version }
+        if (record != null) {
+            if (entry.sha256 != null && !entry.sha256.equals(record.sha256, ignoreCase = true)) {
+                return PluginEntryState.VersionConflict
+            }
+            if (!record.compatible) return PluginEntryState.Incompatible
             return PluginEntryState.UpToDate
         }
-        val installedVersion = installed.state.activeVersion ?: return PluginEntryState.Unknown
-        val current = PluginVersion.parse(installedVersion) ?: return PluginEntryState.Unknown
-        val available = PluginVersion.parse(entry.version) ?: return PluginEntryState.Unknown
+        val api = entry.apiVersion?.let(ApiVersion::parse)
+        if (api != null && api.compatibilityWith(PluginContract.HOST_API_VERSION) != PluginCompatibility.COMPATIBLE) {
+            return PluginEntryState.Incompatible
+        }
+        if (installed == null) return PluginEntryState.NotInstalled
+        if (active == null || current == null || available == null) return PluginEntryState.Unknown
         return if (available > current) {
-            PluginEntryState.UpdateAvailable(installedVersion, entry.version)
+            PluginEntryState.UpdateAvailable(active, entry.version)
         } else {
             PluginEntryState.UpToDate
         }
