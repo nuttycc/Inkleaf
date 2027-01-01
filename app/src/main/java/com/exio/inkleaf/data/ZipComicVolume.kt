@@ -48,6 +48,7 @@ class ZipComicVolume(
         book.loadPageBytes(globalPage.coerceIn(0, book.pageCount - 1))
 
     override val supportsTargetedPageBitmap: Boolean = true
+    override val supportsImageProcessing: Boolean = true
 
     override suspend fun loadPageBitmap(
         globalPage: Int,

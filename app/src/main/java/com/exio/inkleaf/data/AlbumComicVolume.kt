@@ -55,6 +55,7 @@ class AlbumComicVolume(
         }
 
     override val supportsTargetedPageBitmap: Boolean = true
+    override val supportsImageProcessing: Boolean = true
 
     override suspend fun loadPageBitmap(
         globalPage: Int,

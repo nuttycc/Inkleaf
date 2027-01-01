@@ -56,6 +56,8 @@ internal class OnlineChapterVolume(
     private val networkRetryDelaysMillis: List<Long> = DEFAULT_NETWORK_RETRY_DELAYS_MILLIS,
     private val retryDelay: suspend (Long) -> Unit = { delay(it) },
 ) : ComicVolume {
+    override val supportsImageProcessing: Boolean = true
+
     private val closed = AtomicBoolean(false)
     private val calls = ConcurrentHashMap.newKeySet<Call>()
     private val refreshMutex = Mutex()

@@ -139,12 +139,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.rememberAsyncImagePainter
-import coil.request.ImageRequest
 import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlinedR
 import com.exio.inkleaf.R
 import com.exio.inkleaf.data.ComicOpenException
 import com.exio.inkleaf.data.ComicVolume
+import com.exio.inkleaf.data.PageProcessing
 import com.exio.inkleaf.data.PageRenderRequest
 import com.exio.inkleaf.data.ReaderPageCacheKey
 import com.exio.inkleaf.data.ReaderPageDirection
@@ -159,6 +158,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import timber.log.Timber
 
 private enum class ReaderStatePhase {
     LOADING,
@@ -501,6 +501,11 @@ private fun ComicPager(
     // Only the current page owns a transform. Returning to a page never replays an old double tap.
     val zoom = remember(currentPageStateKey) { currentPageStateKey?.let { ReaderZoomState() } }
     var activePanel by remember { mutableStateOf<ReaderPanel?>(null) }
+    val processing = settings.images.processing.takeIf { currentVolume.supportsImageProcessing }
+    var editingImages by remember(activePanel, currentPageStateKey) { mutableStateOf(false) }
+    val comparison = if (editingImages && showControls && processing != null) {
+        remember(currentPageStateKey) { PageComparison() }
+    } else null
     var chapterLayoutVersion by remember(currentVolume) { mutableIntStateOf(0) }
     val volumeChapters by
         produceState<List<ReaderChapterItem>?>(
@@ -552,7 +557,7 @@ private fun ComicPager(
     }
 
     BackHandler(enabled = showControls && activePanel != null) {
-        activePanel = null
+        if (editingImages) editingImages = false else activePanel = null
     }
 
     // 当前页对应的章节信息，用于多章书籍的界面提示
@@ -697,6 +702,8 @@ private fun ComicPager(
                             stagePalette = stagePalette,
                             pageStateKey = pageStateKey,
                             zoom = zoom.takeIf { pageStateKey == currentPageStateKey },
+                            processing = processing,
+                            comparison = comparison.takeIf { pageStateKey == currentPageStateKey },
                             cacheKeyPrefix = content.cacheKeyPrefix,
                             thumbnail = features.thumbnails?.forVolume(content.volume)?.cached(item.pageIndex),
                             onVolumeTaskStarted = actions.onVolumeTaskStarted,
@@ -736,6 +743,8 @@ private fun ComicPager(
                     stagePalette = stagePalette,
                     pageStateKey = pageStateKey,
                     zoom = zoom.takeIf { pageStateKey == currentPageStateKey },
+                    processing = processing,
+                    comparison = comparison.takeIf { pageStateKey == currentPageStateKey },
                     cacheKeyPrefix = cacheKeyPrefix,
                     pageBitmaps = pageBitmaps,
                     onPageReady = actions.onPageReady,
@@ -1727,6 +1736,8 @@ private fun ComicPage(
     stagePalette: ReaderStagePalette,
     pageStateKey: ReaderPageStateKey,
     zoom: ReaderZoomState?,
+    processing: PageProcessing?,
+    comparison: PageComparison?,
     cacheKeyPrefix: String,
     thumbnail: ImageBitmap?,
     onVolumeTaskStarted: (ComicVolume) -> Boolean,
@@ -1749,7 +1760,7 @@ private fun ComicPage(
         zoom?.transform(viewportSize, centroid, zoomChange, panChange)
     }
 
-    // Only PDF needs a second decode. Leaving zoom removes the timer and its result together.
+    // PDF retains its existing fixed-resolution zoom policy.
     val useZoomedPdfRender =
         if (volume.supportsZoomedPageBitmap && isZoomed) {
             val ready by produceState(initialValue = false, key1 = zoom) {
@@ -1759,12 +1770,15 @@ private fun ComicPage(
             ready
         } else false
 
-    val pageRenderRequest =
+    val processedRequest = processedRenderRequest(viewportSize, zoom, processing)
+    val originalRequest =
         targetedPageRenderRequest(
             supportsTargetedPageBitmap = volume.supportsTargetedPageBitmap,
             viewportSize = viewportSize,
             zoomed = useZoomedPdfRender,
         )
+    // Online bytes are independent of display parameters. Only restart their Coil decode.
+    val pageRenderRequest = if (originalRequest != null) processedRequest ?: originalRequest else null
 
     val contentKeys =
         readerPageContentKeys(
@@ -1824,7 +1838,7 @@ private fun ComicPage(
         }
 
     if (
-        pageBitmaps != null && isCurrentPage && !isZoomed &&
+        pageBitmaps != null && isCurrentPage && !isZoomed && comparison == null &&
             pageRenderRequest != null && (content as? PageContent.Bitmap)?.request == pageRenderRequest
     ) {
         LifecycleStartEffect(pageBitmaps, pageStateKey, pageRenderRequest) {
@@ -1895,6 +1909,29 @@ private fun ComicPage(
                 )
             }
 
+            val onlineKey = remember(volume, page, cacheKeyPrefix) {
+                ReaderPageCacheKey.forPage(cacheKeyPrefix, page, PageIdentity.pageIdentity(volume, page))
+            }
+            if (comparison != null && imageReady && viewportSize != IntSize.Zero) {
+                LaunchedEffect(comparison, viewportSize) {
+                    comparison.original = null
+                    try {
+                        comparison.original = when (val pageContent = content) {
+                            is PageContent.Bitmap -> originalRequest?.let {
+                                pageBitmaps?.load(volume, page, pageStateKey, it)
+                            }
+                            is PageContent.Bytes -> onlineComparisonBitmap(
+                                context, pageContent.bytes, onlineKey, viewportSize,
+                            )
+                            else -> null
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        Timber.w(failure, "Could not prepare original page comparison")
+                    }
+                }
+            }
             val pagePainter: Painter? =
                 when (val c = content) {
                     is PageContent.Bitmap -> remember(c.bitmap) { BitmapPainter(c.bitmap) }
@@ -1903,31 +1940,11 @@ private fun ComicPage(
                         if (viewportSize == IntSize.Zero) {
                             null
                         } else {
-                            val imageRequest =
-                                remember(
-                                    context,
-                                    c.bytes,
-                                    cacheKeyPrefix,
-                                    page,
-                                    viewportSize,
-                                ) {
-                                    ImageRequest.Builder(context)
-                                        .data(c.bytes)
-                                        .memoryCacheKey(
-                                            ReaderPageCacheKey.forPage(
-                                                cacheKeyPrefix,
-                                                page,
-                                                PageIdentity.pageIdentity(volume, page),
-                                            )
-                                        )
-                                        .size(viewportSize.width, viewportSize.height)
-                                        // 原图短淡入，避免加载完成时硬切；
-                                        // 内存缓存命中时 Coil 自动跳过淡入，翻回已读页无延迟感
-                                        .crossfade(150)
-                                        .build()
-                                }
-                            rememberAsyncImagePainter(
-                                model = imageRequest,
+                            rememberOnlinePagePainter(
+                                bytes = c.bytes,
+                                key = onlineKey,
+                                viewport = viewportSize,
+                                request = processedRequest,
                                 onSuccess = { imageReady = true },
                                 onError = {
                                     if (decodeRetryRequest == 0 && volume.invalidatePage(page)) {
@@ -1935,10 +1952,9 @@ private fun ComicPage(
                                     } else {
                                         decodeFailure =
                                             plainContentLoadError("页面图片无法解码", retryable = false)
-                                                .recordFailure("Decode page ${page + 1}", it.result.throwable)
+                                                .recordFailure("Decode page ${page + 1}", it)
                                     }
                                 },
-                                contentScale = ContentScale.Fit,
                             )
                         }
                     }
@@ -1951,8 +1967,9 @@ private fun ComicPage(
                     DelayedSpinner(showDelay = 200.milliseconds, color = contentColor)
                 }
             } else {
+                val original = if (comparison?.pressed == true) comparison.original else null
                 Image(
-                    painter = pagePainter,
+                    painter = if (original != null) remember(original) { BitmapPainter(original) } else pagePainter,
                     contentDescription = "第 ${page + 1} 页",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),

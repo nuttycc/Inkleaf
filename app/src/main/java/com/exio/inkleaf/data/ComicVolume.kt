@@ -109,6 +109,10 @@ interface ComicVolume {
     val supportsTargetedPageBitmap: Boolean
         get() = false
 
+    /** Raster artwork only. Document renderers retain their own sampling and zoom policy. */
+    val supportsImageProcessing: Boolean
+        get() = false
+
     /** Vector pages can benefit from another render when the reader zooms in. */
     val supportsZoomedPageBitmap: Boolean
         get() = false
