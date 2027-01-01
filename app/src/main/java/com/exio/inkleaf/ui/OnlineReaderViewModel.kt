@@ -42,6 +42,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -114,7 +115,6 @@ internal class OnlineReaderViewModel(
     private var currentPage by mutableIntStateOf(0)
     private var bookmarkEntriesByKey = emptyMap<String, OnlinePageBookmark>()
     private var favoriteEntriesByKey = emptyMap<String, OnlinePageFavorite>()
-    private var pendingBookmarkTarget: ReaderBookmarkTarget.Online? = null
     private val chapterThumbnails =
         OnlineReaderThumbnails(viewModelScope, application, volumeUses) { currentPage }
     val thumbnails: ReaderThumbnails? get() = chapterThumbnails.current
@@ -152,15 +152,10 @@ internal class OnlineReaderViewModel(
     private val pagePrefetchJobs = mutableSetOf<Job>()
     private var pagePrefetchDirection = 0
     private var pagePrefetchMetered = true
-    private val transitionLoadJobs = mutableMapOf<ReaderTransitionDirection, Job>()
-    private val transitionStatuses =
-        mutableMapOf<ReaderTransitionDirection, ReaderTransitionStatus>()
+    // Preparation and visibility are independent: prefetch may finish before the boundary settles.
+    private val adjacentLoads = mutableMapOf<ReaderTransitionDirection, AdjacentLoad>()
     private val revealedAdjacentChapters = mutableSetOf<ReaderTransitionDirection>()
     private val lastPageByChapterId = mutableMapOf<String, Int>()
-
-    // Adjacent volumes survive boundary commits so Pager can preserve settled page identity.
-    private var preloadedNext: PreloadedChapter? = null
-    private var preloadedPrevious: PreloadedChapter? = null
 
     private val sessionRecorder =
         OnlineReaderSessionRecorder(
@@ -221,9 +216,8 @@ internal class OnlineReaderViewModel(
             readerMessage = "正在切换章节，请稍后再试"
             return
         }
-        pendingBookmarkTarget = target
         chapterLoadJob = viewModelScope.launch {
-            prepareAndCommitChapter(chapter, index, ChapterSwitchDirection.MANUAL)
+            prepareAndCommitChapter(chapter, index, bookmark = target)
         }
     }
 
@@ -233,24 +227,18 @@ internal class OnlineReaderViewModel(
     }
 
     fun retryBoundary(direction: ReaderTransitionDirection) {
-        if (transitionStatuses[direction] != ReaderTransitionStatus.Error) return
-        transitionStatuses[direction] = ReaderTransitionStatus.Loading
-        publishReaderWindow()
-        loadTransitionChapter(direction)
+        if (adjacentLoads[direction] != AdjacentLoad.Failed) return
+        onBoundarySettled(direction)
     }
 
     private fun prepareAdjacentChapter(direction: ReaderTransitionDirection) {
         val target = adjacentChapter(direction)
-        if (target == null) {
-            transitionStatuses[direction] = ReaderTransitionStatus.Boundary
-            publishReaderWindow()
-            return
-        }
-        if (preloadedChapter(direction)?.index == target.second) {
-            transitionStatuses[direction] = ReaderTransitionStatus.Ready
-        } else {
-            transitionStatuses[direction] = ReaderTransitionStatus.Loading
-            loadTransitionChapter(direction)
+        if (
+            target != null &&
+                adjacentLoads[direction] !is AdjacentLoad.Loading &&
+                preloadedChapter(direction)?.index != target.second
+        ) {
+            loadTransitionChapter(direction, target.first, target.second)
         }
         publishReaderWindow()
     }
@@ -298,58 +286,44 @@ internal class OnlineReaderViewModel(
 
     /**
      * Prepares an adjacent chapter once per direction and publishes its transition readiness.
-     * Reuses an existing preload and schedules page prefetch without committing the chapter.
+     * Registers the load before it can finish and schedules prefetch without committing the chapter.
      */
-    private fun loadTransitionChapter(direction: ReaderTransitionDirection) {
-        if (transitionLoadJobs[direction]?.isActive == true) return
-        val target = adjacentChapter(direction) ?: return
-        val targetIndex = target.second
-        val existing = preloadedChapter(direction)
-        if (existing?.index == targetIndex) {
-            scheduleAdjacentPagePrefetch(existing, direction)
-            transitionStatuses[direction] = ReaderTransitionStatus.Ready
-            publishReaderWindow()
-            return
-        }
-        val loadJob = viewModelScope.launch {
-            try {
-                val cached =
-                    if (direction == ReaderTransitionDirection.NEXT) preloadedNext
-                    else preloadedPrevious
-                val prepared =
-                    cached?.takeIf { it.index == targetIndex }
-                        ?: chapterSource.open(target.first, contentOpaqueContext).let {
-                            PreloadedChapter(it.volume, targetIndex, target.first, it.revision)
-                        }
-                if (direction == ReaderTransitionDirection.NEXT) {
-                    preloadedNext
-                        ?.takeIf { it.volume !== prepared.volume }
-                        ?.volume
-                        ?.let(::closeVolumeWhenUnused)
-                    preloadedNext = prepared
-                } else {
-                    preloadedPrevious
-                        ?.takeIf { it.volume !== prepared.volume }
-                        ?.volume
-                        ?.let(::closeVolumeWhenUnused)
-                    preloadedPrevious = prepared
+    private fun loadTransitionChapter(
+        direction: ReaderTransitionDirection,
+        chapter: ChapterSummary,
+        index: Int,
+    ) {
+        preloadedChapter(direction)?.volume?.let(::closeVolumeWhenUnused)
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val opened =
+                try {
+                    chapterSource.open(chapter, contentOpaqueContext)
+                } catch (error: Exception) {
+                    if (isActive) {
+                        adjacentLoads[direction] = AdjacentLoad.Failed
+                        publishReaderWindow()
+                    }
+                    if (error is CancellationException) throw error
+                    return@launch
                 }
+            if (!isActive) {
+                closeVolumeWhenUnused(opened.volume)
+                return@launch
+            }
+            try {
+                val prepared = PreloadedChapter(opened.volume, index, chapter, opened.revision)
+                adjacentLoads[direction] = AdjacentLoad.Ready(prepared)
                 scheduleAdjacentPagePrefetch(prepared, direction)
-                transitionStatuses[direction] = ReaderTransitionStatus.Ready
                 publishReaderWindow()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                transitionStatuses[direction] = ReaderTransitionStatus.Error
+            } catch (error: Exception) {
+                adjacentLoads[direction] = AdjacentLoad.Failed
+                closeVolumeWhenUnused(opened.volume)
                 publishReaderWindow()
+                if (error is CancellationException) throw error
             }
         }
-        transitionLoadJobs[direction] = loadJob
-        loadJob.invokeOnCompletion {
-            if (transitionLoadJobs[direction] === loadJob) {
-                transitionLoadJobs.remove(direction)
-            }
-        }
+        adjacentLoads[direction] = AdjacentLoad.Loading(job)
+        job.start()
     }
 
     fun preloadNextChapter() {
@@ -476,10 +450,9 @@ internal class OnlineReaderViewModel(
     }
 
     fun releaseInactiveVolume(disposed: ComicVolume) {
-        val retained =
-            disposed === volume ||
-                disposed === preloadedNext?.volume ||
-                disposed === preloadedPrevious?.volume
+        val retained = disposed === volume || adjacentLoads.values.any {
+            it is AdjacentLoad.Ready && it.prepared.volume === disposed
+        }
         if (!retained) closeVolumeWhenUnused(disposed)
     }
 
@@ -552,9 +525,9 @@ internal class OnlineReaderViewModel(
         val opened = volume ?: return
         if (page !in 0 until opened.totalPageCount) return
         if (galleryExportInFlight) return
-        galleryExportInFlight = true
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (!acquireVolumeTask(opened)) return@launch
+            galleryExportInFlight = true
             try {
                 val bytes = opened.loadPageBytes(page)
                 saveImageBytesToGallery(
@@ -653,8 +626,6 @@ internal class OnlineReaderViewModel(
                     title = currentTitle,
                     cacheKeyPrefix = opened.cacheKeyPrefix,
                 )
-            transitionStatuses.clear()
-            revealedAdjacentChapters.clear()
             publishReaderWindow()
             scheduleDescriptorRevalidation(chapter, opened)
             schedulePagePrefetch(opened, startPage, direction = 1)
@@ -695,6 +666,7 @@ internal class OnlineReaderViewModel(
         direction: ChapterSwitchDirection = ChapterSwitchDirection.MANUAL,
         prebuilt: PreloadedChapter? = null,
         settledPage: Int? = null,
+        bookmark: ReaderBookmarkTarget.Online? = null,
     ) {
         val previousChapterId = activeChapterId
         val previousRevision = currentRevision
@@ -737,14 +709,7 @@ internal class OnlineReaderViewModel(
                 revision = openedChapter.revision
             }
             prepared = candidate
-            val bookmarkJump =
-                if (direction == ChapterSwitchDirection.MANUAL) {
-                    pendingBookmarkTarget?.let { target ->
-                        resolveOnlineBookmarkJump(target, revision, candidate.pages)
-                    }
-                } else {
-                    null
-                }
+            val bookmarkJump = bookmark?.let { resolveOnlineBookmarkJump(it, revision, candidate.pages) }
             val startPage =
                 onlineChapterStartPage(
                     bookmarkJump = bookmarkJump,
@@ -842,9 +807,9 @@ internal class OnlineReaderViewModel(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            if (!committed) {
-                sessionRecorder.pageVisible(locationForOrNull(currentPage))
-            }
+            // Follow-up work belongs to the new window and cannot fail its old boundary.
+            if (committed) return
+            sessionRecorder.pageVisible(locationForOrNull(currentPage))
             if (
                 direction == ChapterSwitchDirection.NEXT ||
                     direction == ChapterSwitchDirection.PREVIOUS
@@ -855,14 +820,14 @@ internal class OnlineReaderViewModel(
                     } else {
                         ReaderTransitionDirection.PREVIOUS
                     }
-                transitionStatuses[transitionDirection] = ReaderTransitionStatus.Error
+                // The failed candidate is closed below. Retry must open a fresh volume.
+                adjacentLoads[transitionDirection] = AdjacentLoad.Failed
                 revealedAdjacentChapters -= transitionDirection
                 publishReaderWindow()
             } else if (direction == ChapterSwitchDirection.MANUAL) {
                 readerMessage = error.message?.let { "无法切换章节：$it" } ?: "无法切换章节"
             }
         } finally {
-            pendingBookmarkTarget = null
             if (!committed) prepared?.let(::closeVolumeWhenUnused)
         }
     }
@@ -992,7 +957,7 @@ internal class OnlineReaderViewModel(
         }
 
     private fun preloadedChapter(direction: ReaderTransitionDirection): PreloadedChapter? =
-        if (direction == ReaderTransitionDirection.NEXT) preloadedNext else preloadedPrevious
+        (adjacentLoads[direction] as? AdjacentLoad.Ready)?.prepared
 
     private fun publishReaderWindow() {
         val ready = state as? ReaderPresentationState.Ready ?: return
@@ -1031,8 +996,9 @@ internal class OnlineReaderViewModel(
         val status =
             when {
                 target == null -> ReaderTransitionStatus.Boundary
-                cached != null -> transitionStatuses[direction] ?: ReaderTransitionStatus.Ready
-                else -> transitionStatuses[direction] ?: ReaderTransitionStatus.Loading
+                cached != null -> ReaderTransitionStatus.Ready
+                adjacentLoads[direction] == AdjacentLoad.Failed -> ReaderTransitionStatus.Error
+                else -> ReaderTransitionStatus.Loading
             }
         val index = target?.second
         return ReaderWindowAdjacent(
@@ -1068,44 +1034,17 @@ internal class OnlineReaderViewModel(
         previousActive: PreloadedChapter?,
         committed: OnlineChapterVolume,
     ) {
-        transitionLoadJobs.values.toList().forEach { it.cancel() }
-        transitionLoadJobs.clear()
-        val retainedVolumes = setOfNotNull(previousActive?.volume, committed)
-        preloadedPrevious
-            ?.takeIf {
-                it.volume !in retainedVolumes &&
-                    ReaderTransitionDirection.PREVIOUS !in revealedAdjacentChapters
+        discardPreloadedChapters(except = committed)
+        if (previousActive == null) return
+        val reverse =
+            when (direction) {
+                ChapterSwitchDirection.NEXT -> ReaderTransitionDirection.PREVIOUS
+                ChapterSwitchDirection.PREVIOUS -> ReaderTransitionDirection.NEXT
+                ChapterSwitchDirection.MANUAL,
+                ChapterSwitchDirection.REFRESH -> error("Only adjacent chapter changes retain a window")
             }
-            ?.volume
-            ?.let(::closeVolumeWhenUnused)
-        preloadedNext
-            ?.takeIf {
-                it.volume !in retainedVolumes &&
-                    ReaderTransitionDirection.NEXT !in revealedAdjacentChapters
-            }
-            ?.volume
-            ?.let(::closeVolumeWhenUnused)
-        when (direction) {
-            ChapterSwitchDirection.NEXT -> {
-                preloadedPrevious = previousActive
-                preloadedNext = null
-                revealedAdjacentChapters.clear()
-                if (previousActive != null) {
-                    revealedAdjacentChapters += ReaderTransitionDirection.PREVIOUS
-                }
-            }
-            ChapterSwitchDirection.PREVIOUS -> {
-                preloadedPrevious = null
-                preloadedNext = previousActive
-                revealedAdjacentChapters.clear()
-                if (previousActive != null) {
-                    revealedAdjacentChapters += ReaderTransitionDirection.NEXT
-                }
-            }
-            ChapterSwitchDirection.MANUAL,
-            ChapterSwitchDirection.REFRESH -> error("Only adjacent chapter changes retain a window")
-        }
-        transitionStatuses.clear()
+        adjacentLoads[reverse] = AdjacentLoad.Ready(previousActive)
+        revealedAdjacentChapters += reverse
     }
 
     /** Drops preload slots while retaining [except] and any volumes still visible in Pager. */
@@ -1113,27 +1052,19 @@ internal class OnlineReaderViewModel(
         except: OnlineChapterVolume? = null,
         deferRevealed: Boolean = true,
     ) {
-        transitionLoadJobs.values.toList().forEach { it.cancel() }
-        transitionLoadJobs.clear()
-        val next = preloadedNext
-        if (
-            next != null &&
-                next.volume !== except &&
-                (!deferRevealed || ReaderTransitionDirection.NEXT !in revealedAdjacentChapters)
-        ) {
-            closeVolumeWhenUnused(next.volume)
+        for ((direction, load) in adjacentLoads) {
+            when (load) {
+                is AdjacentLoad.Loading -> load.job.cancel()
+                is AdjacentLoad.Ready -> {
+                    val candidate = load.prepared.volume
+                    if (candidate !== except && (!deferRevealed || direction !in revealedAdjacentChapters)) {
+                        closeVolumeWhenUnused(candidate)
+                    }
+                }
+                AdjacentLoad.Failed -> Unit
+            }
         }
-        val prev = preloadedPrevious
-        if (
-            prev != null &&
-                prev.volume !== except &&
-                (!deferRevealed || ReaderTransitionDirection.PREVIOUS !in revealedAdjacentChapters)
-        ) {
-            closeVolumeWhenUnused(prev.volume)
-        }
-        preloadedNext = null
-        preloadedPrevious = null
-        transitionStatuses.clear()
+        adjacentLoads.clear()
         revealedAdjacentChapters.clear()
     }
 
@@ -1429,6 +1360,12 @@ internal class OnlineReaderViewModel(
     private data class ResolvedOnlinePage(val page: Int, val stale: Boolean)
 
     private data class RestoredOnlinePage(val page: Int, val stale: Boolean)
+
+    private sealed interface AdjacentLoad {
+        class Loading(val job: Job) : AdjacentLoad
+        class Ready(val prepared: PreloadedChapter) : AdjacentLoad
+        data object Failed : AdjacentLoad
+    }
 
     private class PreloadedChapter(
         val volume: OnlineChapterVolume,
