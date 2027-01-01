@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,8 +75,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -86,7 +83,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlinedR
 import com.exio.inkleaf.R
 import com.exio.inkleaf.data.DiscoverLayoutMode
@@ -94,7 +90,6 @@ import com.exio.inkleaf.data.DiscoverLayoutSettings
 import com.exio.inkleaf.data.GridColumnsMode
 import com.exio.inkleaf.plugin.ComicSummary
 import com.exio.inkleaf.plugin.InstalledPlugin
-import com.exio.inkleaf.plugin.PageImage
 import com.exio.inkleaf.plugin.PluginErrorCode
 import com.exio.inkleaf.plugin.PluginFilterDescriptor
 import com.exio.inkleaf.plugin.PluginSearchResult
@@ -1082,7 +1077,6 @@ private fun DiscoverComicCard(
         Column {
             ComicCover(
                 cover = comic.cover,
-                contentDescription = comic.title,
                 modifier =
                     Modifier.fillMaxWidth()
                         .aspectRatio(COVER_ASPECT)
@@ -1135,7 +1129,6 @@ private fun DiscoverComicRow(
         ) {
             ComicCover(
                 cover = comic.cover,
-                contentDescription = comic.title,
                 modifier =
                     Modifier.size(width = 64.dp, height = 88.dp).clip(RoundedCornerShape(4.dp)),
             )
@@ -1167,7 +1160,7 @@ private fun DiscoverComicRow(
                         Text(
                             text = tags.take(3).joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1176,37 +1169,6 @@ private fun DiscoverComicRow(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHighest)
     }
-}
-
-/** 封面图。网格卡片和信息行共用：插件封面往往需要 Referer 或自定义请求头才能取到图， 这段逻辑复制两份就迟早会改一处漏一处。 */
-@Composable
-internal fun ComicCover(
-    cover: PageImage?,
-    contentDescription: String?,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    if (cover == null) {
-        Box(
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_file),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            )
-        }
-        return
-    }
-
-    val imageRequest = remember(cover) { cover.toImageRequest(context, crossfadeMillis = 150) }
-    AsyncImage(
-        model = imageRequest,
-        contentDescription = contentDescription,
-        contentScale = ContentScale.Crop,
-        modifier = modifier,
-    )
 }
 
 // ---------------------------------------------------------------------------

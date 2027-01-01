@@ -87,7 +87,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -98,7 +97,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.exio.inkleaf.R
 import com.exio.inkleaf.data.BookmarkPageIdentity
 import com.exio.inkleaf.data.CoverAspect
@@ -116,7 +114,6 @@ import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.fileNameForTitle
 import com.exio.inkleaf.data.inUserFolder
 import com.exio.inkleaf.plugin.OnlineComicRecord
-import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
@@ -534,14 +531,9 @@ fun ShelfScreen(
                             items(entries.orEmpty(), key = ShelfEntry::key) { entry ->
                                 when (entry) {
                                     is ShelfEntry.Local ->
-                                        ComicCard(
-                                            comic = entry.comic,
-                                            progress = entry.progress,
-                                            missingPosition = entry.missingPosition,
-                                            newChapterCount = entry.newChapterCount,
-                                            nextUpdate = entry.nextUpdate,
-                                            aspect = layout.aspect.ratio,
-                                            crop = layout.crop,
+                                        ShelfComicCard(
+                                            entry = entry,
+                                            layout = layout,
                                             library = library,
                                             onClick = {
                                                 when {
@@ -556,9 +548,10 @@ fun ShelfScreen(
                                             onLongClick = { pendingAction = entry.comic },
                                         )
                                     is ShelfEntry.Online ->
-                                        OnlineBookmarkedCard(
-                                            record = entry.record,
-                                            aspect = layout.aspect.ratio,
+                                        ShelfComicCard(
+                                            entry = entry,
+                                            layout = layout,
+                                            library = false,
                                             onClick = {
                                                 val target = entry.record.resumeTarget()
                                                 if (target == null) onOpenOnlineComic(entry.record)
@@ -1672,20 +1665,15 @@ private fun LayoutSheetContent(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ComicCard(
+private fun ShelfComicCard(
+    entry: ShelfEntry,
+    layout: ShelfLayoutSettings,
     library: Boolean,
-    comic: ComicEntity,
-    progress: ShelfProgress?,
-    missingPosition: Boolean,
-    newChapterCount: Int,
-    nextUpdate: ChapterEntity?,
-    aspect: Float,
-    crop: CoverCrop,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val contentAlpha = if (comic.isMissing) 0.45f else 1f
+    val missing = entry is ShelfEntry.Local && entry.comic.isMissing
 
     Column(
         modifier =
@@ -1694,10 +1682,11 @@ private fun ComicCard(
                 .combinedClickable(
                     onClick = onClick,
                     onLongClickLabel =
-                        if (comic.sourceType == BookSourceType.CREATED_ALBUM) {
-                            "打开图册操作"
-                        } else {
-                            "打开漫画操作"
+                        when (entry) {
+                            is ShelfEntry.Local ->
+                                if (entry.comic.sourceType == BookSourceType.CREATED_ALBUM) "打开图册操作"
+                                else "打开漫画操作"
+                            is ShelfEntry.Online -> if (entry.onShelf) "打开在线漫画操作" else "查看详情"
                         },
                     onLongClick = onLongClick,
                 )
@@ -1705,46 +1694,16 @@ private fun ComicCard(
         Box(
             modifier =
                 Modifier.fillMaxWidth()
-                    .aspectRatio(aspect)
+                    .aspectRatio(layout.aspect.ratio)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
-            Box(
-                modifier = Modifier.fillMaxSize().alpha(contentAlpha),
-                contentAlignment = Alignment.Center,
-            ) {
-                // exists() 是磁盘 IO，不能在每次重组都跑——以 comic 行为 key
-                // 缓存判定结果：该行任何字段变化（进度更新、封面回填）都会
-                // 触发重查，封面"长出来"的刷新链路不受影响
-                val coverFile =
-                    remember(comic) { comic.coverPath?.let(::File)?.takeIf { it.exists() } }
-                if (coverFile != null) {
-                    AsyncImage(
-                        model = coverFile,
-                        contentDescription = comic.title,
-                        // 填充方式是纯显示期行为：换设置不需要重新生成封面文件
-                        contentScale =
-                            when (crop) {
-                                CoverCrop.CONTAIN -> ContentScale.Fit
-                                else -> ContentScale.Crop
-                            },
-                        alignment =
-                            when (crop) {
-                                CoverCrop.TOP_CROP -> Alignment.TopCenter
-                                else -> Alignment.Center
-                            },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Text(
-                        text = comic.title.take(1),
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            val cover = Modifier.fillMaxSize().alpha(if (missing) 0.45f else 1f)
+            when (entry) {
+                is ShelfEntry.Local -> LocalComicCover(entry.comic.coverPath, cover, layout.crop)
+                is ShelfEntry.Online -> ComicCover(entry.record.detail?.cover, cover, layout.crop)
             }
 
-            if (comic.isMissing) {
+            if (missing) {
                 Text(
                     text = "已失效",
                     style = MaterialTheme.typography.labelSmall,
@@ -1762,41 +1721,47 @@ private fun ComicCard(
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = comic.title,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
+            text = entry.title,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.alpha(contentAlpha),
         )
         Text(
             text =
-                if (library) {
-                    (if (comic.onShelf) "已在书架 · " else "") +
-                        when {
-                            comic.inUserFolder -> "自选文件夹"
-                            comic.appOwned -> "应用内保存"
-                            else -> "原文件"
-                        }
-                } else if (missingPosition) {
-                    "上次阅读的章节暂不可用"
-                } else if (comic.sourceType == BookSourceType.PDF_SERIES && comic.lastReadAt > 0) {
-                    "第 ${comic.lastReadChapterIndex + 1} 章 · 第 ${comic.lastReadPage + 1} 页"
-                } else if (progress != null) {
-                    "${progress.currentPage} / ${progress.totalPages}"
-                } else if (comic.lastReadAt > 0) {
-                    "第 ${comic.lastReadChapterIndex + 1} 章 · 第 ${comic.lastReadPage + 1} 页"
-                } else {
-                    "未读"
+                when (entry) {
+                    is ShelfEntry.Local -> entry.shelfLabel(library)
+                    is ShelfEntry.Online -> onlineProgressLabel(entry.record) ?: "未读"
                 },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.alpha(contentAlpha),
-            maxLines = 1,
+            maxLines = if (library || (entry is ShelfEntry.Local && entry.missingPosition)) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (newChapterCount > 0 && !comic.isMissing) UpdateLabel(newChapterCount, nextUpdate?.title)
+        when (entry) {
+            is ShelfEntry.Local ->
+                if (entry.newChapterCount > 0 && !missing) {
+                    UpdateLabel(entry.newChapterCount, entry.nextUpdate?.title)
+                }
+            is ShelfEntry.Online -> OnlineShelfStatus(entry.record)
+        }
     }
 }
+
+private fun ShelfEntry.Local.shelfLabel(library: Boolean): String =
+    when {
+        library ->
+            (if (comic.onShelf) "已在书架 · " else "") +
+                when {
+                    comic.inUserFolder -> "自选文件夹"
+                    comic.appOwned -> "应用内保存"
+                    else -> "原文件"
+                }
+        missingPosition -> "上次阅读的章节暂不可用"
+        comic.lastReadAt == 0L -> "未读"
+        comic.sourceType != BookSourceType.PDF_SERIES && progress != null ->
+            "${progress.currentPage} / ${progress.totalPages}"
+        else -> "第 ${comic.lastReadChapterIndex + 1} 章 · 第 ${comic.lastReadPage + 1} 页"
+    }
 
 @Composable
 private fun UpdateLabel(count: Int, title: String?) {
@@ -1809,76 +1774,16 @@ private fun UpdateLabel(count: Int, title: String?) {
     )
 }
 
-/** 在线追读卡片的视觉与本地 ComicCard 保持一致：封面 + 标题 + 来源名 */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun OnlineBookmarkedCard(
-    record: OnlineComicRecord,
-    aspect: Float,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val title = record.detail?.title ?: record.key.sourceId
-    val coverUrl = record.detail?.cover?.url
-
-    Column(
-        modifier =
-            modifier
-                .clip(RoundedCornerShape(8.dp))
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClickLabel = "打开在线漫画操作",
-                    onLongClick = onLongClick,
-                )
-    ) {
-        Box(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .aspectRatio(aspect)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (coverUrl != null) {
-                AsyncImage(
-                    model = coverUrl,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Text(
-                    text = title.take(1),
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(4.dp))
+private fun OnlineShelfStatus(record: OnlineComicRecord) {
+    if (!record.availability.canOpenReader()) {
         Text(
-            text = title,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = onlineProgressLabel(record) ?: "未读",
+            record.availability.displayLabel(),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.error,
         )
-        if (!record.availability.canOpenReader()) {
-            Text(
-                record.availability.displayLabel(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        } else if (record.newChapterIds.isNotEmpty()) {
-            val next =
-                record.chapters.nextOnlineUpdate(record.position?.chapterId, record.newChapterIds)
-            UpdateLabel(record.newChapterIds.size, next?.title)
-        }
+    } else if (record.newChapterIds.isNotEmpty()) {
+        val next = record.chapters.nextOnlineUpdate(record.position?.chapterId, record.newChapterIds)
+        UpdateLabel(record.newChapterIds.size, next?.title)
     }
 }

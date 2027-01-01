@@ -416,7 +416,7 @@ internal fun WebsiteFavoritesScreen(
                     comic.title,
                     { onOpen(comic) },
                     supporting = comic.subtitle,
-                    leadingContent = { ComicCover(comic.cover, null, Modifier.size(46.dp, 64.dp)) },
+                    leadingContent = { ComicCover(comic.cover, Modifier.size(46.dp, 64.dp)) },
                     trailingContent = {
                         if (id in model.onShelf) Text("已在书架")
                         else
