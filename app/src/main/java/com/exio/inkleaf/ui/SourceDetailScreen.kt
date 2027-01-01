@@ -19,6 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -43,6 +47,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -60,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,8 +74,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -303,15 +307,17 @@ fun SourceDetailScreen(
     }
     if (showAccountSheet) {
         accountArea?.let { area ->
-            AccountSheet(
-                area = area,
-                session = session,
-                values = values,
-                busy = busy,
-                onSetValue = viewModel::setValue,
-                onAction = viewModel::invokeAction,
-                onDismiss = { showAccountSheet = false },
-            )
+            key(pluginId) {
+                AccountSheet(
+                    area = area,
+                    session = session,
+                    values = values,
+                    busy = busy,
+                    onSetValue = viewModel::setValue,
+                    onAction = viewModel::invokeAction,
+                    onDismiss = { showAccountSheet = false },
+                )
+            }
         }
     }
 
@@ -736,6 +742,7 @@ private fun AccountSheet(
     val loginAction = actions.firstOrNull { it.kind in PluginActionKind.signInKinds }
     val signOutAction = actions.firstOrNull { it.isSignOut() }
     val fields = remember(area.settings) { area.settings.filter { it.isCredentialField() } }
+    val updateSetting by rememberUpdatedState(onSetValue)
     val canSubmit =
         fields
             .filter { it.required }
@@ -791,12 +798,16 @@ private fun AccountSheet(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     fields.forEach { descriptor ->
-                        CredentialField(
-                            descriptor = descriptor,
-                            value = values[descriptor.id] ?: descriptor.defaultValue.orEmpty(),
-                            enabled = !busy,
-                            onValueChange = { onSetValue(descriptor.id, it) },
-                        )
+                        key(descriptor.id) {
+                            // Keep credentials out of saved instance state. Commit edits to the
+                            // screen draft synchronously, before a login action can flush it.
+                            val input =
+                                remember(descriptor.defaultValue) {
+                                    val initial = values[descriptor.id] ?: descriptor.defaultValue.orEmpty()
+                                    TextFieldState(initial) { updateSetting(descriptor.id, it.toString()) }
+                                }
+                            SettingTextField(descriptor, input, enabled = !busy)
+                        }
                     }
                 }
                 loginAction?.let { action ->
@@ -817,48 +828,48 @@ private fun AccountSheet(
     }
 }
 
-/** One credential input in the account sheet. Secret values stay masked until revealed. */
+/** Account fields and the setting editor share the same masking and validation rules. */
 @Composable
-private fun CredentialField(
+private fun SettingTextField(
     descriptor: PluginSettingDescriptor,
-    value: String,
-    enabled: Boolean,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
+    enabled: Boolean = true,
 ) {
-    val isSecret = descriptor.type == "secret" || descriptor.secret
-    var revealed by remember(descriptor.id) { mutableStateOf(false) }
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
+    val isError = descriptor.required && state.text.isBlank()
+    if (descriptor.type != "secret" && !descriptor.secret) {
+        OutlinedTextField(
+            state = state,
+            label = { Text(descriptor.title) },
+            lineLimits = TextFieldLineLimits.SingleLine,
+            enabled = enabled,
+            isError = isError,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        return
+    }
+
+    var revealed by remember(state) { mutableStateOf(false) }
+    OutlinedSecureTextField(
+        state = state,
         label = { Text(descriptor.title) },
-        singleLine = true,
         enabled = enabled,
-        isError = descriptor.required && value.isBlank(),
-        visualTransformation =
-            if (isSecret && !revealed) PasswordVisualTransformation()
-            else VisualTransformation.None,
-        trailingIcon =
-            if (isSecret) {
-                {
-                    IconButton(onClick = { revealed = !revealed }, enabled = enabled) {
-                        Icon(
-                            painter =
-                                painterResource(
-                                    if (revealed) {
-                                        MaterialSymbolsOutlinedR.drawable
-                                            .materialsymbols_ic_visibility_off_outlined
-                                    } else {
-                                        MaterialSymbolsOutlinedR.drawable
-                                            .materialsymbols_ic_visibility_outlined
-                                    }
-                                ),
-                            contentDescription = if (revealed) "隐藏" else "显示",
-                        )
+        isError = isError,
+        textObfuscationMode =
+            if (revealed) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+        trailingIcon = {
+            IconButton(onClick = { revealed = !revealed }, enabled = enabled) {
+                val icon =
+                    if (revealed) {
+                        MaterialSymbolsOutlinedR.drawable.materialsymbols_ic_visibility_off_outlined
+                    } else {
+                        MaterialSymbolsOutlinedR.drawable.materialsymbols_ic_visibility_outlined
                     }
-                }
-            } else {
-                null
-            },
+                Icon(
+                    painter = painterResource(icon),
+                    contentDescription = if (revealed) "隐藏" else "显示",
+                )
+            }
+        },
         modifier = Modifier.fillMaxWidth(),
     )
 }
@@ -989,9 +1000,7 @@ private fun ProtectedSettingEditDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    val isSecret = descriptor.type == "secret" || descriptor.secret
-    var draft by remember(descriptor.id, currentValue) { mutableStateOf(currentValue) }
-    var revealed by remember { mutableStateOf(false) }
+    val draft = remember(descriptor.id, currentValue) { TextFieldState(currentValue) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1001,37 +1010,7 @@ private fun ProtectedSettingEditDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    label = { Text(descriptor.title) },
-                    singleLine = true,
-                    isError = descriptor.required && draft.isBlank(),
-                    visualTransformation =
-                        if (isSecret && !revealed) PasswordVisualTransformation()
-                        else VisualTransformation.None,
-                    trailingIcon =
-                        if (isSecret) {
-                            {
-                                IconButton(onClick = { revealed = !revealed }) {
-                                    Icon(
-                                        painter =
-                                            painterResource(
-                                                if (revealed) {
-                                                    MaterialSymbolsOutlinedR.drawable
-                                                        .materialsymbols_ic_visibility_off_outlined
-                                                } else {
-                                                    MaterialSymbolsOutlinedR.drawable
-                                                        .materialsymbols_ic_visibility_outlined
-                                                }
-                                            ),
-                                        contentDescription = if (revealed) "隐藏" else "显示",
-                                    )
-                                }
-                            }
-                        } else null,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                SettingTextField(descriptor, draft)
                 descriptor.defaultValue
                     ?.takeIf { it.isNotBlank() }
                     ?.let { defaultValue ->
@@ -1040,7 +1019,7 @@ private fun ProtectedSettingEditDialog(
                             horizontalArrangement = Arrangement.End,
                         ) {
                             AssistChip(
-                                onClick = { draft = defaultValue },
+                                onClick = { draft.setTextAndPlaceCursorAtEnd(defaultValue) },
                                 label = { Text("恢复默认值") },
                             )
                         }
@@ -1049,8 +1028,8 @@ private fun ProtectedSettingEditDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(draft) },
-                enabled = !descriptor.required || draft.isNotBlank(),
+                onClick = { onSave(draft.text.toString()) },
+                enabled = !descriptor.required || draft.text.isNotBlank(),
             ) {
                 Text("保存")
             }
