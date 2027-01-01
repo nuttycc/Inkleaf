@@ -153,6 +153,11 @@ dependencies {
 
     // Loaded only by the isolated plugin service.
     implementation(libs.kitejs.quickjs)
+    constraints {
+        implementation(libs.kotlinx.datetime) {
+            because("KiteJS pulls in 0.9.0, which lacks the Android fallback and R8 rule for ZoneRulesProvider")
+        }
+    }
 
     implementation(libs.coil.compose)
     implementation(libs.androidx.room.runtime)
