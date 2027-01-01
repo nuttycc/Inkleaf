@@ -125,6 +125,9 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
         MutableStateFlow<OnlineHistoryLoadState>(OnlineHistoryLoadState.Loading())
     private val onlineReload = MutableStateFlow(0)
     private var onlineMutationGeneration = 0L
+    private var clearGeneration = 0L
+    var clearingHistory by mutableStateOf(false)
+        private set
     private var lastRefreshDate: LocalDate? = null
 
     /** Session id currently resolving for continue-reading; null when idle. */
@@ -198,6 +201,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
             )
 
     fun selectSource(filter: HistorySourceFilter) {
+        if (filter != sourceFilter.value) cancelPendingResolve()
         sourceFilter.value = filter
     }
 
@@ -296,10 +300,12 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSession(sessionId: String) {
+        if (clearingHistory) return
+        val generation = clearGeneration
         viewModelScope.launch {
             try {
                 val snapshot = sessionRepo.deletePermanent(sessionId)
-                if (snapshot != null) {
+                if (snapshot != null && generation == clearGeneration) {
                     eventChannel.send(HistoryEvent.SessionDeleted(snapshot))
                 }
             } catch (error: CancellationException) {
@@ -323,6 +329,8 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun deleteOnlineSession(session: OnlineHistorySessionUi) {
+        if (clearingHistory) return
+        val generation = clearGeneration
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -337,7 +345,9 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                 updateOnlineHistorySnapshot { sessions ->
                     sessions.filterNot { it.key == session.key }
                 }
-                eventChannel.send(HistoryEvent.OnlineSessionDeleted(session.stored))
+                if (generation == clearGeneration) {
+                    eventChannel.send(HistoryEvent.OnlineSessionDeleted(session.stored))
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -359,41 +369,55 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearHistory() {
+        if (clearingHistory) return
+        clearingHistory = true
+        clearGeneration++
+        cancelPendingResolve()
         viewModelScope.launch {
-            var localFailed = false
-            var onlineFailed = false
             try {
-                sessionRepo.clearHistory()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                localFailed = true
+                clearAllSessions()
+            } finally {
+                clearingHistory = false
             }
-            try {
-                withContext(Dispatchers.IO) { onlineRepository.clearReadingSessions() }
-                onlineMutationGeneration += 1
-                updateOnlineHistorySnapshot { emptyList() }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                onlineFailed = true
-            }
-            eventChannel.send(
-                HistoryEvent.Message(
-                    when {
-                        !localFailed && !onlineFailed -> "已清空阅读历史"
-                        localFailed && onlineFailed -> "清空阅读历史失败"
-                        else -> "部分阅读历史未能清空"
-                    }
-                )
-            )
         }
+    }
+
+    private suspend fun clearAllSessions() {
+        var localFailed = false
+        var onlineFailed = false
+        try {
+            sessionRepo.clearHistory()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            localFailed = true
+        }
+        try {
+            withContext(Dispatchers.IO) { onlineRepository.clearReadingSessions() }
+            onlineMutationGeneration += 1
+            updateOnlineHistorySnapshot { emptyList() }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            onlineFailed = true
+        }
+        eventChannel.send(
+            HistoryEvent.Message(
+                when {
+                    !localFailed && !onlineFailed -> "已清空阅读历史"
+                    localFailed && onlineFailed -> "清空阅读历史失败"
+                    localFailed -> "已清空在线历史，本地历史清空失败"
+                    else -> "已清空本地历史，在线历史清空失败"
+                }
+            )
+        )
     }
 
     internal fun openOnlineSession(
         session: OnlineHistorySessionUi,
         onOpen: (OnlineReaderTarget) -> Unit,
     ) {
+        cancelPendingResolve()
         if (session.availability.canOpenReader()) {
             onOpen(session.target)
         } else {

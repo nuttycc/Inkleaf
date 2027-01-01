@@ -47,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,6 +60,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.exio.inkleaf.R
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,13 +75,11 @@ fun HistoryScreen(
     val selectedSource by viewModel.selectedSource.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
-    var clearInProgress by remember { mutableStateOf(false) }
+    val clearInProgress = viewModel.clearingHistory
     var sourceChanged by remember {
         mutableStateOf<HistoryEvent.ConfirmSourceChanged?>(null)
     }
-    var pendingDelete by remember {
-        mutableStateOf<HistoryEvent.SessionDeleted?>(null)
-    }
+    val feedbackScope = rememberCoroutineScope()
 
     LifecycleResumeEffect(viewModel) {
         viewModel.refreshDateLabels()
@@ -88,33 +89,14 @@ fun HistoryScreen(
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
-                is HistoryEvent.SessionDeleted -> {
-                    pendingDelete = event
-                    val result =
-                        snackbarHostState.showSnackbar(
-                            message = "已删除阅读记录",
-                            actionLabel = "撤销",
-                            duration = SnackbarDuration.Long,
-                        )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        viewModel.restoreSession(event.snapshot)
-                    }
-                    if (pendingDelete?.snapshot?.id == event.snapshot.id) {
-                        pendingDelete = null
-                    }
+                // 等待撤销时仍要立即处理后续的续读请求。
+                is HistoryEvent.SessionDeleted -> feedbackScope.launch {
+                    if (snackbarHostState.showDeleteUndo()) viewModel.restoreSession(event.snapshot)
                 }
-                is HistoryEvent.OnlineSessionDeleted -> {
-                    val result =
-                        snackbarHostState.showSnackbar(
-                            message = "已删除阅读记录",
-                            actionLabel = "撤销",
-                            duration = SnackbarDuration.Long,
-                        )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        viewModel.restoreOnlineSession(event.snapshot)
-                    }
+                is HistoryEvent.OnlineSessionDeleted -> feedbackScope.launch {
+                    if (snackbarHostState.showDeleteUndo()) viewModel.restoreOnlineSession(event.snapshot)
                 }
-                is HistoryEvent.Message -> snackbarHostState.showSnackbar(event.text)
+                is HistoryEvent.Message -> feedbackScope.launch { snackbarHostState.showSnackbar(event.text) }
                 is HistoryEvent.NavigateToReader -> onOpenSession(event.comicId, event.page)
                 is HistoryEvent.ConfirmSourceChanged -> sourceChanged = event
             }
@@ -140,7 +122,7 @@ fun HistoryScreen(
                         if (hasItems) {
                             var menuOpen by remember { mutableStateOf(false) }
                             Box {
-                                IconButton(onClick = { menuOpen = true }) {
+                                IconButton(enabled = !clearInProgress, onClick = { menuOpen = true }) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = "更多")
                                 }
                                 DropdownMenu(
@@ -226,13 +208,10 @@ fun HistoryScreen(
                     enabled = !clearInProgress,
                     onClick = {
                         if (clearInProgress) return@TextButton
-                        clearInProgress = true
-                        // Cancel any pending single-delete undo.
-                        pendingDelete = null
-                        snackbarHostState.currentSnackbarData?.dismiss()
+                        // 让已清空记录的撤销按钮一起失效，包括仍在排队的提示。
+                        feedbackScope.coroutineContext.cancelChildren()
                         viewModel.clearHistory()
                         showClearConfirm = false
-                        clearInProgress = false
                     },
                 ) {
                     Text("清空")
@@ -274,6 +253,13 @@ fun HistoryScreen(
         )
     }
 }
+
+private suspend fun SnackbarHostState.showDeleteUndo(): Boolean =
+    showSnackbar(
+        message = "已删除阅读记录",
+        actionLabel = "撤销",
+        duration = SnackbarDuration.Long,
+    ) == SnackbarResult.ActionPerformed
 
 @Composable
 private fun HistoryTimelineList(
