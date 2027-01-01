@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,13 +22,14 @@ import com.exio.inkleaf.plugin.PluginRepoContract
 
 @Composable
 internal fun SourceRepoSheetContent(
-    url: String,
+    draft: TextFieldState,
     repo: PluginRepoState,
 ) {
     val focusManager = LocalFocusManager.current
+    val url = draft.text.toString()
     val sameAddress = repo.restored && url.trim() == repo.url
-    val canLoad = !repo.changing && url.isNotBlank() && !(sameAddress && repo.loading)
-    fun load(address: String) {
+    fun load(address: String = draft.text.toString()) {
+        if (!repo.canSelect(address)) return
         focusManager.clearFocus()
         repo.select(address)
     }
@@ -40,14 +41,13 @@ internal fun SourceRepoSheetContent(
         ) {
 
             InkleafPrecisionField(
-                value = url,
-                onValueChange = repo::edit,
+                state = draft,
                 label = "仓库索引地址（HTTPS）",
-                singleLine = true,
                 enabled = !repo.changing,
                 isError = repo.draftError != null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { if (canLoad) load(url) }),
+                keyboardOptions =
+                    KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                onKeyboardAction = { load() },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -64,7 +64,7 @@ internal fun SourceRepoSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(onClick = { load(url) }, enabled = canLoad) {
+                Button(onClick = { load() }, enabled = repo.canSelect(url)) {
                     Text(
                         when {
                             repo.changing || (sameAddress && repo.loading) -> "加载中…"

@@ -35,8 +35,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -309,7 +309,9 @@ fun AlbumEditorScreen(
             else ->
                 AlbumEditorContent(
                     state = state,
-                    onTitleChange = viewModel::updateTitle,
+                    title = remember(viewModel) {
+                        TextFieldState(state.title) { viewModel.updateTitle(it.toString()) }
+                    },
                     onMovePage = viewModel::movePage,
                     onRemovePage = removePageWithUndo,
                     onSetCover = viewModel::setCover,
@@ -407,7 +409,7 @@ fun AlbumEditorScreen(
 @Composable
 private fun AlbumEditorContent(
     state: AlbumEditorUiState,
-    onTitleChange: (String) -> Unit,
+    title: TextFieldState,
     onMovePage: (String, String) -> Unit,
     onRemovePage: (AlbumPageDraft, Int) -> Unit,
     onSetCover: (String) -> Unit,
@@ -455,14 +457,13 @@ private fun AlbumEditorContent(
                 val focusManager = LocalFocusManager.current
                 Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                     InkleafNameField(
-                        value = state.title,
-                        onValueChange = onTitleChange,
+                        state = title,
                         label = "图册标题",
                         supporting = if (state.title.isBlank()) "请输入图册标题" else null,
                         isError = state.title.isBlank(),
                         enabled = state.canEditTitle,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                        onKeyboardAction = { focusManager.clearFocus() },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (state.failedNames.isNotEmpty()) {

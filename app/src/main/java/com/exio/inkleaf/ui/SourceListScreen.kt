@@ -279,10 +279,7 @@ internal fun SourceListScreen(
             onDismissRequest = { repo.edit(null) },
             sheetState = rememberExpandOnlySheetState(),
         ) {
-            SourceRepoSheetContent(
-                url = draft,
-                repo = repo,
-            )
+            SourceRepoSheetContent(draft = draft, repo = repo)
         }
     }
 }

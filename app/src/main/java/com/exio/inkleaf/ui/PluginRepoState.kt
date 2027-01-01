@@ -1,6 +1,8 @@
 package com.exio.inkleaf.ui
 
 import android.app.Application
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +47,7 @@ internal class PluginRepoState(app: Application) : AndroidViewModel(app) {
         private set
     var changing by mutableStateOf(false)
         private set
-    var draft by mutableStateOf<String?>(null)
+    var draft by mutableStateOf<TextFieldState?>(null)
         private set
     var draftError by mutableStateOf<String?>(null)
         private set
@@ -63,13 +65,21 @@ internal class PluginRepoState(app: Application) : AndroidViewModel(app) {
 
     fun edit(value: String?) {
         if (changing && value != null) return
-        draft = value
+        val current = draft
+        when {
+            value == null -> draft = null
+            current == null -> draft = TextFieldState(value) { draftError = null }
+            !current.text.contentEquals(value) -> current.setTextAndPlaceCursorAtEnd(value)
+        }
         draftError = null
     }
 
+    fun canSelect(address: String): Boolean =
+        !changing && address.isNotBlank() && !(loading && restored && address.trim() == url)
+
     fun select(address: String) {
+        if (!canSelect(address)) return
         val target = address.trim()
-        if (changing || target.isBlank() || (loading && restored && target == url)) return
         edit(target)
         // A slow automatic fetch must never publish its response after a manual choice.
         loadJob?.cancel()

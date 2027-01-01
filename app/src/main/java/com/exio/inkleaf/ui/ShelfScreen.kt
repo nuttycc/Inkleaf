@@ -80,6 +80,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1419,8 +1420,8 @@ private fun GroupNameDialog(
     initialName: String = "",
     existingNames: Set<String> = emptySet(),
 ) {
-    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
-    val trimmedName = name.trim()
+    val name = key(initialName) { rememberTextFieldState(initialName) }
+    val trimmedName = name.text.toString().trim()
     val error =
         when {
             trimmedName.isEmpty() -> "分组名不能为空"
@@ -1433,12 +1434,10 @@ private fun GroupNameDialog(
         title = { Text(title) },
         text = {
             InkleafNameField(
-                value = name,
-                onValueChange = { name = it },
+                state = name,
                 label = "分组名",
-                supporting = error?.takeIf { name.isNotEmpty() },
-                isError = error != null && name.isNotEmpty(),
-                singleLine = true,
+                supporting = error?.takeIf { name.text.isNotEmpty() },
+                isError = error != null && name.text.isNotEmpty(),
                 modifier = modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
             )
         },

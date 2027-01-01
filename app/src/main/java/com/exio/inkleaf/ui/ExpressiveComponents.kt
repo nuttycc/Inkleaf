@@ -1,7 +1,10 @@
 package com.exio.inkleaf.ui
 
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
@@ -106,29 +109,29 @@ internal fun InkleafChoiceListItem(
 /** Expressive filled input for human-readable names and labels. */
 @Composable
 internal fun InkleafNameField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     label: String,
     modifier: Modifier = Modifier,
     supporting: String? = null,
     isError: Boolean = false,
     enabled: Boolean = true,
-    singleLine: Boolean = true,
+    lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
+    inputTransformation: InputTransformation? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    onKeyboardAction: KeyboardActionHandler? = null,
 ) {
     TextField(
-        value = value,
-        onValueChange = onValueChange,
+        state = state,
         label = { Text(label) },
         supportingText = supporting?.let { { Text(it) } },
         isError = isError,
         enabled = enabled,
-        singleLine = singleLine,
+        lineLimits = lineLimits,
+        inputTransformation = inputTransformation,
         shape = TextFieldDefaults.roundedShape,
         colors = TextFieldDefaults.tonalColors(),
         keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
+        onKeyboardAction = onKeyboardAction,
         modifier = modifier,
     )
 }
@@ -136,29 +139,28 @@ internal fun InkleafNameField(
 /** Outlined cutout input for exact values such as hexadecimal colors and numeric limits. */
 @Composable
 internal fun InkleafPrecisionField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     label: String,
     modifier: Modifier = Modifier,
     placeholder: String? = null,
-    singleLine: Boolean = true,
     enabled: Boolean = true,
     isError: Boolean = false,
+    inputTransformation: InputTransformation? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    onKeyboardAction: KeyboardActionHandler? = null,
 ) {
     OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
+        state = state,
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
         enabled = enabled,
         isError = isError,
-        singleLine = singleLine,
+        lineLimits = TextFieldLineLimits.SingleLine,
+        inputTransformation = inputTransformation,
         shape = OutlinedTextFieldDefaults.roundedShape,
         colors = OutlinedTextFieldDefaults.tonalColors(),
         keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
+        onKeyboardAction = onKeyboardAction,
         modifier = modifier,
     )
 }

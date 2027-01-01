@@ -10,6 +10,10 @@ import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -61,16 +65,16 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
     }
 
     // Keep the current report separate from any historical report opened to inspect an error.
-    val reportDescription = rememberSaveable { mutableStateOf("") }
+    val reportDescription = rememberTextFieldState()
     val reportScreenshot = rememberSaveable { mutableStateOf<Uri?>(null) }
     val reportScroll = rememberScrollState()
-    var description by
-        if (record == null) reportDescription else rememberSaveable(record) { mutableStateOf("") }
+    val description =
+        if (record == null) reportDescription else key(record) { rememberTextFieldState() }
     var screenshot by
         if (record == null) reportScreenshot else rememberSaveable(record) { mutableStateOf<Uri?>(null) }
     val pickImage = rememberLauncherForActivityResult(PickVisualMedia()) { screenshot = it }
     val save = rememberLauncherForActivityResult(CreateDocument("application/zip")) { uri ->
-        if (uri != null) onSave(uri, description, record, screenshot)
+        if (uri != null) onSave(uri, description.text.toString(), record, screenshot)
     }
     val clipboard = LocalClipboard.current
     val inset = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
@@ -106,12 +110,12 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
                 }
             }
             InkleafNameField(
-                value = description,
-                onValueChange = { description = it.take(2000) },
+                state = description,
+                inputTransformation = InputTransformation.maxLengthTrim(2000),
                 label = "问题描述（选填）",
                 enabled = !unavailable,
                 supporting = "仅在本机生成。可填写复现步骤，请勿填写账号或密码。",
-                singleLine = false,
+                lineLimits = TextFieldLineLimits.MultiLine(),
                 modifier = inset,
             )
             Button(
@@ -120,7 +124,9 @@ internal fun DiagnosticsSheetContent(onSave: (Uri, String, File?, Uri?) -> Unit)
                 onClick = {
                     scope.launch {
                         message = try {
-                            val text = LocalDiagnostics.report(description, record, compact = true).clipboardText()
+                            val text =
+                                LocalDiagnostics.report(description.text.toString(), record, compact = true)
+                                    .clipboardText()
                             clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Inkleaf", text)))
                             "已复制诊断信息"
                         } catch (error: CancellationException) {

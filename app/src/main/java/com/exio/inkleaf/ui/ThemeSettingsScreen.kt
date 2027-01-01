@@ -25,8 +25,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.byValue
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -660,8 +662,11 @@ private fun CustomColorSheetContent(
     onPickColor: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var hexText by rememberSaveable(customArgb) { mutableStateOf(customArgb?.let(::hexOf) ?: "") }
     var submitted by rememberSaveable(customArgb) { mutableStateOf(false) }
+    val hexInput = key(customArgb) {
+        rememberTextFieldState(customArgb?.let(::hexOf).orEmpty()) { submitted = false }
+    }
+    val hexText = hexInput.text.toString()
     val parsedColor = parseHexColor(hexText)
     val invalid = parsedColor == null && (submitted || hexText.removePrefix("#").length >= 6)
 
@@ -682,11 +687,10 @@ private fun CustomColorSheetContent(
             }
         }
         InkleafPrecisionField(
-            value = hexText,
-            onValueChange = { input ->
+            state = hexInput,
+            inputTransformation = InputTransformation.byValue { _, proposed ->
                 // Keep an extra character so an overlong paste can never become a valid color.
-                hexText = input.trim().take(8).uppercase()
-                submitted = false
+                proposed.trim().take(8).toString().uppercase()
             },
             label = "十六进制颜色",
             isError = invalid,
@@ -698,10 +702,10 @@ private fun CustomColorSheetContent(
                     keyboardType = KeyboardType.Ascii,
                     imeAction = ImeAction.Done,
                 ),
-            keyboardActions = KeyboardActions(onDone = {
+            onKeyboardAction = {
                 submitted = true
-                parsedColor?.let(onPickColor)
-            }),
+                parseHexColor(hexInput.text.toString())?.let(onPickColor)
+            },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 16.dp),
         )
         if (invalid) {
