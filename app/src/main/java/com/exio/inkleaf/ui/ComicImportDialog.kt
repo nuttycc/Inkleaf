@@ -150,7 +150,8 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
                     val reason =
                         when {
                             e is SecurityException && useOriginal -> "未获得长期访问权限，请改用独立副本"
-                            e is SecurityException -> "无法读取文件，请从原应用重新分享"
+                            e is SecurityException || e.cause is SecurityException ->
+                                "无法读取文件，请重新选择或从原应用分享"
                             else -> e.message?.takeIf { it.isNotBlank() } ?: "无法读取文件"
                         }
                     val name =
@@ -208,7 +209,10 @@ internal fun ComicImportDialog(model: ComicImportViewModel) {
                 }
                 progress != null -> {
                     val total = model.files.size
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         if (total == 1) {
                             Text("正在保存…")
                             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -250,11 +254,17 @@ internal fun ComicImportDialog(model: ComicImportViewModel) {
             }
         },
         confirmButton = {
-            if (canRetry) TextButton(onClick = model::retry) { Text("重试未保存的 ${model.failures.size} 个") }
+            if (canRetry) TextButton(onClick = model::retry) { Text("重试未保存项") }
             else if (result != null) TextButton(onClick = model::close) { Text("完成") }
             else if (progress == null)
                 TextButton(onClick = model::save) {
-                    Text(if (model.files.size == 1) "保存并阅读" else "全部保存")
+                    Text(
+                        when {
+                            model.files.size == 1 -> if (model.link) "使用原文件并阅读" else "保存副本并阅读"
+                            model.link -> "全部使用原文件"
+                            else -> "全部保存副本"
+                        }
+                    )
                 }
         },
         dismissButton = {

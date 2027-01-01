@@ -26,11 +26,13 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -85,6 +87,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.ViewModelProvider
@@ -729,6 +732,19 @@ private fun ImportFailures(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showNames by rememberSaveable { mutableStateOf(false) }
+    if (showNames) {
+        AlertDialog(
+            onDismissRequest = { showNames = false },
+            title = { Text("未导入的图片") },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(failedNames) { Text(it) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showNames = false }) { Text("返回") } },
+        )
+    }
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -740,17 +756,15 @@ private fun ImportFailures(
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                Text("未导入的图片", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "${failedNames.size} 张图片未能导入",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    text =
-                        failedNames.take(4).joinToString("、") +
-                            if (failedNames.size > 4) " 等" else "",
+                    text = failedNames.first(),
                     style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 4.dp),
                 )
+                TextButton(onClick = { showNames = true }) { Text("查看文件名（${failedNames.size}）") }
             }
             TextButton(onClick = onDismiss) {
                 Text("知道了")
