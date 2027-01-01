@@ -15,8 +15,12 @@ import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 
 data class AlbumPageDraft(
     val id: String,
@@ -171,39 +175,39 @@ class AlbumRepository(context: Context) {
             val oldPages = existingComic?.let { pageDao.getByComicId(it.id) }.orEmpty()
             val oldById = oldPages.associateBy { it.id }
             validateDrafts(orderedPages, oldById)
+            val oldPageIds = oldPages.map { it.id }
+            val pageIds = orderedPages.map { it.id }
 
-            var createdId: Long? = null
             val albumId =
                 existingComic?.id
                     ?: db.withTransaction {
-                            val token = UUID.randomUUID().toString()
-                            val now = System.currentTimeMillis()
-                            val id =
-                                comicDao.insert(
-                                    ComicEntity(
-                                        uri = "inkleaf://album/pending/$token",
-                                        fileKey = "album:pending:$token",
-                                        title = normalizedTitle,
-                                        addedAt = now,
-                                        sourceType = BookSourceType.CREATED_ALBUM,
-                                        isDraft = true,
-                                    )
+                        val token = UUID.randomUUID().toString()
+                        val now = System.currentTimeMillis()
+                        val id =
+                            comicDao.insert(
+                                ComicEntity(
+                                    uri = "inkleaf://album/pending/$token",
+                                    fileKey = "album:pending:$token",
+                                    title = normalizedTitle,
+                                    addedAt = now,
+                                    sourceType = BookSourceType.CREATED_ALBUM,
+                                    isDraft = true,
                                 )
-                            check(id != -1L) { "无法创建图册记录" }
-                            comicDao.updateIdentity(id, albumUri(id), albumFileKey(id))
-                            id
-                        }
-                        .also { createdId = it }
+                            )
+                        check(id != -1L) { "无法创建图册记录" }
+                        comicDao.updateIdentity(id, albumUri(id), albumFileKey(id))
+                        id
+                    }
 
             val writtenFiles = mutableListOf<File>()
             var generatedCover: File? = null
+            val entities: List<AlbumPageEntity>
             try {
-                val entities = materializePages(albumId, orderedPages, oldById, writtenFiles)
-                val pageIds = entities.map { it.id }
+                entities = materializePages(albumId, orderedPages, oldById, writtenFiles)
                 val selectedCoverId = coverPageId?.takeIf(pageIds::contains) ?: pageIds.first()
                 val progress =
                     AlbumProgress.remap(
-                        oldPageIds = oldPages.map { it.id },
+                        oldPageIds = oldPageIds,
                         newPageIds = pageIds,
                         lastReadPageId = existingComic?.lastReadPageId,
                         lastReadPageIndex = existingComic?.lastReadPage ?: 0,
@@ -231,26 +235,41 @@ class AlbumRepository(context: Context) {
                         generatedCover?.absolutePath
                     }
 
-                db.withTransaction {
-                    pageDao.deleteByComicId(albumId)
-                    pageDao.insertAll(entities)
-                    comicDao.updateAlbumMetadata(
-                        id = albumId,
-                        title = normalizedTitle,
-                        pageCount = entities.size,
-                        lastReadPage = progress.pageIndex,
-                        lastReadPageId = progress.pageId,
-                        coverPageId = selectedCoverId,
-                    )
-                    comicDao.updateAlbumCover(albumId, coverPath, selectedCoverId)
+                // Once Room starts publishing the files, cancellation must not turn a successful
+                // commit into a rollback when the transaction resumes on the IO dispatcher.
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) {
+                    db.withTransaction {
+                        pageDao.deleteByComicId(albumId)
+                        pageDao.insertAll(entities)
+                        comicDao.updateAlbumMetadata(
+                            id = albumId,
+                            title = normalizedTitle,
+                            pageCount = entities.size,
+                            lastReadPage = progress.pageIndex,
+                            lastReadPageId = progress.pageId,
+                            coverPageId = selectedCoverId,
+                        )
+                        comicDao.updateAlbumCover(albumId, coverPath, selectedCoverId)
+                    }
                 }
-
-                if (oldPages.map { it.id } != pageIds) {
-                    // Album page indexes are mutable, so cached thumbnails from the previous
-                    // ordering must not be reused after a successful page edit.
-                    ReaderCache.wipeBook(appContext, albumId)
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    tryAlbumCleanup { generatedCover?.delete() }
+                    writtenFiles.forEach { file -> tryAlbumCleanup { file.delete() } }
+                    if (existingComic == null) {
+                        tryAlbumCleanup { comicDao.deleteById(albumId) }
+                        tryAlbumCleanup { albumDirectory(albumId).deleteRecursively() }
+                    }
                 }
+                throw error
+            }
 
+            // Room owns the new pages now. Cleanup failures can never revoke the saved album.
+            if (oldPageIds != pageIds) {
+                tryAlbumCleanup { ReaderCache.wipeBook(appContext, albumId) }
+            }
+            tryAlbumCleanup {
                 deleteRemovedPageFiles(oldPages, entities)
                 orderedPages.filter { it.isStaged }.forEach { File(it.filePath).delete() }
                 pruneEmptySessionDirectories()
@@ -261,16 +280,16 @@ class AlbumRepository(context: Context) {
                         ?.takeIf { it.absolutePath != newCover.absolutePath }
                         ?.delete()
                 }
-                albumId
-            } catch (error: Throwable) {
-                generatedCover?.delete()
-                writtenFiles.forEach(File::delete)
-                if (createdId != null) {
-                    comicDao.deleteById(createdId!!)
-                    albumDirectory(createdId!!).deleteRecursively()
-                }
-                throw error
             }
+            albumId
+        }
+    }
+
+    private inline fun tryAlbumCleanup(action: () -> Unit) {
+        try {
+            action()
+        } catch (error: Exception) {
+            Timber.w("Album cleanup failed: %s", error.javaClass.simpleName)
         }
     }
 
@@ -442,6 +461,7 @@ class AlbumRepository(context: Context) {
             draft.extension.normalizeExtension()
             val file =
                 if (draft.isStaged) {
+                    require(draft.id !in oldById) { "暂存图片与已有页面标识重复" }
                     File(draft.filePath).also { staged ->
                         require(staged.isWithin(stagingRoot())) { "暂存图片路径无效" }
                     }
