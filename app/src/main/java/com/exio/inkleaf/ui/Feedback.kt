@@ -38,6 +38,7 @@ internal fun ConfirmDialog(
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    dismissLabel: String = "取消",
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -47,7 +48,7 @@ internal fun ConfirmDialog(
             TextButton(onClick = onConfirm) { Text(confirmLabel) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) { Text(dismissLabel) }
         },
     )
 }

@@ -120,6 +120,7 @@ fun ThemeSettingsScreen(
     var showCustomColorSheet by rememberSaveable { mutableStateOf(false) }
     var showAdvancedColorSheet by rememberSaveable { mutableStateOf(false) }
     var isClosing by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
     val saveError by viewModel.saveError.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -147,10 +148,10 @@ fun ThemeSettingsScreen(
         }
     }
     val editingInSheet = showCustomColorSheet || (showAdvancedColorSheet && !wallpaperActive)
-    LaunchedEffect(saveError, editingInSheet) {
+    LaunchedEffect(saveError, editingInSheet, isClosing) {
         val message = saveError ?: return@LaunchedEffect
         // Keep the sheet's input intact. Its Dialog covers the Snackbar until dismissed.
-        if (editingInSheet) return@LaunchedEffect
+        if (editingInSheet || isClosing) return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.consumeSaveError()
     }
@@ -161,14 +162,27 @@ fun ThemeSettingsScreen(
         if (!isClosing) scope.launch { viewModel.persistTheme(draft) }
     }
 
+    fun finishWith(settings: ThemeSettings) {
+        // An external open can put another destination on top during a suspended write.
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            isClosing = false
+        } else if (settings != appliedSettings) {
+            onApplyTheme(appliedSettings, settings)
+        } else {
+            onBack()
+        }
+    }
+
     fun requestBack() {
         if (isClosing) return
         isClosing = true
         scope.launch {
             var latestDraft = draft
             while (true) {
-                if (!viewModel.persistTheme(latestDraft)) {
-                    isClosing = false
+                val saved = viewModel.persistTheme(latestDraft)
+                if (!saved && draft == latestDraft) {
+                    viewModel.consumeSaveError()
+                    confirmDiscard = true
                     return@launch
                 }
                 val currentDraft = draft
@@ -176,22 +190,29 @@ fun ThemeSettingsScreen(
                 latestDraft = currentDraft
             }
 
-            // An external open can put another destination on top during a suspended write.
-            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                isClosing = false
-                return@launch
-            }
-            if (latestDraft != appliedSettings) {
-                onApplyTheme(appliedSettings, latestDraft)
-            } else {
-                onBack()
-            }
+            finishWith(latestDraft)
         }
     }
 
     BackHandler(onBack = { requestBack() })
 
     MaterialExpressiveTheme(colorScheme = previewColorScheme, typography = typography) {
+        if (confirmDiscard) {
+            ConfirmDialog(
+                title = "无法保存主题",
+                text = "继续编辑后可再次尝试保存。放弃未保存的修改将使用上次成功保存的主题。",
+                confirmLabel = "放弃并退出",
+                dismissLabel = "继续编辑",
+                onConfirm = {
+                    confirmDiscard = false
+                    finishWith(viewModel.lastPersistedSettings ?: appliedSettings)
+                },
+                onDismiss = {
+                    confirmDiscard = false
+                    isClosing = false
+                },
+            )
+        }
         key(draft, previewIsDark) {
             Scaffold(
                 modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),

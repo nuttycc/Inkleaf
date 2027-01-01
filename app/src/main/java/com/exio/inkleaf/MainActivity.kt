@@ -378,11 +378,15 @@ class MainActivity : AppCompatActivity() {
         val reading =
             destination.hasRoute<ReaderRoute>() || destination.hasRoute<ComicPreviewRoute>() ||
                 destination.hasRoute<OnlineReaderRoute>()
+        val previewingTheme = destination.hasRoute<ThemeSettingsRoute>()
         val useDarkIcons = !isSystemInDarkTheme() && !reading && !destination.hasRoute<FavoriteViewerRoute>()
         SideEffect {
             val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.isAppearanceLightStatusBars = useDarkIcons
-            controller.isAppearanceLightNavigationBars = useDarkIcons
+            // The theme editor owns icon contrast while its preview differs from the Activity.
+            if (!previewingTheme) {
+                controller.isAppearanceLightStatusBars = useDarkIcons
+                controller.isAppearanceLightNavigationBars = useDarkIcons
+            }
             controller.systemBarsBehavior =
                 if (reading) WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 else WindowInsetsControllerCompat.BEHAVIOR_DEFAULT

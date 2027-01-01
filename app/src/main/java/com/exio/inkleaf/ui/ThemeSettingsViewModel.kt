@@ -18,7 +18,8 @@ class ThemeSettingsViewModel(app: Application) : AndroidViewModel(app) {
     val saveError: StateFlow<String?> = _saveError.asStateFlow()
 
     private val saveMutex = Mutex()
-    private var lastPersistedSettings: ThemeSettings? = null
+    var lastPersistedSettings: ThemeSettings? = null
+        private set
 
     fun initialize(settings: ThemeSettings) {
         if (lastPersistedSettings == null) {
@@ -27,9 +28,8 @@ class ThemeSettingsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun persistTheme(settings: ThemeSettings): Boolean = saveMutex.withLock {
-        if (lastPersistedSettings == settings) return@withLock true
-
         _saveError.value = null
+        if (lastPersistedSettings == settings) return@withLock true
         try {
             repository.setSettings(settings)
             lastPersistedSettings = settings
