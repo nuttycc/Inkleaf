@@ -191,6 +191,7 @@ internal fun readerBookmarkPageLabel(bookmark: ReaderBookmarkItem): String? {
     val globalPage = bookmark.globalPage
     val pageIndex = bookmark.pageIndex
     return when {
+        globalPage != null && globalPage == pageIndex -> "第 ${globalPage + 1} 页"
         globalPage != null && pageIndex != null ->
             "全书第 ${globalPage + 1} 页 · 章节第 ${pageIndex + 1} 页"
         pageIndex != null -> "章节第 ${pageIndex + 1} 页"

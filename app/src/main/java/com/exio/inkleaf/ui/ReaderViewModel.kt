@@ -494,10 +494,26 @@ class ReaderViewModel(
         )
     }
 
-    /** Error 态的出口：从书架移除这条打不开的记录，完成后回调返回书架 */
+    val canRemoveFromShelf: Boolean
+        get() = state is ReaderUiState.Error && !isPreview && comic?.onShelf == true
+
+    private var removingFromShelf = false
+
     fun removeFromShelf(onDone: () -> Unit) {
+        val failed = state as? ReaderUiState.Error ?: return
+        if (!canRemoveFromShelf || removingFromShelf) return
+        removingFromShelf = true
         viewModelScope.launch {
-            repo.setOnShelf(comicId, false)
+            try {
+                repo.setOnShelf(comicId, false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                removingFromShelf = false
+                Timber.w(error, "Could not remove unreadable comic from shelf")
+                state = failed.copy(error = failed.error.copy(hint = "从书架移除失败，请重试"))
+                return@launch
+            }
             onDone()
         }
     }

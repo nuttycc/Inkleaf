@@ -5,11 +5,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -123,7 +122,8 @@ fun FavoriteViewerScreen(
         SnackbarHost(
             hostState = snackbarHostState,
             modifier =
-                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
+                Modifier.align(Alignment.BottomCenter).readerBarInsets(WindowInsetsSides.Bottom)
+                    .padding(16.dp),
         )
     }
 }
@@ -198,7 +198,7 @@ private fun FavoriteViewer(
                     Modifier.align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .background(Color.Black.copy(alpha = 0.65f))
-                        .navigationBarsPadding()
+                        .readerBarInsets(WindowInsetsSides.Bottom)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
             )
         }
@@ -234,7 +234,7 @@ private fun ViewerTopBar(
             modifier
                 .fillMaxWidth()
                 .background(Color.Black.copy(alpha = 0.65f))
-                .statusBarsPadding()
+                .readerBarInsets(WindowInsetsSides.Top)
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -249,6 +249,8 @@ private fun ViewerTopBar(
             text = pageText,
             color = Color.White,
             style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         IconButton(onClick = onJumpToSource, enabled = favorite != null) {

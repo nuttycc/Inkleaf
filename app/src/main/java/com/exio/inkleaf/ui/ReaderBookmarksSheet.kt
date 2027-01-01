@@ -90,7 +90,7 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
                         },
                         label = {
                             Text(
-                                text = if (isCurrentBookmarked) "当前页已标记" else "标记当前页",
+                                text = if (isCurrentBookmarked) "取消书签" else "标记当前页",
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         },
@@ -191,7 +191,7 @@ private fun ReaderBookmarkRow(
                 if (!bookmark.stale && thumbnail != null) {
                     Image(
                         bitmap = thumbnail,
-                        contentDescription = bookmark.thumbnailPage?.let { "第 ${it + 1} 页缩略图" },
+                        contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -224,7 +224,7 @@ private fun ReaderBookmarkRow(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -234,14 +234,12 @@ private fun ReaderBookmarkRow(
                         text = "章节已不可用，无法定位",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
                     )
                 } else if (bookmark.stale) {
                     Text(
                         text = "源内容已变化，当前页码为近似位置",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
                     )
                 }
             }

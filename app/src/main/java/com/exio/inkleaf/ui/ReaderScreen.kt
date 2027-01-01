@@ -30,18 +30,25 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -62,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -280,9 +288,8 @@ fun ReaderScreen(
             viewModel.endReadingSession()
             onBack()
         },
-        onErrorAction =
-            if (isPreview) null else { onDone -> viewModel.removeFromShelf(onDone) },
-        errorActionLabel = if (isPreview) null else "从书架移除",
+        onErrorAction = if (viewModel.canRemoveFromShelf) viewModel::removeFromShelf else null,
+        errorActionLabel = if (viewModel.canRemoveFromShelf) "从书架移除" else null,
         modifier = modifier,
     )
 }
@@ -507,9 +514,6 @@ private fun ComicPager(
     val snackbarHostState = remember { SnackbarHostState() }
     val bookmarkRemovalsInFlight = remember { mutableStateSetOf<String>() }
     var bottomControlsHeightPx by remember { mutableIntStateOf(0) }
-    LaunchedEffect(showControls) {
-        if (!showControls) activePanel = null
-    }
     LaunchedEffect(currentPageStateKey) {
         activePanel = null
     }
@@ -525,6 +529,7 @@ private fun ComicPager(
                     snackbarHostState.showSnackbar(
                         message = "已移除书签",
                         actionLabel = "撤销",
+                        duration = SnackbarDuration.Long,
                     )
                 if (result == SnackbarResult.ActionPerformed) {
                     try {
@@ -543,7 +548,7 @@ private fun ComicPager(
         }
     }
 
-    BackHandler(enabled = activePanel != null) {
+    BackHandler(enabled = showControls && activePanel != null) {
         activePanel = null
     }
 
@@ -670,7 +675,11 @@ private fun ComicPager(
                     zoom = zoom?.takeUnless { it.pageFailed },
                     pageDirection = settings.pageDirection,
                     onTurnPage = turnPage,
-                    onToggleControls = onToggleControls,
+                    onToggleControls = {
+                        // Let the outgoing panel slide out intact. A fresh reveal starts on pages.
+                        if (!showControls) activePanel = null
+                        onToggleControls()
+                    },
                 ),
         ) { page ->
             val window = visibleChapterWindow
@@ -739,7 +748,7 @@ private fun ComicPager(
             hostState = snackbarHostState,
             modifier =
                 Modifier.align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                    .readerBarInsets(WindowInsetsSides.Bottom)
                     .padding(
                         bottom =
                             if (bottomControlsHeightPx > 0) bottomControlsHeight + 12.dp else 16.dp
@@ -756,6 +765,7 @@ private fun ComicPager(
                 containerColor = readerPageStatusContainerColor(pageStatusTone),
                 modifier =
                     Modifier.align(readerPageStatusAlignment(settings.pageStatusPosition))
+                        .displayCutoutPadding()
                         .navigationBarsPadding()
                         .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             )
@@ -773,7 +783,17 @@ private fun ComicPager(
             } else {
                 actions.onToggleBookmark?.let { toggle ->
                     {
-                        if (actions.isVolumeActive(currentVolume)) toggle(currentRealPage)
+                        if (actions.isVolumeActive(currentVolume)) {
+                            if (isCurrentPageBookmarked && actions.onRemoveBookmark != null) {
+                                // A thumbnail page belongs to this volume only. Never match a
+                                // same-numbered page in another chapter or an approximate mark.
+                                features.bookmarks.firstOrNull {
+                                    it.available && !it.stale && it.thumbnailPage == currentRealPage
+                                }?.let(::removeBookmark)
+                            } else {
+                                toggle(currentRealPage)
+                            }
+                        }
                     }
                 }
             }
@@ -1001,6 +1021,15 @@ private fun ReaderChapterTransitionPage(
     }
 }
 
+// Reserve the final bar space throughout the slide, including landscape cutouts. The page
+// itself stays edge-to-edge; only controls and messages use these stable insets.
+@Composable
+internal fun Modifier.readerBarInsets(edge: WindowInsetsSides): Modifier =
+    windowInsetsPadding(
+        WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Horizontal + edge)
+    )
+
 /** 顶部工具栏：返回 + 书名。页码信息只在底栏出现，避免重复 */
 @Composable
 private fun ReaderTopBar(
@@ -1025,7 +1054,7 @@ private fun ReaderTopBar(
                     .background(Color.Black.copy(alpha = 0.65f))
                     // Keep gaps between controls out of the pager's hit path.
                     .pointerInput(Unit) {}
-                    .statusBarsPadding()
+                    .readerBarInsets(WindowInsetsSides.Top)
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1200,7 +1229,7 @@ private fun ReaderBottomControls(
                     // This is one shared reader-control surface, not a translucent sheet.
                     .background(Color.Black)
                     .pointerInput(Unit) {}
-                    .navigationBarsPadding()
+                    .readerBarInsets(WindowInsetsSides.Bottom)
                     .onSizeChanged { onHeightChanged(it.height) }
                     .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1224,7 +1253,8 @@ private fun ReaderBottomControls(
                 )
 
                 if (activePanel == null) {
-                    Column {
+                    // Measure the dock and slider before allocating space to the filmstrip.
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
                         // 拖动中的临时值；null = 未在拖动，滑杆跟随真实页码。
                         // 松手才真正跳页：拖动中实时翻页会狂触发图片加载
                         var draggingValue by remember(pageCount, pageDirection, currentPage) {
@@ -1244,7 +1274,7 @@ private fun ReaderBottomControls(
                             accent = accent,
                             isDragging = draggingValue != null,
                             onPageSelected = onPageSelected,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                         )
                         if (pageCount > 1) {
                             ReaderPageSlider(
