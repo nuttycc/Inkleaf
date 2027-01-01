@@ -206,9 +206,9 @@ private fun FavoriteViewer(
 
     pendingDelete?.let { favorite ->
         ConfirmDialog(
-            title = "取消收藏",
-            text = "移除《${favorite.sourceTitle}》第 ${favorite.pageIndex + 1} 页？",
-            confirmLabel = "移除",
+            title = "取消收藏这张图片？",
+            text = "《${favorite.sourceTitle}》第 ${favorite.pageIndex + 1} 页\n\n将删除保存在本机的收藏图片，原书和书签不受影响。",
+            confirmLabel = "取消收藏",
             onConfirm = {
                 pendingDelete = null
                 onDelete(favorite)

@@ -201,7 +201,7 @@ fun HistoryScreen(
             },
             title = { Text("清空全部阅读历史？") },
             text = {
-                Text("本地和在线阅读历史都会被删除，无法撤销。书架、阅读进度和已保存内容不受影响。")
+                DialogBodyText("本地和在线阅读历史都会被删除，无法撤销。书架、阅读进度和已保存内容不受影响。")
             },
             confirmButton = {
                 TextButton(
@@ -233,23 +233,15 @@ fun HistoryScreen(
             append("漫画内容在此次阅读后发生了变化。可以从当前最接近的页面继续，但位置可能不完全一致。")
             pending.locationLabel?.let { append("\n将打开：$it") }
         }
-        AlertDialog(
-            onDismissRequest = { sourceChanged = null },
-            title = { Text("漫画内容已变化") },
-            text = { Text(body) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        sourceChanged = null
-                        onOpenSession(pending.comicId, pending.approximatePage)
-                    }
-                ) {
-                    Text("仍然继续")
-                }
+        ConfirmDialog(
+            title = "漫画内容已变化",
+            text = body,
+            confirmLabel = "打开相近位置",
+            onConfirm = {
+                sourceChanged = null
+                onOpenSession(pending.comicId, pending.approximatePage)
             },
-            dismissButton = {
-                TextButton(onClick = { sourceChanged = null }) { Text("取消") }
-            },
+            onDismiss = { sourceChanged = null },
         )
     }
 }

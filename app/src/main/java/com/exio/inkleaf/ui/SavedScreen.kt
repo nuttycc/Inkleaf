@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -327,25 +326,15 @@ fun SavedScreen(
     }
 
     sourceChanged?.let { resolution ->
-        AlertDialog(
-            onDismissRequest = { sourceChanged = null },
-            title = { Text("源内容已变化") },
-            text = { Text("漫画内容在添加书签后发生了变化。可以尝试打开最接近的页面，但位置可能不完全一致。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        sourceChanged = null
-                        onOpenBookmark(resolution.comicId, resolution.approximateGlobalPage)
-                    }
-                ) {
-                    Text("仍打开")
-                }
+        ConfirmDialog(
+            title = "漫画内容已变化",
+            text = "添加书签后漫画内容已更改，打开的位置可能与原书签不同。",
+            confirmLabel = "打开相近位置",
+            onConfirm = {
+                sourceChanged = null
+                onOpenBookmark(resolution.comicId, resolution.approximateGlobalPage)
             },
-            dismissButton = {
-                TextButton(onClick = { sourceChanged = null }) {
-                    Text("取消")
-                }
-            },
+            onDismiss = { sourceChanged = null },
         )
     }
 }

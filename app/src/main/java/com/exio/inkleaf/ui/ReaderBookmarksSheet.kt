@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -27,7 +26,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -134,27 +132,15 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
     }
 
     pendingStaleSelection?.let { bookmark ->
-        AlertDialog(
-            onDismissRequest = { pendingStaleSelection = null },
-            title = { Text("源内容已变化") },
-            text = {
-                Text("书签添加后章节内容可能已变化，将尝试打开最接近的位置，仍要打开吗？")
+        ConfirmDialog(
+            title = "漫画内容已变化",
+            text = "章节内容可能已更改，打开的位置可能与原书签不同。",
+            confirmLabel = "打开相近位置",
+            onConfirm = {
+                pendingStaleSelection = null
+                onSelect(bookmark)
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingStaleSelection = null
-                        onSelect(bookmark)
-                    }
-                ) {
-                    Text("仍然打开")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingStaleSelection = null }) {
-                    Text("取消")
-                }
-            },
+            onDismiss = { pendingStaleSelection = null },
         )
     }
 }

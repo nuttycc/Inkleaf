@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Edit
@@ -309,7 +311,7 @@ fun SourceDetailScreen(
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
             title = { Text("恢复默认设置") },
-            text = { Text("是否清除此漫画源的所有自定义配置并重置为插件默认状态？") },
+            text = { DialogBodyText("清除「${plugin?.manifest?.name ?: pluginId}」的自定义配置，恢复为默认值？") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -328,7 +330,11 @@ fun SourceDetailScreen(
         AlertDialog(
             onDismissRequest = { showUninstallConfirm = false },
             title = { Text("卸载漫画源") },
-            text = { Text("卸载将移除插件文件、插件配置、Cookie 和日志。阅读历史、书签及已保存记录会保留，但该来源将暂时不可用。") },
+            text = {
+                DialogBodyText(
+                    "卸载「${plugin?.manifest?.name ?: pluginId}」将移除插件文件、配置、Cookie 和日志。阅读历史、书签及已保存记录会保留，但该来源将暂时不可用。"
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -980,9 +986,12 @@ private fun ProtectedSettingEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("编辑：${descriptor.title}") },
+        title = { Text("编辑设置") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
