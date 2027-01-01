@@ -202,7 +202,7 @@ internal fun SourceListScreen(
                             repo.index == null -> "重试加载源仓库"
                             else -> "重试刷新源仓库"
                         },
-                        supporting = repo.fetchedAtMs?.let { "$reason。仍在使用${relativeAge(it)}的目录。" } ?: reason,
+                        supporting = repo.fetchedAtMs?.let { "$reason。仍可查看原目录（${relativeAge(it)}更新）。" } ?: reason,
                         enabled = !busy && !repo.loading,
                         onClick = { if (failedSelection != null) repo.edit(failedSelection) else repo.refresh() },
                     )

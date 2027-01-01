@@ -1,20 +1,20 @@
 package com.exio.inkleaf.ui
 
 import com.exio.inkleaf.plugin.PluginDownloadException
+import com.exio.inkleaf.plugin.PluginErrorCode
 import com.exio.inkleaf.plugin.PluginInstallErrorCode
 import com.exio.inkleaf.plugin.PluginInstallException
 import com.exio.inkleaf.plugin.PluginInstallResult
 import com.exio.inkleaf.plugin.PluginInstallStatus
+import com.exio.inkleaf.plugin.PluginIssueCode
+import com.exio.inkleaf.plugin.PluginRpcException
+import com.exio.inkleaf.plugin.PluginRpcProtocolException
 import com.exio.inkleaf.plugin.PluginRuntimeUnavailableException
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
-/**
- * How one source install names itself. The device list only ever updates a source it already has,
- * while the repository can install one for the first time, so the same outcome reads differently
- * per screen.
- */
+/** Wording follows the requested operation, independent of which list started it. */
 internal enum class SourceInstallVerb(val pastText: String, val failureText: String, val working: String) {
     Install("已安装", "安装失败", "安装中"),
     Update("已更新", "更新失败", "更新中"),
@@ -34,32 +34,26 @@ internal fun sourceInstallMessage(
     sourceName: String? = null,
 ): SourceInstallMessage {
     val name = sourceName ?: outcome.validation?.packageContent?.manifest?.name ?: "漫画源"
-    return when (outcome.status) {
-        PluginInstallStatus.INSTALLED,
-        PluginInstallStatus.ALREADY_INSTALLED ->
-            if (outcome.activatable) {
-                SourceInstallMessage(
-                    text = "${verb.pastText} $name",
-                    isError = false,
-                    openPluginId = outcome.pluginId,
-                )
-            } else {
-                SourceInstallMessage(
-                    text = "$name 已安装但未激活：${outcome.failureReason()}",
-                    isError = true,
-                    openPluginId = outcome.pluginId,
-                )
-            }
-        PluginInstallStatus.REJECTED ->
-            SourceInstallMessage(
-                text = "$name ${verb.failureText}：${outcome.failureReason()}",
-                isError = true,
-                openPluginId = null,
-            )
+    val reason = outcome.failureReason()
+    val rejected = outcome.status == PluginInstallStatus.REJECTED
+    val text = when {
+        reason == null -> "${verb.pastText} $name"
+        rejected -> "$name ${verb.failureText}：$reason"
+        verb == SourceInstallVerb.Update -> "$name 新版未激活：$reason"
+        else -> "$name 已安装但未激活：$reason"
     }
+    return SourceInstallMessage(text, isError = reason != null, openPluginId = if (rejected) null else outcome.pluginId)
 }
 
 internal fun PluginInstallResult.failureReason(): String? = when {
+    errorCode == PluginInstallErrorCode.VALIDATION_FAILED -> when (validation?.errors?.firstOrNull()?.code) {
+        PluginIssueCode.INVALID_ARCHIVE -> "无法打开压缩包，请重新下载安装包"
+        PluginIssueCode.MISSING_MANIFEST, PluginIssueCode.MISSING_ENTRY -> "安装包缺少必要文件，请换用完整的安装包"
+        PluginIssueCode.UNSUPPORTED_MANIFEST_VERSION -> "不支持此安装包格式，请换用兼容版本"
+        PluginIssueCode.MISSING_REQUIRED_CAPABILITY -> "缺少必要的漫画源功能，请换用其他版本"
+        PluginIssueCode.INVALID_VERSION, PluginIssueCode.INVALID_API_VERSION -> "版本信息无效，请换用其他版本"
+        else -> errorCode.installReason()
+    }
     status == PluginInstallStatus.REJECTED -> errorCode.installReason()
     !activatable -> PluginInstallErrorCode.INCOMPATIBLE_VERSION.installReason()
     else -> null
@@ -79,6 +73,13 @@ private fun PluginInstallErrorCode?.installReason(): String = when (this) {
 /** Only user-facing reasons can be saved in the update report. Never persist raw exceptions. */
 internal fun Throwable.sourceFailureReason(): String = when (this) {
     is PluginRuntimeUnavailableException -> "运行环境无法启动，请重启 Inkleaf 后重试"
+    is PluginRpcException -> when (error.code) {
+        PluginErrorCode.TIMEOUT -> "漫画源启动超时，请重试"
+        PluginErrorCode.QUOTA_EXCEEDED -> "漫画源超出运行限制，请换用其他版本"
+        PluginErrorCode.PLUGIN_PROTOCOL -> "漫画源响应格式错误，请换用兼容版本"
+        else -> "漫画源启动失败，请重试或换用其他版本"
+    }
+    is PluginRpcProtocolException -> "无法读取漫画源响应，请换用兼容版本"
     is PluginInstallException -> code.installReason()
     is PluginDownloadException -> message ?: "下载失败"
     is SocketTimeoutException -> "连接超时，请稍后重试"

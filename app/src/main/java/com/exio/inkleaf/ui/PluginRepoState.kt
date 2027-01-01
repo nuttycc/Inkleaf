@@ -87,7 +87,8 @@ internal class PluginRepoState(app: Application) : AndroidViewModel(app) {
                     cache = saved.cache
                     restored = true
                 }
-                if (!force && !(cache?.let(repository::isCacheExpired) ?: needCatalog)) return@launch
+                val shouldFetch = force || (cache?.let(repository::isCacheExpired) ?: needCatalog)
+                if (!shouldFetch) return@launch
                 failedSelection = null
                 if (selection == null) failure = null
                 val target = selection ?: url

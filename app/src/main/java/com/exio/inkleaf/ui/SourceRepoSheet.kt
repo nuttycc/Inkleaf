@@ -68,6 +68,7 @@ internal fun SourceRepoSheetContent(
                     Text(
                         when {
                             repo.changing || (sameAddress && repo.loading) -> "加载中…"
+                            sameAddress && repo.index == null -> "加载目录"
                             sameAddress -> "刷新"
                             else -> "使用此仓库"
                         }
