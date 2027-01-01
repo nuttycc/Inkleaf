@@ -2,6 +2,7 @@ package com.exio.inkleaf.plugin
 
 import android.content.Context
 import com.exio.inkleaf.diagnostics.LocalDiagnostics
+import com.exio.inkleaf.diagnostics.runBestEffort
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -276,7 +277,9 @@ class PluginRuntimeManager(
         removeLocked(id)
         val code = runtime.failure?.error?.code
         if (code != PluginErrorCode.CANCELLED && code != PluginErrorCode.HOST_UNAVAILABLE) {
-            runCatching { store.recordFatalFailure(id, expectedVersion = runtime.version) }
+            runBestEffort("Recording fatal plugin failure") {
+                store.recordFatalFailure(id, expectedVersion = runtime.version)
+            }
         }
     }
 

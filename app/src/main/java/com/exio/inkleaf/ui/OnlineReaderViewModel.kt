@@ -24,6 +24,7 @@ import com.exio.inkleaf.data.OnlinePageLocation
 import com.exio.inkleaf.data.ReadingSessionEndReason
 import com.exio.inkleaf.data.galleryDisplayName
 import com.exio.inkleaf.data.saveImageBytesToGallery
+import com.exio.inkleaf.diagnostics.runBestEffort
 import com.exio.inkleaf.plugin.ChapterSummary
 import com.exio.inkleaf.plugin.OnlineAvailability
 import com.exio.inkleaf.plugin.OnlineChapterRevalidation
@@ -166,7 +167,9 @@ internal class OnlineReaderViewModel(
             pageAt = { locationForOrNull(currentPage) },
             onRecord = { record ->
                 applicationScope.launch {
-                    runCatching { repository.recordReadingSession(record) }
+                    runBestEffort("Saving online reading history") {
+                        repository.recordReadingSession(record)
+                    }
                 }
             },
         )
@@ -1327,7 +1330,9 @@ internal class OnlineReaderViewModel(
         applicationScope.launch {
             queuedJob?.join()
             if (finalLocation != null) {
-                runCatching { persistPositionOnIo(finalLocation) }
+                runBestEffort("Saving final online reading progress") {
+                    persistPositionOnIo(finalLocation)
+                }
             }
         }
     }

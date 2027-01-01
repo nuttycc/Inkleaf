@@ -27,7 +27,7 @@ internal object LocalDiagnostics {
         scope = applicationScope
         history = DiagnosticHistory(File(context.noBackupFilesDir, "diagnostics"))
         Timber.plant(logTree)
-        scope.launch { runCatching { history.records() }.getOrNull() }
+        scope.launch { runBestEffort("Pruning diagnostic history") { history.records() } }
         trail.add("App started")
     }
 
@@ -55,13 +55,17 @@ internal object LocalDiagnostics {
 
     fun recordError(detail: String): String {
         val text = errorSnapshot(detail)
-        scope.launch { runCatching { history.save(text) }.getOrNull() }
+        scope.launch { runBestEffort("Saving error report") { history.save(text) } }
         return text
     }
 
     // The process may terminate as soon as the previous exception handler runs.
     fun recordCrash(error: Throwable) {
-        runCatching { history.save(errorSnapshot("Crash: ${error.stackTraceToString()}")) }.getOrNull()
+        try {
+            history.save(errorSnapshot("Crash: ${error.stackTraceToString()}"))
+        } catch (_: Throwable) {
+            // Even an out-of-memory failure here must not replace the original crash.
+        }
     }
 
     suspend fun report(description: String, record: File?, compact: Boolean = false): DiagnosticReport =

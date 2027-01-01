@@ -33,6 +33,7 @@ import com.exio.inkleaf.data.db.FavoritePageEntity
 import com.exio.inkleaf.data.galleryDisplayName
 import com.exio.inkleaf.data.lastReadPdfChapter
 import com.exio.inkleaf.data.saveImageBytesToGallery
+import com.exio.inkleaf.diagnostics.runBestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -569,7 +570,7 @@ class ReaderViewModel(
         val queuedJob = progressWriteQueue.close()
         applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
             queuedJob?.join()
-            runCatching {
+            runBestEffort("Saving final local reading progress") {
                 repo.saveProgress(comicId, sourceType, latest)
             }
         }

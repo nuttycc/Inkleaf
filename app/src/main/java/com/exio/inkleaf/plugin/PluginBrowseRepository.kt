@@ -1,5 +1,6 @@
 package com.exio.inkleaf.plugin
 
+import com.exio.inkleaf.diagnostics.runBestEffort
 import com.exio.inkleaf.replaceFileAtomically
 import java.io.File
 import java.io.IOException
@@ -188,7 +189,7 @@ class PluginBrowseRepository(
 
     private fun writeInternal(key: PluginBrowseCacheKey, snapshot: PluginBrowseCacheSnapshot) {
         synchronized(memoryLock) { memory[key] = snapshot }
-        runCatching {
+        runBestEffort("Writing plugin browse cache") {
             if (!cacheDirectory.mkdirs() && !cacheDirectory.isDirectory) {
                 throw IOException("Unable to create plugin browse cache directory")
             }
