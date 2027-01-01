@@ -109,10 +109,11 @@
 | 隐 | `ImportSourceScreens`、`SourceInstallCoordinator` | 文件/地址/索引选择 → 单操作占用 → 下载或复制 → 安装结果 → 刷新；批量更新逐项汇总，失败释放占用。 |
 | 混 | `PluginPackageStore.installLocked`、`PluginPackageValidator` | 校验 → 解包暂存 → 发布版本并写状态 / 拒绝或回滚 → 清理旧版本。同版本冲突、重复安装和降级分开处理。 |
 | 混 | `PluginManager`、`PluginHealth` | 激活/停用、运行异常、存储损坏、恢复与卸载。检查已安装版本、活动版本、健康度；派生缓存和在线内容可用性也要同步。 |
-| 混 | `PluginRuntimeManager`、`RuntimeAcquireStep` | 取得或复用运行时 → 有空位 / 淘汰空闲实例 / 等待释放或超时 → 调用、释放。释放版本避免错过唤醒。 |
-| 隐 | `AndroidJavaScriptPluginRuntime`、`PluginBootstrap` | 沙箱 → 隔离实例、消息端口和就绪握手 → 可调用 → 终止、重载、沙箱死亡或关闭。旧实例回调需与当前实例区分。 |
-| 混 | `PluginRpc`、`PluginRpcMessage` | 等待 ready → 请求 ID 与待答调用配对 → 返回、异常、超时、取消或断连时批量失败；反向宿主请求有独立响应路径。 |
-| 隐 | `PluginHostSession`、`PluginHostApi` | 发起宿主请求 → 跟踪在途网络调用、正文句柄和配额 → 读取、淘汰、取消或关闭。Cookie 过期、持久化、清空和 KV 命名空间另有生命周期。 |
+| 混 | `PluginRuntimeManager.acquire`、`withRuntime` | 每个书源一次只执行 1 个顶层 RPC，排队时取消只移除等待者。最多 3 个活跃实例；满员时淘汰最久未用的空闲实例，全部忙碌则等待释放或超时。预留后在锁外启动和预热。 |
+| 隐 | `KiteJsPluginRuntime`、`PluginPipes` | 按连接绑定独立隔离进程 → Binder 交接管道 → 发送引导代码和脚本 → 等待 `ready`。断连或死亡时只回收该连接，后续调用新建实例，不重放原请求。 |
+| 隐 | `PluginRuntimeService`、`PluginBootstrap` | 在专用线程创建引擎 → 执行 `main.js`、校验注册 → 分发请求与 Host 回包。每次进入 JS 都清空可运行的微任务；顶层 Promise 已结算且无待答 Host 调用时才能发出完成帧。期限覆盖整次调用。 |
+| 混 | `PluginRpcClient`、`PluginRpcMessage` | 请求 ID 配对 → 返回或报错。执行中取消先通知 `AbortSignal` 并取消 Host 任务，保留 `http.close`；等待 JS 完成及 Host 任务退出。500 ms 内无法确认、超时或强制中断均回收实例。 |
+| 隐 | `PluginHostSession`、`PluginHostApi` | 主进程按连接确定书源并校验 Host 方法；HTTP 每源 4 路、全局 8 路。跟踪 OkHttp 回调、正文句柄和配额，分块读取、淘汰或关闭；连接关闭后阻止迟到的 Cookie 与 KV 写入。 |
 | 隐 | `PluginNetworkPolicy`、`DohFallbackDns` | 路由与域名校验 → 系统解析、后备解析或失败；请求取消和网络变化影响重试。各路径均保留地址访问约束。 |
 | 隐 | `PluginDescribeCache`、`PluginBrowseRepository` | 内存/磁盘命中 → 过期刷新、按键串行发布或清除。源代次和首屏修订号制约迟到写入。 |
 | 隐 | `SourceDetailViewModel.load/describe/launchOperation` | 载入源 → 读取设置与动作、观察账号 → 部分失败重试；切源取消旧任务。保存、动作、重置、恢复和卸载受忙碌状态约束。 |

@@ -90,7 +90,8 @@
 
 ### UI-015 · 已安装但未激活的源缺少恢复入口｜P1 · 反馈与导航
 
-- **路径与证据**：旧版从仓库安装再漫画后包已写入、激活失败，详情再报 `Plugin has no active version`。`sourcesAfterInstall.png`、`zaimanhuaInactive.png`、`oldDeviceList.png`；`oldRepoEmpty.png` 实为已加载 6 源、其中 2 源未激活。设备 Android System WebView `130.0.6723.108` 缺 `JS_FEATURE_MESSAGE_PORTS`；`PluginRuntime` 在源脚本执行前检查，不据此推定最低支持版本。
+- **路径与证据**：旧版从仓库安装再漫画后包已写入、激活失败，详情再报 `Plugin has no active version`。`sourcesAfterInstall.png`、`zaimanhuaInactive.png`、`oldDeviceList.png`；`oldRepoEmpty.png` 实为已加载 6 源、其中 2 源未激活。设备 Android System WebView `130.0.6723.108` 缺 `JS_FEATURE_MESSAGE_PORTS`，旧引擎在执行源脚本前检查失败。
+- **迁移后待复核**：`9c45e72`、`d38df97`。插件改用独立进程中的 KiteJS，安装和详情不再提示更新 WebView。保留原设备的 WebView 版本，重新安装或导入未激活的同版本包，确认激活、浏览和阅读；另查隔离服务不可用时的失败提示及批量更新汇总。
 - **复核与验收**：`6ef6470`、`19565a0`、`dec7550`、`2c8531b`。`SourceDetailViewModel` 跳过未激活源的设置及账号请求；发现、账号区分无源、不可用和加载失败，可进管理。已安装行进详情，仓库有条目时单独重新安装；本地包可重新导入。对照无账号能力、部分读取失败、运行异常和正常源。兼容环境下重启并重装同包后再验浏览、联机阅读和登录。
 
 ### UI-016 · 更新回退后无法再试，批量结果混淆｜P1 · 恢复
