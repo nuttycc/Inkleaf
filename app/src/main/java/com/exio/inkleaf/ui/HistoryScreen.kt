@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,20 +53,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.exio.inkleaf.R
-import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -155,9 +146,9 @@ fun HistoryScreen(
                                 DropdownMenu(
                                     expanded = menuOpen,
                                     onDismissRequest = { menuOpen = false },
-                                    ) {
+                                ) {
                                     DropdownMenuItem(
-                                        text = { Text("清空历史") },
+                                        text = { Text("清空全部历史") },
                                         onClick = {
                                             menuOpen = false
                                             showClearConfirm = true
@@ -192,6 +183,7 @@ fun HistoryScreen(
                     onlineCount = timelineState.onlineCount,
                     onlineState = timelineState.onlineState,
                     onRetryOnline = viewModel::retryOnlineHistory,
+                    onShowAll = { viewModel.selectSource(HistorySourceFilter.ALL) },
                 )
             else -> {
                 Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
@@ -225,9 +217,9 @@ fun HistoryScreen(
             onDismissRequest = {
                 if (!clearInProgress) showClearConfirm = false
             },
-            title = { Text("清空阅读历史？") },
+            title = { Text("清空全部阅读历史？") },
             text = {
-                Text("所有阅读会话记录都会被删除，且无法撤销。" + "书架、阅读进度和已保存内容不会受到影响。")
+                Text("本地和在线阅读历史都会被删除，无法撤销。书架、阅读进度和已保存内容不受影响。")
             },
             confirmButton = {
                 TextButton(
@@ -367,9 +359,9 @@ private fun OnlineHistorySessionRow(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        OnlineHistoryCover(session = session, unavailable = unavailable)
+        ComicCover(session.cover, historyCoverModifier(unavailable))
         Column(
-            modifier = Modifier.weight(1f).alpha(if (unavailable) 0.8f else 1f),
+            modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
@@ -413,41 +405,11 @@ private fun OnlineHistorySessionRow(
     }
 }
 
-@Composable
-private fun OnlineHistoryCover(
-    session: OnlineHistorySessionUi,
-    unavailable: Boolean,
-) {
-    val context = LocalContext.current
-    val request =
-        remember(session.cover) {
-            session.cover?.toImageRequest(context)
-        }
-    Box(
-        modifier =
-            Modifier.width(56.dp)
-                .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(6.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .alpha(if (unavailable) 0.55f else 1f),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (request != null) {
-            AsyncImage(
-                model = request,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(
-                painter = painterResource(R.drawable.ic_image),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
+private fun historyCoverModifier(unavailable: Boolean): Modifier =
+    Modifier.width(56.dp)
+        .aspectRatio(2f / 3f)
+        .clip(RoundedCornerShape(6.dp))
+        .alpha(if (unavailable) 0.55f else 1f)
 
 @Composable
 private fun HistoryDateHeader(label: String) {
@@ -470,35 +432,18 @@ private fun HistorySessionRow(
     onDelete: () -> Unit,
 ) {
     val unavailable = !session.contentAvailable
-    val rowDescription = buildString {
-        append(session.title)
-        append("，")
-        append(session.endLocationLabel)
-        if (unavailable) append("，内容不可用")
-    }
     var menuOpen by remember { mutableStateOf(false) }
     Row(
         modifier =
             Modifier.fillMaxWidth()
-                .then(
-                    if (unavailable) {
-                        Modifier.semantics { contentDescription = rowDescription }
-                    } else {
-                        Modifier.clickable(enabled = !resolving, onClick = onOpen).semantics {
-                            contentDescription = rowDescription
-                        }
-                    }
-                )
+                .clickable(enabled = !unavailable && !resolving, onClick = onOpen)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        HistoryCover(
-            coverPath = session.coverPath,
-            unavailable = unavailable,
-        )
+        LocalComicCover(session.coverPath, historyCoverModifier(unavailable))
         Column(
-            modifier = Modifier.weight(1f).alpha(if (unavailable) 0.8f else 1f),
+            modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
@@ -556,38 +501,6 @@ private fun HistorySessionRow(
 }
 
 @Composable
-private fun HistoryCover(
-    coverPath: String?,
-    unavailable: Boolean,
-) {
-    val shape = RoundedCornerShape(6.dp)
-    Box(
-        modifier =
-            Modifier.width(56.dp)
-                .aspectRatio(2f / 3f)
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .alpha(if (unavailable) 0.55f else 1f),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (!coverPath.isNullOrBlank() && File(coverPath).isFile) {
-            AsyncImage(
-                model = File(coverPath),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(
-                painter = painterResource(R.drawable.ic_image),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
 private fun HistoryEmpty(
     modifier: Modifier = Modifier,
     selectedSource: HistorySourceFilter,
@@ -595,6 +508,7 @@ private fun HistoryEmpty(
     onlineCount: Int,
     onlineState: OnlineHistoryLoadState,
     onRetryOnline: () -> Unit,
+    onShowAll: () -> Unit,
 ) {
     val onlineFailed =
         selectedSource != HistorySourceFilter.LOCAL && onlineState is OnlineHistoryLoadState.Failed
@@ -605,47 +519,21 @@ private fun HistoryEmpty(
             selectedSource == HistorySourceFilter.ONLINE && localCount > 0 -> "没有在线阅读历史"
             else -> "还没有阅读历史"
         }
-    val supporting =
-        when {
-            onlineFailed && localCount > 0 -> "本地历史仍然保留，可切换到“本地”查看。"
-            onlineFailed -> "在线历史暂时无法读取，请稍后重试。"
-            selectedSource == HistorySourceFilter.LOCAL && onlineCount > 0 ->
-                "当前只有在线阅读历史，切换到“全部”查看。"
-            selectedSource == HistorySourceFilter.ONLINE && localCount > 0 ->
-                "当前只有本地阅读历史，切换到“全部”查看。"
-            else -> "在书架打开漫画阅读后，记录会出现在这里。"
-        }
-    Column(
-        modifier = modifier.padding(32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_history),
-            contentDescription = null,
-            modifier = Modifier.size(48.dp),
-            tint =
-                if (onlineFailed) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = supporting,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        if (onlineFailed) {
-            Spacer(Modifier.height(16.dp))
-            FilledTonalButton(onClick = onRetryOnline) { Text("重试") }
-        }
-    }
+    val filtered = selectedSource != HistorySourceFilter.ALL && (localCount > 0 || onlineCount > 0)
+    LibraryEmptyState(
+        icon = R.drawable.ic_history,
+        title = title,
+        modifier = modifier,
+        supporting = if (!onlineFailed && !filtered) "读过的漫画会出现在这里。" else null,
+        error = onlineFailed,
+        actions =
+            if (onlineFailed || filtered) {
+                {
+                    if (onlineFailed) FilledTonalButton(onClick = onRetryOnline) { Text("重试") }
+                    if (filtered) TextButton(onClick = onShowAll) { Text("查看全部历史") }
+                }
+            } else null,
+    )
 }
 
 @Composable

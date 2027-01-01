@@ -427,10 +427,11 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 private fun OnlineComicRecord.toOnlineHistorySessions(): List<OnlineHistorySessionUi> =
     readingSessions.map { session ->
         val end = session.end
+        val title = session.titleSnapshot.ifBlank { titleSnapshot() }
         OnlineHistorySessionUi(
             key = "online:${key.pluginId}:${key.sourceId}:${session.sessionId}",
-            title = session.titleSnapshot.ifBlank { titleSnapshot() },
-            endLocationLabel = "${chapterTitle(end)} · 第 ${end.pageIndex + 1} 页",
+            title = title,
+            endLocationLabel = formatEndLocation(chapterTitle(end), end.pageIndex, title),
             timeRangeLabel =
                 formatTimeRange(session.startedAtMs, session.endedAtMs, session.timeZoneId),
             durationLabel = formatDuration(session.activeReadingMillis),
@@ -510,7 +511,7 @@ private fun HistoryRowProjection.toUi(): HistorySessionUi {
         id = id,
         title = title,
         coverPath = coverPath.takeIf { available },
-        endLocationLabel = formatEndLocation(endChapterTitle, endPageIndex),
+        endLocationLabel = formatEndLocation(endChapterTitle, endPageIndex, title),
         timeRangeLabel = formatTimeRange(startedAt, endedAt, timeZoneId),
         durationLabel = formatDuration(activeReadingMillis),
         comicId = comicId.takeIf { available },
@@ -524,9 +525,10 @@ private fun HistoryRowProjection.toUi(): HistorySessionUi {
     )
 }
 
-private fun formatEndLocation(chapterTitle: String, pageIndex: Int): String {
+private fun formatEndLocation(chapterTitle: String, pageIndex: Int, bookTitle: String? = null): String {
     val page = "第 ${pageIndex + 1} 页"
-    return chapterTitle.takeIf(String::isNotBlank)?.let { "$it · $page" } ?: page
+    val chapter = chapterTitle.trim()
+    return if (chapter.isEmpty() || chapter == bookTitle?.trim()) page else "$chapter · $page"
 }
 
 private fun formatTimeRange(startedAt: Long, endedAt: Long, zoneId: String): String {
