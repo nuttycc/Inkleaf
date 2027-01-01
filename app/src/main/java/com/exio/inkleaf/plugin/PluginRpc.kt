@@ -1,7 +1,6 @@
 package com.exio.inkleaf.plugin
 
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -10,12 +9,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -65,7 +67,7 @@ class PluginRpcException(
     cause: Throwable? = null,
 ) : Exception(error.message, cause)
 
-/** JSON codec for the small, versioned MessagePort protocol. */
+/** JSON codec shared by the plugin and its Host. */
 class PluginRpcCodec(
     private val maxMessageBytes: Int = PluginRuntimePolicy.MAX_MESSAGE_BYTES,
     private val json: Json = defaultJson,
@@ -224,44 +226,42 @@ class PluginRpcCodec(
 
 fun interface PluginRpcTransport {
     fun send(message: String)
+
+    fun sendRequest(message: String, timeoutMs: Long) = send(message)
 }
 
 fun interface PluginRpcHostHandler {
     suspend fun handle(method: String, params: JsonElement): JsonElement
+
+    fun clearCancelledBodies() {}
 }
 
-/**
- * Pending-request state machine shared by the Android transport and JVM tests. It never retries a
- * request implicitly; a timeout or transport failure completes only that request.
- */
+/** One top-level call owns all Host work on this connection until both sides are idle. */
 class PluginRpcClient(
     private val transport: PluginRpcTransport,
     private val hostHandler: PluginRpcHostHandler? = null,
     private val codec: PluginRpcCodec = PluginRpcCodec(),
     private val maxPending: Int = PluginRuntimePolicy.MAX_PENDING_RPC,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-    private val onCallerCancellation: () -> Unit = {},
+    private val onFailure: (PluginRpcException) -> Unit = {},
 ) : AutoCloseable {
+    private class Invocation(val id: String) {
+        val result = CompletableDeferred<PluginRpcMessage.Response>()
+        var cancelling = false
+    }
+
+    private class HostWork(val method: String, val job: Job)
+
     private val idCounter = AtomicLong(0L)
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
-    private val hostRequests = ConcurrentHashMap<String, Job>()
+    private var active: Invocation? = null
+    private val hostRequests = mutableMapOf<String, HostWork>()
     private val ready = CompletableDeferred<Unit>()
     private val stateLock = Any()
     private val closed = AtomicBoolean(false)
 
     suspend fun awaitReady(timeoutMs: Long = PluginRuntimePolicy.LIGHT_DEADLINE_MS) {
-        try {
-            withTimeout(timeoutMs) { ready.await() }
-        } catch (error: TimeoutCancellationException) {
-            throw PluginRpcException(
-                PluginRpcError(
-                    PluginErrorCode.TIMEOUT,
-                    "Plugin bootstrap timed out",
-                    retryable = true,
-                ),
-                error,
-            )
-        }
+        withTimeoutOrNull(timeoutMs) { ready.await() }
+            ?: throw PluginRpcException(PluginRpcError(PluginErrorCode.TIMEOUT, "Plugin bootstrap timed out", true))
     }
 
     suspend fun call(
@@ -269,53 +269,56 @@ class PluginRpcClient(
         params: JsonElement = JsonObject(emptyMap()),
         timeoutMs: Long = PluginRuntimePolicy.NORMAL_DEADLINE_MS,
     ): JsonElement {
-        val requestId = nextRequestId()
-        val deferred = CompletableDeferred<JsonElement>()
+        currentCoroutineContext().ensureActive()
+        val call = Invocation(nextRequestId())
+        val encoded = codec.encode(PluginRpcMessage.Request(call.id, method, params))
+        val limit = timeoutMs.coerceIn(1L, PluginRuntimePolicy.HARD_DEADLINE_MS)
         synchronized(stateLock) {
             ensureOpen()
-            if (pending.size >= maxPending) {
-                throw PluginRpcException(
-                    PluginRpcError(
-                        PluginErrorCode.QUOTA_EXCEEDED,
-                        "Plugin pending RPC limit reached",
-                    )
-                )
-            }
-            pending[requestId] = deferred
+            check(active == null) { "Concurrent top-level plugin calls" }
+            active = call
         }
         try {
-            send(PluginRpcMessage.Request(requestId, method, params))
-        } catch (error: PluginRpcException) {
-            pending.remove(requestId, deferred)
-            deferred.completeExceptionally(error)
-            throw error
-        }
-        val timeoutJob = scope.launch {
-            delay(timeoutMs.coerceAtMost(PluginRuntimePolicy.HARD_DEADLINE_MS))
-            if (pending.remove(requestId, deferred)) {
-                runCatching { send(PluginRpcMessage.Cancel(requestId)) }
-                deferred.completeExceptionally(
-                    PluginRpcException(
-                        PluginRpcError(
-                            PluginErrorCode.TIMEOUT,
-                            "Plugin call exceeded its deadline",
-                            retryable = true,
-                        )
-                    )
-                )
+            try {
+                transport.sendRequest(encoded, limit)
+            } catch (error: Throwable) {
+                throw mapTransportError(error).also(::failAll)
             }
-        }
-        try {
-            return deferred.await()
+            val response = withTimeoutOrNull(limit) { awaitIdle(call) }
+                ?: throw PluginRpcException(
+                    PluginRpcError(PluginErrorCode.TIMEOUT, "Plugin call exceeded its deadline", true)
+                ).also(::failAll)
+            response.error?.let { throw PluginRpcException(it) }
+            return response.result ?: JsonNull
         } catch (error: CancellationException) {
-            onCallerCancellation()
+            withContext(NonCancellable) { cancelAndDrain(call) }
             throw error
         } finally {
-            timeoutJob.cancel()
-            if (pending.remove(requestId, deferred)) {
-                runCatching { send(PluginRpcMessage.Cancel(requestId)) }
-                deferred.cancel()
-            }
+            synchronized(stateLock) { active = null }
+        }
+    }
+
+    private suspend fun awaitIdle(call: Invocation): PluginRpcMessage.Response {
+        val response = call.result.await()
+        // The service sends the response only after the JS turn and its microtasks have drained.
+        synchronized(stateLock) { hostRequests.values.map { it.job } }.joinAll()
+        return response
+    }
+
+    private suspend fun cancelAndDrain(call: Invocation) {
+        val jobs = synchronized(stateLock) {
+            call.cancelling = true
+            hostRequests.values.filter { it.method != "http.close" }.map { it.job }
+        }
+        val drained = runCatching {
+            if (!call.result.isCompleted) send(PluginRpcMessage.Cancel(call.id))
+            jobs.forEach { it.cancel() }
+            withTimeoutOrNull(PluginRuntimePolicy.CANCEL_GRACE_MS) { awaitIdle(call) }
+        }.getOrNull()
+        if (drained == null) {
+            failAll(PluginRpcException(PluginRpcError(PluginErrorCode.CANCELLED, "Plugin did not stop")))
+        } else {
+            hostHandler?.clearCancelledBodies()
         }
     }
 
@@ -340,12 +343,8 @@ class PluginRpcClient(
             PluginRpcMessage.Ready -> if (!closed.get()) ready.complete(Unit)
             is PluginRpcMessage.Response -> {
                 if (message.hostResponse) return
-                val deferred = pending.remove(message.requestId) ?: return
-                if (message.error != null) {
-                    deferred.completeExceptionally(PluginRpcException(message.error))
-                } else {
-                    deferred.complete(message.result ?: JsonNull)
-                }
+                val call = synchronized(stateLock) { active } ?: return
+                if (message.requestId == call.id) call.result.complete(message)
             }
             is PluginRpcMessage.HostRequest -> handleHostRequest(message)
             is PluginRpcMessage.Request -> {
@@ -359,25 +358,17 @@ class PluginRpcClient(
                 )
             }
             is PluginRpcMessage.Cancel -> {
-                synchronized(stateLock) { hostRequests.remove(message.requestId) }?.cancel()
+                synchronized(stateLock) { hostRequests[message.requestId] }?.job?.cancel()
             }
         }
     }
 
     fun failAll(error: PluginRpcException) {
         if (!closed.compareAndSet(false, true)) return
-        val pendingCalls: List<CompletableDeferred<JsonElement>>
-        val hostJobs: List<Job>
-        synchronized(stateLock) {
-            pendingCalls = pending.values.toList()
-            pending.clear()
-            hostJobs = hostRequests.values.toList()
-            hostRequests.clear()
-        }
-        pendingCalls.forEach { it.completeExceptionally(error) }
-        hostJobs.forEach { it.cancel() }
+        synchronized(stateLock) { active }?.result?.completeExceptionally(error)
         ready.completeExceptionally(error)
         scope.cancel()
+        onFailure(error)
     }
 
     override fun close() {
@@ -386,7 +377,6 @@ class PluginRpcClient(
                 PluginRpcError(PluginErrorCode.RUNTIME_TERMINATED, "Plugin runtime was closed")
             )
         )
-        scope.cancel()
     }
 
     private fun handleHostRequest(message: PluginRpcMessage.HostRequest) {
@@ -402,14 +392,13 @@ class PluginRpcClient(
             scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val result = handler.handle(message.method, message.params)
+                    currentCoroutineContext().ensureActive()
                     send(PluginRpcMessage.Response(message.requestId, result, hostResponse = true))
                 } catch (error: PluginRpcException) {
                     if (!closed.get()) sendHostError(message.requestId, error.error)
                 } catch (error: CancellationException) {
-                    sendHostError(
-                        message.requestId,
-                        PluginRpcError(PluginErrorCode.CANCELLED, "Host call cancelled", true),
-                    )
+                    // The JS abort listener already rejected the Promise and removed its id.
+                    throw error
                 } catch (error: Throwable) {
                     sendHostError(
                         message.requestId,
@@ -419,8 +408,6 @@ class PluginRpcClient(
                             true,
                         ),
                     )
-                } finally {
-                    synchronized(stateLock) { hostRequests.remove(message.requestId) }
                 }
             }
         var rejection: PluginRpcError? = null
@@ -432,6 +419,10 @@ class PluginRpcClient(
                             PluginErrorCode.RUNTIME_TERMINATED,
                             "Plugin runtime was closed",
                         )
+                active?.cancelling == true && message.method != "http.close" ->
+                    rejection = PluginRpcError(PluginErrorCode.CANCELLED, "Plugin call cancelled")
+                active == null || active?.result?.isCompleted == true ->
+                    rejection = PluginRpcError(PluginErrorCode.PLUGIN_PROTOCOL, "No active plugin call")
                 hostRequests.size >= maxPending ->
                     rejection =
                         PluginRpcError(
@@ -441,13 +432,15 @@ class PluginRpcClient(
                 hostRequests.containsKey(message.requestId) ->
                     rejection =
                         PluginRpcError(PluginErrorCode.PLUGIN_PROTOCOL, "Duplicate host request id")
-                else -> hostRequests[message.requestId] = job
+                else -> hostRequests[message.requestId] = HostWork(message.method, job)
             }
         }
         if (rejection != null) {
             job.cancel()
             sendHostError(message.requestId, requireNotNull(rejection))
         } else {
+            // Includes lazy jobs cancelled before their coroutine body ever runs.
+            job.invokeOnCompletion { synchronized(stateLock) { hostRequests.remove(message.requestId) } }
             job.start()
         }
     }

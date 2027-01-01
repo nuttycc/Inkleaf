@@ -11,12 +11,12 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -316,68 +316,50 @@ class PluginHostSession(
         }
     }
 
-    private suspend fun executeHttp(factory: Call.Factory, request: Request): PluginHttpResponse =
-        suspendCancellableCoroutine { continuation ->
-            val call = factory.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            try {
-                call.enqueue(
-                    object : Callback {
-                        override fun onFailure(call: Call, e: IOException) {
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(
-                                    PluginRpcException(
-                                        PluginRpcError(
-                                            PluginErrorCode.NETWORK,
-                                            e.message ?: "HTTP request failed",
-                                            retryable = true,
-                                        ),
-                                        e,
-                                    )
-                                )
-                            }
-                        }
+    private suspend fun executeHttp(factory: Call.Factory, request: Request): PluginHttpResponse {
+        val call = factory.newCall(request)
+        val result = CompletableDeferred<PluginHttpResponse>()
+        val callback = object : Callback {
+            override fun onFailure(call: Call, e: IOException) = fail(e)
 
-                        override fun onResponse(call: Call, response: Response) {
-                            try {
-                                val result = response.use { readResponse(it) }
-                                if (continuation.isActive) continuation.resume(result)
-                            } catch (error: Throwable) {
-                                if (continuation.isActive) {
-                                    val mapped =
-                                        if (error is PluginRpcException) {
-                                            error
-                                        } else {
-                                            PluginRpcException(
-                                                PluginRpcError(
-                                                    PluginErrorCode.NETWORK,
-                                                    error.message ?: "HTTP request failed",
-                                                    retryable = true,
-                                                ),
-                                                error,
-                                            )
-                                        }
-                                    continuation.resumeWithException(mapped)
-                                }
-                            }
-                        }
-                    }
-                )
-            } catch (error: Throwable) {
-                if (continuation.isActive) {
-                    continuation.resumeWithException(
-                        PluginRpcException(
-                            PluginRpcError(
-                                PluginErrorCode.HOST_UNAVAILABLE,
-                                "HTTP client is closed",
-                                retryable = true,
-                            ),
-                            error,
-                        )
-                    )
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    result.complete(response.use { readResponse(it) })
+                } catch (error: Throwable) {
+                    fail(error)
                 }
             }
+
+            private fun fail(error: Throwable) {
+                result.completeExceptionally(
+                    error as? PluginRpcException ?: PluginRpcException(
+                        PluginRpcError(PluginErrorCode.NETWORK, error.message ?: "HTTP request failed", true),
+                        error,
+                    )
+                )
+            }
         }
+        try {
+            call.enqueue(callback)
+        } catch (error: Exception) {
+            throw PluginRpcException(
+                PluginRpcError(PluginErrorCode.HOST_UNAVAILABLE, "HTTP client is closed", true),
+                error,
+            )
+        }
+        return try {
+            result.await()
+        } finally {
+            // Cancelling the coroutine alone doesn't mean OkHttp has finished reading or storing
+            // the body. Keep this job (and its permits) alive until the callback has finished.
+            if (!result.isCompleted) {
+                call.cancel()
+                withContext(NonCancellable) { result.join() }
+            }
+        }
+    }
+
+    override fun clearCancelledBodies() = bodyHandles.clear()
 
     private fun readResponse(response: Response): PluginHttpResponse {
         val bytes = response.body.readBounded(PluginRuntimePolicy.MAX_HTTP_RESPONSE_BYTES.toLong())
@@ -392,8 +374,11 @@ class PluginHostSession(
             )
         }
         val handle = "b-${UUID.randomUUID()}"
-        bodyHandles[handle] = PluginBodyHandle(pluginId, bytes, clockMs())
-        trimBodyHandles()
+        synchronized(lifecycleLock) {
+            if (closed.get()) throw hostError("Plugin host session is closed")
+            bodyHandles[handle] = PluginBodyHandle(pluginId, bytes, clockMs())
+            trimBodyHandles()
+        }
         return PluginHttpResponse(
             statusCode = response.code,
             headers = headers,

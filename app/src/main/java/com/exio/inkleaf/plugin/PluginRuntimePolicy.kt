@@ -3,6 +3,7 @@ package com.exio.inkleaf.plugin
 /** Host-enforced v1 resource and lifecycle policy. */
 object PluginRuntimePolicy {
     const val JS_HEAP_BYTES = 32L * 1024L * 1024L
+    const val MAX_MAIN_SCRIPT_BYTES = 8 * 1024 * 1024
     const val MAX_EVALUATION_RETURN_BYTES = 1 * 1024 * 1024
     const val MAX_MESSAGE_BYTES = 1 * 1024 * 1024
     const val MAX_HTTP_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -10,7 +11,7 @@ object PluginRuntimePolicy {
     const val MAX_KV_VALUE_BYTES = 256 * 1024
     const val MAX_KV_NAMESPACE_BYTES = 8 * 1024 * 1024
     const val MAX_PENDING_RPC = 32
-    const val MAX_PLUGIN_CONCURRENCY = 2
+    const val MAX_PLUGIN_CONCURRENCY = 1
     const val MAX_PLUGIN_HTTP_CONCURRENCY = 4
     const val MAX_GLOBAL_CONCURRENCY = 4
     const val MAX_GLOBAL_HTTP_CONCURRENCY = 8
@@ -18,6 +19,7 @@ object PluginRuntimePolicy {
     const val LIGHT_DEADLINE_MS = 10_000L
     const val NORMAL_DEADLINE_MS = 30_000L
     const val HARD_DEADLINE_MS = 60_000L
+    const val CANCEL_GRACE_MS = 500L
     const val MAX_REQUEST_ID_LENGTH = 128
     const val MAX_METHOD_LENGTH = 128
 }

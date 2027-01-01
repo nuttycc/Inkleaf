@@ -82,7 +82,7 @@ class PluginPackageValidator(
     private val supportedManifestVersion: Int = PluginContract.SUPPORTED_MANIFEST_VERSION,
     private val hostApiVersion: ApiVersion = PluginContract.HOST_API_VERSION,
     private val maxManifestBytes: Long = 256 * 1024,
-    private val maxMainScriptBytes: Long = 8 * 1024 * 1024,
+    private val maxMainScriptBytes: Long = PluginRuntimePolicy.MAX_MAIN_SCRIPT_BYTES.toLong(),
     private val maxEntries: Int = 1_024,
 ) {
     private val json = Json {
