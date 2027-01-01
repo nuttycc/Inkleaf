@@ -1963,6 +1963,7 @@ private fun ComicPage(
                                 key = onlineKey,
                                 viewport = viewportSize,
                                 request = processedRequest,
+                                isCurrentPage = isCurrentPage,
                                 onSuccess = { imageReady = true },
                                 onError = {
                                     if (decodeRetryRequest == 0 && volume.invalidatePage(page)) {
@@ -2094,11 +2095,17 @@ private fun ReaderPageStatus(
 
 private const val PDF_ZOOM_RENDER_DEBOUNCE_MS = 180L
 private const val PDF_ZOOM_RENDER_MULTIPLIER = 3
-private const val MAX_PDF_RENDER_PIXELS = 8_000_000L
-private const val MAX_PDF_RENDER_DIMENSION = 4096
+private const val MAX_PAGE_RENDER_PIXELS = 8_000_000L
+private const val MAX_PAGE_RENDER_DIMENSION = 4096
 
-internal fun pdfPageRenderRequest(viewportSize: IntSize, zoomed: Boolean): PageRenderRequest {
-    val multiplier = if (zoomed) PDF_ZOOM_RENDER_MULTIPLIER else 1
+internal fun pdfPageRenderRequest(viewportSize: IntSize, zoomed: Boolean): PageRenderRequest =
+    pageRenderBounds(viewportSize, multiplier = if (zoomed) PDF_ZOOM_RENDER_MULTIPLIER else 1)
+
+internal fun pageRenderBounds(
+    viewportSize: IntSize,
+    multiplier: Int = 1,
+    processing: PageProcessing? = null,
+): PageRenderRequest {
     return PageRenderRequest(
         maxWidthPx =
             (viewportSize.width.toLong() * multiplier)
@@ -2110,8 +2117,9 @@ internal fun pdfPageRenderRequest(viewportSize: IntSize, zoomed: Boolean): PageR
                 .coerceAtMost(Int.MAX_VALUE.toLong())
                 .toInt()
                 .coerceAtLeast(1),
-        maxPixels = MAX_PDF_RENDER_PIXELS,
-        maxDimensionPx = MAX_PDF_RENDER_DIMENSION,
+        maxPixels = MAX_PAGE_RENDER_PIXELS,
+        maxDimensionPx = MAX_PAGE_RENDER_DIMENSION,
+        processing = processing,
     )
 }
 

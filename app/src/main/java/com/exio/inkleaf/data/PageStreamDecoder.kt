@@ -1,6 +1,7 @@
 package com.exio.inkleaf.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.ui.graphics.ImageBitmap
@@ -16,6 +17,7 @@ import java.io.InputStream
 import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,9 +43,11 @@ internal suspend fun decodePageStream(
 }
 
 /** Keep Coil's byte fetch, error handling and memory cache for online pages. */
-internal fun processedPageDecoder(bytes: ByteArray, request: PageRenderRequest) =
+internal fun processedPageDecoder(bytes: ByteArray, request: PageRenderRequest, prefetch: Boolean) =
     Decoder.Factory { result, options, _ ->
         Decoder {
+            // Let the visible page acquire the working bitmap first. A cache hit skips this decoder.
+            if (prefetch) delay(120L)
             try {
                 decodePage(options.context, result.source, request)
             } catch (_: OutOfMemoryError) {
@@ -81,7 +85,7 @@ private suspend fun decodePage(
             allowInexactSize = true,
             allowRgb565 = allowRgb565,
         )
-    if (request.processing == null) return BitmapFactoryDecoder(source, options).decode()
+    val processing = request.processing ?: return BitmapFactoryDecoder(source, options).decode()
 
     return processingLock.withLock {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -92,12 +96,16 @@ private suspend fun decodePage(
 
         // A square FIT bound is independent of EXIF rotation. Keep room for a result and strips;
         // an explicit system resize with prefiltering needs one additional full-size bitmap.
-        val processing = request.processing
-        val bytesPerPixel = if (processing.downsampling == Downsampling.SYSTEM && processing.filtersInput) 12 else 8
+        val inputBytes = if (bounds.outConfig == Bitmap.Config.RGBA_F16) 8 else 4
+        val intermediate = processing.downsampling == Downsampling.SYSTEM && processing.filtersInput
+        val bytesPerPixel = inputBytes + 4 + if (intermediate) 4 else 0
         val pixels = minOf(request.maxPixels, Runtime.getRuntime().maxMemory() / 4 / bytesPerPixel)
         val longest = maxOf(w, h)
         val factor = minOf(1.0, sqrt(pixels.toDouble() / (w.toLong() * h)))
-        val side = (longest * factor).toInt().coerceIn(1, request.maxDimensionPx)
+        // Leave room for rounding the shorter side up to a whole pixel.
+        val side = if (factor == 1.0) minOf(longest, request.maxDimensionPx) else {
+            ((longest * factor).toInt() - 1).coerceIn(1, request.maxDimensionPx)
+        }
         val working = options.copy(size = Size(side, side), allowRgb565 = false)
         val decoded = BitmapFactoryDecoder(source, working).decode()
         val bitmap = (decoded.drawable as BitmapDrawable).bitmap

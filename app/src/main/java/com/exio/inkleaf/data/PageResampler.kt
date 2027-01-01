@@ -40,22 +40,32 @@ internal suspend fun processPage(
 
     val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     output.density = source.density
-    when {
-        !resizing -> copyBands(source, output, filter)
-        method == Downsampling.SYSTEM -> {
-            // Custom prefilter + system resizing needs a software input for Canvas.
-            val input = if (filter == null) source else {
-                Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also {
-                    copyBands(source, it, filter)
-                }
-            }
-            Canvas(output).drawBitmap(input, null, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
-            if (input !== source) input.recycle()
+    try {
+        when {
+            !resizing -> copyBands(source, output, filter)
+            method == Downsampling.SYSTEM -> systemResize(source, output, filter)
+            else -> resample(source, output, method, filter)
         }
-        else -> resample(source, output, method, filter)
+        if (settings.sharpens) copyBands(output, output, PageLumaFilter(settings, sharpen = true))
+        return output
+    } catch (failure: Throwable) {
+        // A cancelled zoom or parameter change can immediately be followed by another decode.
+        output.recycle()
+        throw failure
     }
-    if (settings.sharpens) copyBands(output, output, PageLumaFilter(settings, sharpen = true))
-    return output
+}
+
+private suspend fun systemResize(source: Bitmap, output: Bitmap, filter: PageLumaFilter?) {
+    val input = if (filter == null) source else {
+        Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    }
+    try {
+        if (filter != null) copyBands(source, input, filter)
+        val target = Rect(0, 0, output.width, output.height)
+        Canvas(output).drawBitmap(input, null, target, Paint(Paint.FILTER_BITMAP_FLAG))
+    } finally {
+        if (input !== source) input.recycle()
+    }
 }
 
 private suspend fun copyBands(input: Bitmap, output: Bitmap, filter: PageLumaFilter?) {

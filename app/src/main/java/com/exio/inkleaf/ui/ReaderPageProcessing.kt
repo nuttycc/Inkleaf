@@ -20,6 +20,7 @@ import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.imageLoader
 import coil.request.ImageRequest
+import coil.size.Scale
 import com.exio.inkleaf.data.PageProcessing
 import com.exio.inkleaf.data.PageRenderRequest
 import com.exio.inkleaf.data.processedPageDecoder
@@ -47,7 +48,7 @@ internal fun processedRenderRequest(
         settled
     } else 1f
     val size = IntSize((viewport.width * scale).roundToInt(), (viewport.height * scale).roundToInt())
-    return pdfPageRenderRequest(size, zoomed = false).copy(processing = processing)
+    return pageRenderBounds(size, processing = processing)
 }
 
 /** The original and processed painters stay alive only while the comparison panel is open. */
@@ -70,14 +71,15 @@ private fun pageImageRequest(
     key: String,
     viewport: IntSize,
     request: PageRenderRequest?,
+    prefetch: Boolean = false,
 ): ImageRequest {
-    val builder = ImageRequest.Builder(context).data(bytes)
+    val builder = ImageRequest.Builder(context).data(bytes).scale(Scale.FIT).crossfade(150)
     if (request == null) {
         builder.memoryCacheKey(key).size(viewport.width, viewport.height)
     } else {
         builder.memoryCacheKey("processed:v1:$key:$request")
             .size(request.maxWidthPx, request.maxHeightPx)
-            .decoderFactory(processedPageDecoder(bytes, request))
+            .decoderFactory(processedPageDecoder(bytes, request, prefetch))
     }
     return builder.build()
 }
@@ -96,12 +98,14 @@ internal fun rememberOnlinePagePainter(
     key: String,
     viewport: IntSize,
     request: PageRenderRequest?,
+    isCurrentPage: Boolean,
     onSuccess: () -> Unit,
     onError: (Throwable) -> Unit,
 ): Painter {
     val context = LocalContext.current
+    // A page changing position in the pager should not restart an in-flight request.
     val model = remember(context, bytes, key, viewport, request) {
-        pageImageRequest(context, bytes, key, viewport, request).newBuilder().crossfade(150).build()
+        pageImageRequest(context, bytes, key, viewport, request, prefetch = !isCurrentPage)
     }
     // Keep the last successful frame of this page visible while changing scale or parameters.
     var previous by remember(bytes, key) { mutableStateOf<Painter?>(null) }

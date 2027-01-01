@@ -75,6 +75,10 @@ internal class PageLumaFilter(
         rows: Int,
         buffers: LumaBuffers,
     ) = with(buffers) {
+        if (mask != null && !mask.covers(top, rows)) {
+            input.copyInto(output, 0, above * width, (above + rows) * width)
+            return@with
+        }
         val size = width * height
         for (i in 0 until size) luma[i] = luminance(input[i]).toFloat()
         if (guided || protection > 0f) {

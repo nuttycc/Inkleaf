@@ -16,6 +16,14 @@ internal class ScreenToneMask private constructor(width: Int, height: Int) {
     private val rows = (height + BLOCK - 1) / BLOCK
     private val weights = FloatArray(columns * rows)
 
+    fun covers(top: Int, count: Int): Boolean {
+        // Include both neighbours that can contribute to the interpolated weight.
+        val first = maxOf(0, top / BLOCK - 1) * columns
+        val end = minOf(rows, (top + count - 1) / BLOCK + 2) * columns
+        for (i in first until end) if (weights[i] > 0f) return true
+        return false
+    }
+
     fun weight(x: Int, y: Int): Float {
         val u = ((x + 0.5f) / BLOCK - 0.5f).coerceIn(0f, columns - 1f)
         val v = ((y + 0.5f) / BLOCK - 0.5f).coerceIn(0f, rows - 1f)
@@ -57,6 +65,9 @@ internal class ScreenToneMask private constructor(width: Int, height: Int) {
 private fun confidence(luma: IntArray, width: Int, x: Int, residual: IntArray, scale: Float): Float {
     var sum = 0
     var squares = 0
+    var xx = 0
+    var yy = 0
+    var xy = 0
     for (y in 0 until BLOCK) {
         for (i in 0 until BLOCK) {
             val p = y * width + x + i
@@ -65,6 +76,11 @@ private fun confidence(luma: IntArray, width: Int, x: Int, residual: IntArray, s
             squares += value * value
             // Subtract a local low-pass estimate; a gradient alone is not a periodic texture.
             if (i in 1 until BLOCK - 1 && y in 1 until BLOCK - 1) {
+                val dx = luma[p + 1] - luma[p - 1]
+                val dy = luma[p + width] - luma[p - width]
+                xx += dx * dx
+                yy += dy * dy
+                xy += dx * dy
                 residual[y * BLOCK + i] =
                     4 * value - luma[p - 1] - luma[p + 1] - luma[p - width] - luma[p + width]
             }
@@ -72,6 +88,11 @@ private fun confidence(luma: IntArray, width: Int, x: Int, residual: IntArray, s
     }
     val count = BLOCK * BLOCK
     if (squares - sum.toLong() * sum / count < 64 * count) return 0f
+    // Diagonal hatching can have periodic peaks on *both* axes. Reject a single dominant
+    // direction (structure tensor coherence > 0.9), even if those peaks look like a screen.
+    val total = (xx + yy).toDouble()
+    val difference = (xx - yy).toDouble()
+    if (difference * difference + 4.0 * xy * xy > 0.81 * total * total) return 0f
     val horizontal = periodicity(residual, 1, BLOCK) ?: return 0f
     val vertical = periodicity(residual, BLOCK, 1) ?: return 0f
     val period = minOf(horizontal.lag, vertical.lag) * scale
@@ -84,7 +105,7 @@ private fun confidence(luma: IntArray, width: Int, x: Int, residual: IntArray, s
 
 private class Peak(val lag: Int, val correlation: Float)
 
-/** Sample every fourth scanline, keeping all phases along the axis being measured. */
+/** Sample across phases rather than always reading the same row of a repeating four-pixel tile. */
 private fun periodicity(values: IntArray, step: Int, line: Int): Peak? {
     var prior = 0f
     var rising = false
@@ -93,7 +114,7 @@ private fun periodicity(values: IntArray, step: Int, line: Int): Peak? {
         var product = 0
         var first = 0
         var second = 0
-        for (j in 1 until BLOCK - 1 step 4) {
+        for (j in 1 until BLOCK - 1 step 5) {
             var index = j * line + step
             repeat(BLOCK - 2 - lag) {
                 val a = values[index]
