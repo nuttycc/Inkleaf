@@ -96,11 +96,31 @@ internal class SourceInstallCoordinator(
     /** Installs every pending update in sequence and reports the tally. */
     fun updateAll(candidates: List<PluginUpdateCandidate>) =
         runOperation {
-            val outcomes =
-                candidates.map { pluginManager.installUrl(it.entry.downloadSource(), activate = true) }
+            val outcomes = mutableListOf<PluginInstallResult?>()
+            var failure: String? = null
+            for (candidate in candidates) {
+                try {
+                    outcomes += pluginManager.installUrl(candidate.entry.downloadSource(), activate = true)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    outcomes.add(null)
+                    if (error is PluginRuntimeUnavailableException) {
+                        // 其他漫画源依赖同一运行环境。停止下载，单列尚未尝试的数量。
+                        failure = error.sourceFailureReason()
+                        break
+                    }
+                    if (failure == null) failure = "${candidate.entry.name}：${error.sourceFailureReason()}"
+                }
+            }
             val summary = summarizeUpdateAll(outcomes)
+            val skipped = candidates.size - outcomes.size
             feedback.show(
-                summary.text,
+                buildString {
+                    append(summary.text)
+                    if (skipped > 0) append("，$skipped 个未尝试")
+                    failure?.let { append("。$it") }
+                },
                 if (summary.isError) SourceFeedbackKind.ERROR else SourceFeedbackKind.INFO,
             )
         }

@@ -55,7 +55,7 @@ internal fun sourceInstallMessage(
     }
 }
 
-/** Tally of one update sweep. Only a rejection is not counted as updated. */
+/** A package which could not be activated has not updated the running source. */
 internal data class UpdateAllSummary(val updated: Int, val failed: Int) {
     val text: String
         get() =
@@ -65,9 +65,7 @@ internal data class UpdateAllSummary(val updated: Int, val failed: Int) {
     val isError: Boolean get() = failed != 0
 }
 
-/** Counts rejected outcomes as failures; installed and already-installed outcomes count as updated. */
-internal fun summarizeUpdateAll(outcomes: List<PluginInstallResult>): UpdateAllSummary =
-    UpdateAllSummary(
-        updated = outcomes.count { it.status != PluginInstallStatus.REJECTED },
-        failed = outcomes.count { it.status == PluginInstallStatus.REJECTED },
-    )
+internal fun summarizeUpdateAll(outcomes: List<PluginInstallResult?>): UpdateAllSummary {
+    val updated = outcomes.count { it != null && it.activatable && it.status != PluginInstallStatus.REJECTED }
+    return UpdateAllSummary(updated = updated, failed = outcomes.size - updated)
+}
