@@ -83,7 +83,7 @@ data class ReadingSessionEntity(
 }
 
 /**
- * Lightweight row for the history timeline PagingSource. Joins the current shelf record by fileKey
+ * Lightweight row for the history timeline. Joins the current shelf record by fileKey
  * when present.
  */
 data class HistoryRowProjection(

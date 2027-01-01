@@ -42,9 +42,6 @@ interface ReadingSessionDao {
     )
     suspend fun clearHistory()
 
-    @Query("SELECT COUNT(*) FROM reading_sessions WHERE isPermanent = 1")
-    suspend fun countPermanent(): Long
-
     @Query(
         """
         SELECT
