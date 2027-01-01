@@ -34,6 +34,18 @@ data class PluginUpdateCandidate(
  * be satisfied.
  */
 object PluginUpdatePlanner {
+    /** A rollback leaves the newer package on disk. Only offer an explicit retry, never a batch update. */
+    internal fun canRetryUpdate(entry: PluginRepoEntry, installed: InstalledPlugin): Boolean {
+        val active = installed.state.activeVersion ?: return false
+        val current = PluginVersion.parse(active) ?: return false
+        val available = PluginVersion.parse(entry.version) ?: return false
+        if (available <= current) return false
+        return installed.state.versions.any { record ->
+            record.version == entry.version && record.compatible &&
+                (entry.sha256 == null || record.sha256.equals(entry.sha256, ignoreCase = true))
+        }
+    }
+
     fun state(entry: PluginRepoEntry, installed: InstalledPlugin?): PluginEntryState {
         if (installed == null) return PluginEntryState.NotInstalled
         if (installed.state.versions.any { it.version == entry.version }) {

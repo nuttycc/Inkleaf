@@ -73,8 +73,8 @@ internal class SourceInstallCoordinator(
      */
     fun runGuarded(operation: suspend () -> Unit) {
         if (busy) return
+        _busy = true
         scope.launch {
-            _busy = true
             try {
                 operation()
             } finally {

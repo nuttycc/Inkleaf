@@ -10,7 +10,7 @@ import com.exio.inkleaf.plugin.isUsable
 
 /** The install action offered alongside an existing source's detail entry. */
 enum class SourceRowAction {
-    /** Nothing installed for this id: the row installs it from the repository. */
+    /** Nothing installed for this id: the button installs it from the repository. */
     Install,
 
     /** The package is present, but activation did not complete. */
@@ -19,11 +19,14 @@ enum class SourceRowAction {
     /** Installed, and the repository advertises a strictly newer version. */
     Update,
 
+    /** A newer compatible package is present but the previous version is still active. */
+    RetryUpdate,
+
     /** Installed: the row opens the source's detail screen. */
     Manage,
 }
 
-/** One row of a source list: a plugin id, its identity, its state in words, and its one action. */
+/** Installed sources always open details; the trailing action may also change the package. */
 data class SourceLifecycleRow(
     val pluginId: String,
     val name: String,
@@ -71,6 +74,8 @@ object SourceLifecycleRows {
 
     private fun row(plugin: InstalledPlugin?, entry: PluginRepoEntry?): SourceLifecycleRow {
         val entryState = if (plugin != null && entry != null) PluginUpdatePlanner.state(entry, plugin) else null
+        val retryUpdate = plugin != null && entry != null && entryState == PluginEntryState.UpToDate &&
+            PluginUpdatePlanner.canRetryUpdate(entry, plugin)
         return SourceLifecycleRow(
             pluginId = plugin?.state?.pluginId ?: entry!!.id,
             name = plugin?.manifest?.name ?: entry?.name ?: plugin?.state?.pluginId.orEmpty(),
@@ -78,10 +83,11 @@ object SourceLifecycleRows {
                 when {
                     plugin == null -> SourceRowAction.Install
                     plugin.state.activeVersion == null && entry != null -> SourceRowAction.Reinstall
+                    retryUpdate -> SourceRowAction.RetryUpdate
                     entryState is PluginEntryState.UpdateAvailable -> SourceRowAction.Update
                     else -> SourceRowAction.Manage
                 },
-            statusText = statusText(plugin, entryState, entry),
+            statusText = statusText(plugin, entryState, entry, retryUpdate),
             description = plugin?.manifest?.description ?: entry?.description,
         )
     }
@@ -90,6 +96,7 @@ object SourceLifecycleRows {
         plugin: InstalledPlugin?,
         entryState: PluginEntryState?,
         entry: PluginRepoEntry?,
+        retryUpdate: Boolean,
     ): String {
         if (plugin == null) {
             return entry?.let { "未安装 · v${it.version}" } ?: "未安装"
@@ -97,6 +104,8 @@ object SourceLifecycleRows {
         val state = plugin.state
         val lifecycle =
             when {
+                retryUpdate && entry != null ->
+                    "当前 v${state.activeVersion} · v${entry.version} 未激活"
                 entryState is PluginEntryState.UpdateAvailable ->
                     "有更新 · 当前 v${entryState.installedVersion}，仓库 v${entryState.repositoryVersion}"
                 state.activeVersion == null ->

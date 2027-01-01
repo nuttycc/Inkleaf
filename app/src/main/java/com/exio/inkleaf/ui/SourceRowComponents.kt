@@ -35,6 +35,7 @@ internal fun SourceLifecycleRowItem(
             SourceRowAction.Install -> "安装"
             SourceRowAction.Reinstall -> "重新安装"
             SourceRowAction.Update -> "更新"
+            SourceRowAction.RetryUpdate -> "重试更新"
             SourceRowAction.Manage -> null
         }
     val supporting =

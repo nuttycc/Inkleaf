@@ -15,6 +15,9 @@ import com.exio.inkleaf.plugin.PluginRepoEntry
 import com.exio.inkleaf.plugin.PluginRepoIndex
 import com.exio.inkleaf.plugin.PluginRepoRepository
 import java.time.Duration
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * The repository view shared by the source list and the repository screen. The cached index records
@@ -23,6 +26,8 @@ import java.time.Duration
  */
 @Stable
 class PluginRepoState(private val repository: PluginRepoRepository) {
+    // A manual URL change must win over an older automatic refresh, including the disk cache.
+    private val loadMutex = Mutex()
     var index by mutableStateOf<PluginRepoIndex?>(null)
         private set
     var url by mutableStateOf(PluginRepoContract.DEFAULT_REPO_URL)
@@ -33,22 +38,29 @@ class PluginRepoState(private val repository: PluginRepoRepository) {
         private set
 
     /** Shows the last good index immediately, then re-fetches quietly once it passes its lifetime. */
-    suspend fun restore() {
+    suspend fun restore() = loadMutex.withLock {
         val cached = repository.cachedIndex()
         restored = true
-        if (cached == null) return
+        if (cached == null) return@withLock
         apply(cached.index, cached.sourceUrl ?: url, cached.fetchedAtMs)
         if (repository.isCacheExpired(cached)) {
-            runCatching {
-                repository.fetchIndex(cached.sourceUrl ?: PluginRepoContract.DEFAULT_REPO_URL)
-            }.onSuccess { refreshed -> apply(refreshed, url, repository.cachedIndex()?.fetchedAtMs) }
+            try {
+                fetch(url)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the last good index and its age while offline.
+            }
         }
     }
 
     /** A failed fetch leaves the previous index on screen; the caller reports the error. */
-    suspend fun load(newUrl: String) {
-        val fetched = repository.fetchIndex(newUrl.trim())
-        apply(fetched, newUrl.trim(), repository.cachedIndex()?.fetchedAtMs)
+    suspend fun load(newUrl: String) = loadMutex.withLock { fetch(newUrl.trim()) }
+
+    private suspend fun fetch(sourceUrl: String) {
+        val fetched = repository.fetchIndex(sourceUrl)
+        val stored = repository.cachedIndex()?.takeIf { it.sourceUrl == sourceUrl && it.index == fetched }
+        apply(fetched, sourceUrl, stored?.fetchedAtMs)
     }
 
     private fun apply(index: PluginRepoIndex, sourceUrl: String, atMs: Long?) {
@@ -66,7 +78,8 @@ internal fun rememberPluginRepoState(): PluginRepoState {
     return state
 }
 
-internal fun relativeAge(thenMs: Long): String {    val minutes = Duration.ofMillis(System.currentTimeMillis() - thenMs).toMinutes()
+internal fun relativeAge(thenMs: Long): String {
+    val minutes = Duration.ofMillis(System.currentTimeMillis() - thenMs).toMinutes()
     return when {
         minutes < 1 -> "刚刚"
         minutes < 60 -> "$minutes 分钟前"

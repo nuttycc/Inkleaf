@@ -92,6 +92,7 @@ internal fun SourceListScreen(
 
     var plugins by remember { mutableStateOf<List<InstalledPlugin>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
     var showAddMenu by rememberSaveable { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -99,8 +100,16 @@ internal fun SourceListScreen(
     var settingsError by rememberSaveable { mutableStateOf<String?>(null) }
 
     suspend fun refresh() {
-        plugins = withContext(Dispatchers.IO) { application.pluginManager.installed() }
-        loaded = true
+        try {
+            plugins = withContext(Dispatchers.IO) { application.pluginManager.installed() }
+            loaded = true
+            loadFailed = false
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            loaded = false
+            loadFailed = true
+        }
     }
 
     val coordinator =
@@ -144,7 +153,7 @@ internal fun SourceListScreen(
             repo.index?.let { PluginUpdatePlanner.updates(it.plugins, plugins) }.orEmpty()
         }
 
-    LaunchedEffect(Unit) { coordinator.runOperation {} }
+    LaunchedEffect(coordinator) { coordinator.runGuarded { refresh() } }
 
     Scaffold(
         modifier = modifier,
@@ -203,7 +212,7 @@ internal fun SourceListScreen(
                     }
                     // The address is reachable from both lists: the device list annotates its rows
                     // with the index, so whoever notices wrong update information can fix it here.
-                    IconButton(onClick = { showOptionsMenu = true }, enabled = !busy) {
+                    IconButton(onClick = { showOptionsMenu = true }, enabled = !busy && repo.restored) {
                         Icon(Icons.Default.MoreVert, contentDescription = "源选项")
                     }
                     DropdownMenu(
@@ -229,8 +238,19 @@ internal fun SourceListScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (busy) {
+            if (busy || (!loaded && !loadFailed) || (mode == SourceListMode.Repository && !repo.restored)) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp)) }
+            }
+
+            if (loadFailed) {
+                item(key = "sources-retry") {
+                    InkleafActionListItem(
+                        headline = "重新读取已安装的漫画源",
+                        supporting = "暂时无法确认设备上的安装状态。",
+                        enabled = !busy,
+                        onClick = { coordinator.runGuarded { refresh() } },
+                    )
+                }
             }
 
             if (mode == SourceListMode.Repository && repo.index != null) {
@@ -243,7 +263,7 @@ internal fun SourceListScreen(
                 }
             }
 
-            if (updates.isNotEmpty()) {
+            if (!loadFailed && updates.isNotEmpty()) {
                 item(key = "batch-update") {
                     UpdateBanner(
                         count = updates.size,
@@ -311,7 +331,7 @@ internal fun SourceListScreen(
                             ?.plugins
                             ?.firstOrNull { it.id == row.pluginId }
                             ?.let { entry ->
-                                if (row.action == SourceRowAction.Update) {
+                                if (row.action == SourceRowAction.Update || row.action == SourceRowAction.RetryUpdate) {
                                     coordinator.update(entry, row.name)
                                 } else {
                                     coordinator.install(entry)
