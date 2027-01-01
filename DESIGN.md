@@ -114,7 +114,9 @@ uses the Neutral palette to avoid a purple cast. Rouge, Azurite and Amber are op
 
 - **Study and Workbench:** use `MaterialTheme.colorScheme` for surfaces, outlines and content.
   Color swatches show the actual value being selected.
-- **Stage:** default to Reader Black. Respect dark gray or beige when chosen, including after an
+- **Stage:** default to Reader Black. Use the active palette's dark scheme for attached panels,
+  including when the shelf is light. Keep each panel's text and surface in the same scheme.
+  Respect dark gray or beige when chosen, including after an
   app theme change. Keep the favorite-page viewer black. Use Reader White on black controls and
   dark text on light backgrounds. Give the page counter a contrasting backing over mixed artwork.
 
@@ -163,7 +165,9 @@ controls on request and return attention to the comic when finished.
 
 ### Comic entries
 
-Lead with cover, then title, then metadata. Give shelf and discovery independent layouts for
+Lead with cover, then title, then metadata. On the shelf, allow two lines for local and online
+titles before truncation. Keep the cover frame and selected crop through loading and failure.
+Give shelf and discovery independent layouts for
 recognition and scanning. Name the source in text. Show availability when it affects opening.
 Highlight selected reader thumbnails with a fine outline and slight enlargement.
 
@@ -196,8 +200,9 @@ Back. Dismiss the active layer first. Use a neutral exit label when the caller v
 - Apply the same direction, background and gestures across sources. Check light and dark pages.
 - Collect tools in a near-opaque black floating dock inset from the edges. Omit chapter navigation
   for a single chapter. Distinguish the active tool, current page and bookmark state.
-- Preview a slider position while dragging; jump on release. Preserve direction in motion and
-  honor reduced animation preferences.
+- Preview a slider position while dragging; jump on release. Orient the slider and thumbnail strip
+  with the reading direction, let the first and last thumbnails center, and omit the slider for a
+  single page. Honor reduced animation preferences.
 - Show a page failure in place. Keep controls available. Reserve blocking errors for a lost session.
 
 ### App icon

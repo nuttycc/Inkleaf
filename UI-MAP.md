@@ -23,7 +23,7 @@
 - **启动**：启动画面只等待主题就绪，读取超时则使用默认主题。书架数据库在后台预先打开。普通冷启动进入书架。外部请求另有队列。
 - **底栏**：从左至右为书架、历史、已保存、发现。切换时内容交叉淡化，底栏保留；重按当前项不执行新动作。切换代码请求保存、恢复各入口状态。
 - **二级页**：整页横向推入，底栏随外壳移出。普通返回弹出当前页，去向取决于来路。例如从历史直达在线阅读，返回目标是历史；从详情读同一本书，返回目标是详情。
-- **页内切换**：本地书库、两处搜索、已保存的两个标签、阅读面板都没有独立路由。区分顶栏箭头、系统返回、收起键盘和关闭浮层。下文单列有专门处理的路径。
+- **页内切换**：本地书库、搜索、已保存的两个标签、阅读面板都没有独立路由。书架、书库与发现共用 [ComicSearchTopBar](app/src/main/java/com/exio/inkleaf/ui/ComicSearchTopBar.kt)，首次进入请求焦点，提交后清焦点。区分收起键盘、退出搜索和离开页面。
 - **跨应用**：[清单](app/src/main/AndroidManifest.xml) 声明打开与分享。文件选择、授权、分享面板、安装器由系统接手；记录交接前的状态和回来后的结果。调试专用入口不在此图内。
 
 ## 书房 · 选择内容
@@ -46,9 +46,9 @@
 
 | 入口 | 路径 | 中断或完成 |
 | --- | --- | --- |
-| 打开漫画文件 | 系统选 ZIP／CBZ → [保存到书架](app/src/main/java/com/exio/inkleaf/ui/ComicImportDialog.kt)。有长期读取授权时可选使用原文件，否则保存独立副本 | 逐本保存；单文件成功进阅读，多文件显示汇总；只重试未保存的文件。保存中不能关闭。 |
+| 打开漫画文件 | 系统选 ZIP／CBZ → [保存到书架](app/src/main/java/com/exio/inkleaf/ui/ComicImportDialog.kt)。有长期读取授权时并列选择原文件或独立副本，否则只能保存副本 | 确认按钮指明保存方式。逐本保存；单文件成功进阅读，多文件显示汇总和失败原因；只重试未保存的文件。保存中不能关闭。 |
 | 其他应用打开／分享 | 去重后单文件 → 临时预览；多文件 → 上述全局导入对话框，只保存副本 | 预览可直接退出；确认保存成功后用本地阅读替换预览，携带当前页。后续请求排队。 |
-| 关联漫画文件夹 | 先选每个压缩包一本，或每个 PDF 一章 → 系统选目录 → 本地书库 | 手动扫描可出现进度和取消；大型 PDF 目录或按旧章节顺序恢复时有额外确认。已关联目录从设置管理。 |
+| 关联漫画文件夹 | 先选每个压缩包一本，或每个 PDF 一章 → 系统选目录 → 本地书库 | 类型页返回添加菜单。手动扫描可出现进度和取消；大型 PDF 目录或按旧章节顺序恢复时有额外确认。已关联目录从设置管理。 |
 | 制作图册 | 进入图册编辑；已有图册从封面长按进入 | 保存或放弃后回到来处。 |
 
 **图册编辑**（`AlbumEditorRoute` · [AlbumEditorScreen](app/src/main/java/com/exio/inkleaf/ui/AlbumEditorScreen.kt)）
@@ -60,9 +60,9 @@
 
 | 入口 | 浏览与操作 | 异常与返回 |
 | --- | --- | --- |
-| 历史（`HistoryRoute` · [HistoryScreen](app/src/main/java/com/exio/inkleaf/ui/HistoryScreen.kt)） | 骨架 → 空态或按日期分组的会话；全部／本地／在线。筛选无结果与全部为空共用提示。点记录直达相应阅读器。 | 内容不可用、定位中、原内容改变后确认近似位置。单条删除可撤销；清空历史另行确认，范围是全部会话。 |
-| 已保存（`FavoritesRoute` · [SavedScreen](app/src/main/java/com/exio/inkleaf/ui/SavedScreen.kt)）→ 书签 | 按书分组，缩略图和位置；点行或菜单跳转，移除可撤销。 | 空态、原书或来源不可用、本地内容变化确认近似页。可用的在线书签直达在线阅读。 |
-| 已保存 → [收藏](app/src/main/java/com/exio/inkleaf/ui/FavoritesScreen.kt) | 本地和在线图片同一网格。本地 → 收藏图片查看器；在线 → 在线阅读，卡片菜单可取消收藏。 | 空态、在线来源不可用、本地查看器回传消息。消息经外壳传回已保存，消费后清除。 |
+| 历史（`HistoryRoute` · [HistoryScreen](app/src/main/java/com/exio/inkleaf/ui/HistoryScreen.kt)） | 骨架 → 空态或按日期分组的会话。全部／本地／在线；筛选无匹配可回全部，在线读取失败可重试。点记录直达相应阅读器。 | 内容不可用、定位中、原内容改变后确认近似位置。单条删除可撤销，等待撤销时可续读；清空范围始终为全部会话，部分失败时指明来源。 |
+| 已保存（`FavoritesRoute` · [SavedScreen](app/src/main/java/com/exio/inkleaf/ui/SavedScreen.kt)）→ 书签 | 书名吸顶，行内显示缩略图和页码；点行或菜单跳转，移除可撤销。 | 空态、原书或来源不可用、本地内容变化确认近似页。可用的在线书签直达在线阅读。两标签分别保留滚动位置；在线记录读取失败可重试，本地内容继续可用。 |
+| 已保存 → [收藏](app/src/main/java/com/exio/inkleaf/ui/FavoritesScreen.kt) | 本地和在线图片同一网格。本地 → 收藏图片查看器；在线 → 在线阅读，卡片菜单取消收藏前确认书名、页码和删除范围。 | 空态、在线来源不可用、本地查看器回传消息。消息经外壳传回已保存，展示后清除。 |
 
 **同名动作的对象**：书签指向阅读位置；已保存的收藏针对某一页；书架收纳整本漫画；网站收藏属于源账号。走查时记录操作改变了哪一个集合。
 
@@ -77,7 +77,7 @@
 
 **在线详情**（`OnlineComicRoute` · [OnlineComicScreen](app/src/main/java/com/exio/inkleaf/ui/OnlineComicScreen.kt)）
 
-- 来自发现、书架或网站收藏。封面、标题、作者、状态和标签、简介、书架动作、章节正倒序。立即阅读、续读、阅读更新或点章节 → 在线阅读。
+- 来自发现、书架或网站收藏。封面、标题、作者、只读状态和标签、可展开的长简介、独立书架动作、章节正倒序与上次位置。立即阅读、续读、阅读更新或点章节 → 在线阅读。
 - 区分初始骨架、已有摘要、刷新中、上次保存的内容加重试、无法加载、暂无章节。顶栏可出现源提供的操作菜单。
 - [网站收藏面板](app/src/main/java/com/exio/inkleaf/ui/AccountFavoriteSheet.kt) 可由顶栏或加入书架后的联动触发。按源能力显示登录、读取和选择收藏夹、失效重选、记住偏好、仅留书架、加入或移出网站、失败重试。前往登录会先关闭面板。
 
@@ -104,9 +104,9 @@
 | 当前层 | 进入与操作 | 如何离开 |
 | --- | --- | --- |
 | 正文 | 原始倍率下，横滑或点左右各 1/3 区域翻页，随阅读方向变化，边缘抬手即翻页；双击中央 1/3 放大，也可双指缩放。放大后单指平移，侧边点按不翻页，双击正文任意位置复位。控件隐藏且无临时消息时，普通页显示页码，多章附章名。 | 点中央切换控件；无活动面板时系统返回退出阅读。 |
-| 顶栏和页码 | 顶栏返回、标题、按需显示保存或缩放复位。底部胶片横滑浏览、点图跳页；拖滑杆预览页码，松手跳转。 | 点中央收起，顶栏返回退出。点底部工具切换附加面板。 |
+| 顶栏和页码 | 顶栏返回、标题、按需显示保存或缩放复位。底部胶片横滑浏览、点图跳页；多页时滑杆随阅读方向排列，拖动预览页码，松手跳转。 | 点中央收起，顶栏返回退出。点底部工具切换附加面板。 |
 | [章节](app/src/main/java/com/exio/inkleaf/ui/ReaderChaptersSheet.kt) | 至少两章才有入口。看当前章、不可用章和章节列表。 | 选章后收起；本地跳到章首，在线交给章节导航。 |
-| [书签](app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt) | 本书空态或列表，标记当前页、移除与撤销、不可用提示、内容变化确认。临时预览仍有入口，缺少标记动作。 | 选择后收起并定位；在线可跨章。 |
+| [书签](app/src/main/java/com/exio/inkleaf/ui/ReaderBookmarksSheet.kt) | 本书空态或列表，标记当前页、移除与撤销、不可用提示、内容变化确认。临时预览引导先从顶部保存到书架。 | 选择后收起并定位；在线可跨章。 |
 | [工具](app/src/main/java/com/exio/inkleaf/ui/ReaderToolsPanel.kt) | 收藏图片、保存到相册、按条件设为封面。 | 执行可用操作后收起；留意结果消息。 |
 | [设置](app/src/main/java/com/exio/inkleaf/ui/ReaderSettingsPanel.kt) | 翻页方向、背景（默认黑色，可选深灰或米白）、页码位置与字体颜色。 | 可留在面板内连续调整。 |
 
@@ -121,7 +121,7 @@
 | 分支 | 操作与状态 |
 | --- | --- |
 | 主题（`ThemeSettingsRoute` · [ThemeSettingsScreen](app/src/main/java/com/exio/inkleaf/ui/ThemeSettingsScreen.kt)） | 预设或自定义色、动态配色、AMOLED、明暗和配色方案；自定义色和调色参数各有面板。页内预览、自动保存，返回前提交最新更改；失败留在编辑页，成功有变更时退出并应用。 |
-| 存储 | 新副本保存位置 → 应用内或选择文件夹；迁移已有副本另行确认。缓存用量和上限选择、清除在线缓存确认。区分变更目标、迁移存量、清理缓存。 |
+| 存储 | 新副本保存位置 → 应用内或选择文件夹；迁移已有副本另行确认。阅读缓存上限 → 用量明细和档位；清除在线缓存另行确认。区分变更目标、迁移存量、清理缓存。 |
 | 本地书库 | [已关联文件夹](app/src/main/java/com/exio/inkleaf/ui/FoldersSheet.kt)的加载、空态、类型和数量；添加目录或确认解除关联。保留原文件和记录，恢复访问需重新授权。 |
 | 备份与恢复 | 系统选位置导出或选文件恢复，合并前确认，操作中和结果各有对话框。留意需要重新授权的目录。 |
 | 关于 | [诊断报告](app/src/main/java/com/exio/inkleaf/ui/DiagnosticsSheet.kt) → 描述、复制、附图存 ZIP、历史错误详情、确认删除；另有关于面板。进入设置时静默检查更新，手动检查优先。 |
@@ -132,8 +132,8 @@
 | 入口 | 操作与状态 |
 | --- | --- |
 | 漫画源管理（`SourcesRoute` · [SourceListScreen](app/src/main/java/com/exio/inkleaf/ui/SourceListScreen.kt)） | 从设置或发现进入设备列表。无源提示、可用数量、本地导入、版本和异常状态。添加菜单 → 文件、URL、源仓库。 |
-| 插件仓库（`PluginRepoRoute`） | 同一列表的仓库模式，展示索引目录。两种模式都有[仓库设置](app/src/main/java/com/exio/inkleaf/ui/SourceRepoSheet.kt)：索引地址、加载或恢复默认、失败。按行状态安装、更新或进详情，有更新时可全部更新。 |
-| [从文件或 URL 导入](app/src/main/java/com/exio/inkleaf/ui/ImportSourceScreens.kt)（`ImportFromFileRoute`、`ImportFromUrlRoute`） | 选插件包或填写下载地址 → 安装中 → 失败说明或结果卡，成功后可设置该源。与漫画文件导入分开。 |
+| 源仓库（`PluginRepoRoute`） | 同一列表的仓库模式。无目录时可直接打开[仓库设置](app/src/main/java/com/exio/inkleaf/ui/SourceRepoSheet.kt)：HTTPS 索引、加载或恢复默认。已安装行进详情，按钮负责安装、重新安装或更新。全部更新区分成功、失败和未尝试。 |
+| [从文件或 URL 导入](app/src/main/java/com/exio/inkleaf/ui/ImportSourceScreens.kt)（`ImportFromFileRoute`、`ImportFromUrlRoute`） | 选漫画源 ZIP 包或填写 HTTPS 下载地址 → 安装中 → 失败说明或结果卡。未激活时详情不请求设置或账号，恢复默认不可用。仓库中有对应条目时可重新安装，否则重新导入原包。 |
 | 漫画源详情（`SourceDetailRoute` · [SourceDetailScreen](app/src/main/java/com/exio/inkleaf/ui/SourceDetailScreen.kt)） | 源信息、异常与恢复运行、按源分区排列的设置和动作、选项面板、受保护值编辑、账号面板。更多 → 恢复默认或卸载确认。忙碌时限制返回，普通退出先保存待写入项。 |
 | 漫画源账号（`SourceAccountsRoute` · [SourceAccountsScreen](app/src/main/java/com/exio/inkleaf/ui/SourceAccountsScreen.kt)） | 从发现或设置进入。加载、无可管理账号、部分失败、刷新。点源进账号面板；已登录时按源能力提供上架联动偏好和网站收藏入口。 |
 
@@ -143,7 +143,7 @@
 
 | 现象 | 一起对照 | 优先定位 |
 | --- | --- | --- |
-| 封面、标题、进度或裁剪不一致 | 书架本地与在线、发现网格与列表、网站收藏 | `ComicCard`、`OnlineBookmarkedCard`、`DiscoverComicItem` 分别实现；[GridDefaults](app/src/main/java/com/exio/inkleaf/ui/GridDefaults.kt) 和 `ComicCover` 只覆盖部分共性。 |
+| 封面、标题、进度或裁剪不一致 | 书架本地与在线、发现网格与列表、网站收藏 | 书架共用 `ShelfComicCard`，发现另看 `DiscoverComicItem`；[GridDefaults](app/src/main/java/com/exio/inkleaf/ui/GridDefaults.kt) 与 [ComicCover](app/src/main/java/com/exio/inkleaf/ui/ComicCover.kt) 管理尺寸、图片请求与占位。 |
 | 行、字段、面板标题或留白不同 | 设置、源详情、账号、添加与筛选 | [ExpressiveComponents](app/src/main/java/com/exio/inkleaf/ui/ExpressiveComponents.kt)、[Sheets](app/src/main/java/com/exio/inkleaf/ui/Sheets.kt)；阅读器另看 `ReaderAttachedPanel`。 |
 | 提示、确认、撤销或错误位置不同 | 书架、历史、已保存、图册、阅读器 | [Feedback](app/src/main/java/com/exio/inkleaf/ui/Feedback.kt)、[ErrorStateUi](app/src/main/java/com/exio/inkleaf/ui/ErrorStateUi.kt)，再查各页自己的对话框和消息宿主。 |
 | 标记对象或章节位置不对 | 本地与在线阅读、书签列表、已保存 | [ReaderMarks](app/src/main/java/com/exio/inkleaf/ui/ReaderMarks.kt)、[ReaderPresentationModels](app/src/main/java/com/exio/inkleaf/ui/ReaderPresentationModels.kt)、[ReaderChapterWindow](app/src/main/java/com/exio/inkleaf/ui/ReaderChapterWindow.kt)。 |
