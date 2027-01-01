@@ -2,21 +2,12 @@ package com.exio.inkleaf.data
 
 import kotlinx.serialization.Serializable
 
-/** Stable, source-aware identity for content opened by the host reader. */
-sealed interface ReaderContentIdentity
-
-@Serializable
-data class LocalContentIdentity(val fileKey: String) : ReaderContentIdentity {
-    init {
-        require(fileKey.isNotBlank()) { "fileKey must not be blank" }
-    }
-}
-
+/** Stable, source-aware identity for online content opened by the host reader. */
 @Serializable
 data class OnlineContentIdentity(
     val pluginId: String,
     val sourceId: String,
-) : ReaderContentIdentity {
+) {
     init {
         require(pluginId.isNotBlank()) { "pluginId must not be blank" }
         require(sourceId.isNotBlank()) { "sourceId must not be blank" }

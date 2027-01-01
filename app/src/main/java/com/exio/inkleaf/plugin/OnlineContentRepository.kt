@@ -267,11 +267,6 @@ class OnlineContentRepository(
             added
         }
 
-    fun listPageBookmarks(): List<OnlinePageBookmark> =
-        synchronized(lock) {
-            read().records.flatMap { it.pageBookmarks }.sortedByDescending { it.addedAtMs }
-        }
-
     fun addPageBookmark(
         location: OnlinePageLocation,
         chapterTitleSnapshot: String? = null,
@@ -309,11 +304,6 @@ class OnlineContentRepository(
                 val next = current.pageBookmarks.filterNot { it.location.identity == identity }
                 current.copy(pageBookmarks = next) to (next.size != current.pageBookmarks.size)
             }
-        }
-
-    fun listPageFavorites(): List<OnlinePageFavorite> =
-        synchronized(lock) {
-            read().records.flatMap { it.pageFavorites }.sortedByDescending { it.addedAtMs }
         }
 
     /**
@@ -415,17 +405,6 @@ class OnlineContentRepository(
             // favorite.
             deleteObsoleteSnapshot(removed.snapshot.relativePath)
             true
-        }
-
-    fun listReadingSessions(): List<OnlineReadingSessionRecord> =
-        synchronized(lock) {
-            read()
-                .records
-                .flatMap { it.readingSessions }
-                .sortedWith(
-                    compareByDescending<OnlineReadingSessionRecord> { it.endedAtMs }
-                        .thenByDescending { it.sessionId }
-                )
         }
 
     fun recordReadingSession(session: OnlineReadingSessionRecord): OnlineReadingSessionRecord =

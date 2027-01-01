@@ -161,6 +161,5 @@ class FavoriteRepository(context: Context) {
         private const val PAGES_DIR = "pages"
         private const val THUMBS_DIR = "thumbs"
         private const val THUMB_TARGET_WIDTH = 360
-
     }
 }

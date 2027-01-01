@@ -1217,7 +1217,7 @@ class ComicRepository(context: Context) {
     suspend fun approveSeriesFolderExpansion(folderId: Long): ScanResult =
         syncMutex.withLock {
             val folder =
-                folderDao.getAll().firstOrNull { it.id == folderId }
+                folderDao.getById(folderId)
                     ?: return@withLock ScanResult(0, 0, 0, 0, listOf("目录不存在"))
             val warnings = mutableListOf<String>()
             val failed = mutableListOf<String>()

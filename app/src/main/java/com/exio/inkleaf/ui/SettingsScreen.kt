@@ -77,6 +77,7 @@ fun SettingsScreen(
     val cacheMessage by viewModel.cacheMessage.collectAsStateWithLifecycle()
     val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val installedVersion = remember(context) { appVersionName(context) }
     var showCacheLimitSheet by rememberSaveable { mutableStateOf(false) }
     var showClearOnlineCacheDialog by rememberSaveable { mutableStateOf(false) }
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
@@ -344,7 +345,7 @@ fun SettingsScreen(
                         is AppUpdateState.UpToDate -> "已是最新版本"
                         is AppUpdateState.Idle ->
                             inlineUpdateVersion?.let { "发现新版本 $it" }
-                                ?: "当前版本：${appVersionName(context)}"
+                                ?: "当前版本：$installedVersion"
                     },
                 enabled = updateState !is AppUpdateState.Checking,
                 onClick = { updateViewModel.checkForUpdate() },
@@ -415,7 +416,7 @@ fun SettingsScreen(
             sheetState = rememberExpandOnlySheetState(),
         ) {
             AboutSheetContent(
-                versionName = remember(context) { appVersionName(context) },
+                versionName = installedVersion,
                 onOpenGitHub = {
                     context.startActivity(Intent(Intent.ACTION_VIEW, GITHUB_URL.toUri()))
                 },

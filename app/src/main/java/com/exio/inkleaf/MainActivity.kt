@@ -350,22 +350,6 @@ private fun RowScope.CompactBottomBarItem(
     }
 }
 
-@Composable
-private fun RowScope.CompactBottomBarPlaceholder(iconRes: Int) {
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)
-
-    Box(
-        modifier = Modifier.weight(1f).height(48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = tint,
-        )
-    }
-}
-
 class MainActivity : AppCompatActivity() {
     private var externalOpenSequence = 0L
     private var externalOpenRequests by mutableStateOf(emptyList<ExternalOpenRequest>())
