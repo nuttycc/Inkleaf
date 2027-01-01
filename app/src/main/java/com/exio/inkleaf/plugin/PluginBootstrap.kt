@@ -1,10 +1,9 @@
 package com.exio.inkleaf.plugin
 
-import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/** Builds the single bootstrap evaluation used before all business RPC calls. */
+/** Factory evaluated before main.js. Only its closure sees the native message function. */
 internal object PluginBootstrap {
     private val json = Json { explicitNulls = false }
 
@@ -12,28 +11,24 @@ internal object PluginBootstrap {
     private const val HOST_OBJECT_INDENT = "              "
 
     fun script(
-        mainScript: String,
-        portName: String,
         requiredMethods: Set<String>,
         hostMethods: List<PluginHostMethod>,
     ): String {
-        val encodedMainScript = json.encodeToString(String.serializer(), mainScript)
-        val encodedPortName = json.encodeToString(String.serializer(), portName)
         val encodedRequiredMethods = json.encodeToString(requiredMethods.sorted())
         // Generated from the host's own capability catalogue rather than written out here, so the
         // JS surface and the Kotlin dispatch cannot drift apart.
         val hostObject = renderPluginHostObject(hostMethods, indent = HOST_OBJECT_INDENT)
         return """
-            (async function() {
-              const port = await android.getNamedPort($encodedPortName);
+            (function(post) {
               const pending = new Map();
-              const invocations = new Map();
+              let invocation = null;
+              let response = null;
               let nextId = 0;
               let registration = null;
               let registered = false;
 
               function send(message) {
-                port.postMessage(JSON.stringify(message));
+                post(JSON.stringify(message));
               }
 
               function errorPayload(error) {
@@ -77,9 +72,14 @@ internal object PluginBootstrap {
 
               function hostCall(method, params, signal) {
                 const requestId = "p-" + (++nextId);
+                // A finally block may still need to release a body after its caller aborted.
+                const cleanup = method === "http.close";
+                if (cleanup) signal = null;
                 return new Promise(function(resolve, reject) {
                   let abortListener = null;
                   const pendingCall = {
+                    method: method,
+                    abort: function() { abortListener(); },
                     resolve: resolve,
                     reject: reject,
                     cleanup: function() {
@@ -96,14 +96,21 @@ internal object PluginBootstrap {
                     reject(error);
                   };
                   pending.set(requestId, pendingCall);
+                  if (!cleanup && ((signal && signal.aborted) ||
+                      (invocation && invocation.controller.signal.aborted))) {
+                    abortListener();
+                    return;
+                  }
                   if (signal) {
-                    if (signal.aborted) {
-                      abortListener();
-                      return;
-                    }
                     signal.addEventListener("abort", abortListener, { once: true });
                   }
-                  send({ kind: "host_request", requestId: requestId, method: method, params: params || {} });
+                  try {
+                    send({ kind: "host_request", requestId: requestId, method: method, params: params || {} });
+                  } catch (error) {
+                    pending.delete(requestId);
+                    pendingCall.cleanup();
+                    reject(error);
+                  }
                 });
               }
 
@@ -125,13 +132,16 @@ internal object PluginBootstrap {
                 enumerable: false
               });
 
-              port.onmessage = function(event) {
-                let message;
-                try {
-                  message = JSON.parse(event.data);
-                } catch (error) {
-                  return;
+              function receive(encoded) {
+                // Kotlin polls only after KiteJS has drained the outer call's microtasks.
+                if (encoded === undefined) {
+                  if (response === null || pending.size !== 0) return null;
+                  const completed = response;
+                  response = null;
+                  invocation = null;
+                  return completed;
                 }
+                const message = JSON.parse(encoded);
                 if (message.kind === "host_response") {
                   const pendingCall = pending.get(message.requestId);
                   if (!pendingCall) return;
@@ -142,13 +152,17 @@ internal object PluginBootstrap {
                   return;
                 }
                 if (message.kind === "cancel") {
-                  const controller = invocations.get(message.requestId);
-                  if (controller) controller.abort();
+                  if (invocation && invocation.id === message.requestId) {
+                    invocation.controller.abort();
+                    for (const call of Array.from(pending.values())) {
+                      if (call.method !== "http.close") call.abort();
+                    }
+                  }
                   return;
                 }
                 if (message.kind !== "request") return;
                 const controller = createAbortController();
-                invocations.set(message.requestId, controller);
+                invocation = { id: message.requestId, controller: controller };
                 Promise.resolve().then(function() {
                   if (!registration || typeof registration[message.method] !== "function") {
                     const error = new Error("Plugin method is not registered: " + message.method);
@@ -157,26 +171,23 @@ internal object PluginBootstrap {
                   }
                   return registration[message.method](message.params || {}, { signal: controller.signal });
                 }).then(function(result) {
-                  send({ kind: "response", requestId: message.requestId, result: result === undefined ? null : result });
+                  response = JSON.stringify({ kind: "response", requestId: message.requestId, result: result === undefined ? null : result });
                 }).catch(function(error) {
-                  send({ kind: "response", requestId: message.requestId, error: errorPayload(error) });
-                }).finally(function() {
-                  invocations.delete(message.requestId);
+                  response = JSON.stringify({ kind: "response", requestId: message.requestId, error: errorPayload(error) });
                 });
-              };
-
-              const mainScript = $encodedMainScript;
-              (0, eval)(mainScript);
-              if (!registered) throw new Error("PLUGIN_NOT_REGISTERED");
-              const requiredMethods = $encodedRequiredMethods;
-              for (const method of requiredMethods) {
-                if (typeof registration[method] !== "function") {
-                  throw new Error("PLUGIN_MISSING_METHOD:" + method);
-                }
               }
-              send({ kind: "ready" });
-              return "BOOTSTRAPPED";
-            })()
+
+              return function finishRegistration() {
+                if (!registered) throw new Error("PLUGIN_NOT_REGISTERED");
+                for (const method of $encodedRequiredMethods) {
+                  if (typeof registration[method] !== "function") {
+                    throw new Error("PLUGIN_MISSING_METHOD:" + method);
+                  }
+                }
+                response = JSON.stringify({ kind: "ready" });
+                return receive;
+              };
+            })
         """
             .trimIndent()
     }

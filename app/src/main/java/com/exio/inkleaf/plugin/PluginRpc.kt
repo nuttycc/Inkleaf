@@ -224,16 +224,13 @@ class PluginRpcCodec(
     }
 }
 
-fun interface PluginRpcTransport {
+interface PluginRpcTransport {
     fun send(message: String)
-
-    fun sendRequest(message: String, timeoutMs: Long) = send(message)
+    fun sendRequest(message: String, timeoutMs: Long)
 }
 
 fun interface PluginRpcHostHandler {
     suspend fun handle(method: String, params: JsonElement): JsonElement
-
-    fun clearCancelledBodies() {}
 }
 
 /** One top-level call owns all Host work on this connection until both sides are idle. */
@@ -259,9 +256,9 @@ class PluginRpcClient(
     private val stateLock = Any()
     private val closed = AtomicBoolean(false)
 
-    suspend fun awaitReady(timeoutMs: Long = PluginRuntimePolicy.LIGHT_DEADLINE_MS) {
-        withTimeoutOrNull(timeoutMs) { ready.await() }
-            ?: throw PluginRpcException(PluginRpcError(PluginErrorCode.TIMEOUT, "Plugin bootstrap timed out", true))
+    suspend fun awaitReady() {
+        ready.await()
+        awaitHostJobs()
     }
 
     suspend fun call(
@@ -301,8 +298,12 @@ class PluginRpcClient(
     private suspend fun awaitIdle(call: Invocation): PluginRpcMessage.Response {
         val response = call.result.await()
         // The service sends the response only after the JS turn and its microtasks have drained.
-        synchronized(stateLock) { hostRequests.values.map { it.job } }.joinAll()
+        awaitHostJobs()
         return response
+    }
+
+    private suspend fun awaitHostJobs() {
+        synchronized(stateLock) { hostRequests.values.map { it.job } }.joinAll()
     }
 
     private suspend fun cancelAndDrain(call: Invocation) {
@@ -317,16 +318,18 @@ class PluginRpcClient(
         }.getOrNull()
         if (drained == null) {
             failAll(PluginRpcException(PluginRpcError(PluginErrorCode.CANCELLED, "Plugin did not stop")))
-        } else {
-            hostHandler?.clearCancelledBodies()
         }
     }
 
-    fun onMessage(encoded: String) {
+    fun onMessage(encoded: String, completed: Boolean) {
         if (closed.get()) return
         val message =
             try {
-                codec.decode(encoded)
+                codec.decode(encoded).also { decoded ->
+                    // Only the isolated engine loop can report a completed turn. A JS Host
+                    // message cannot release the caller's permit while JS is still executing.
+                    check(completed == (decoded is PluginRpcMessage.Response || decoded == PluginRpcMessage.Ready))
+                }
             } catch (error: Throwable) {
                 failAll(
                     PluginRpcException(
@@ -340,35 +343,31 @@ class PluginRpcClient(
                 return
             }
         when (message) {
-            PluginRpcMessage.Ready -> if (!closed.get()) ready.complete(Unit)
+            PluginRpcMessage.Ready -> if (!ready.complete(Unit)) unexpectedMessage()
             is PluginRpcMessage.Response -> {
-                if (message.hostResponse) return
-                val call = synchronized(stateLock) { active } ?: return
-                if (message.requestId == call.id) call.result.complete(message)
+                val call = synchronized(stateLock) { active }
+                if (message.hostResponse || call == null || call.id != message.requestId ||
+                    !call.result.complete(message)) unexpectedMessage()
             }
             is PluginRpcMessage.HostRequest -> handleHostRequest(message)
-            is PluginRpcMessage.Request -> {
-                failAll(
-                    PluginRpcException(
-                        PluginRpcError(
-                            PluginErrorCode.PLUGIN_PROTOCOL,
-                            "Unexpected request direction",
-                        )
-                    )
-                )
-            }
+            is PluginRpcMessage.Request -> unexpectedMessage()
             is PluginRpcMessage.Cancel -> {
                 synchronized(stateLock) { hostRequests[message.requestId] }?.job?.cancel()
             }
         }
     }
 
+    private fun unexpectedMessage() {
+        failAll(PluginRpcException(PluginRpcError(PluginErrorCode.PLUGIN_PROTOCOL, "Unexpected plugin message")))
+    }
+
     fun failAll(error: PluginRpcException) {
         if (!closed.compareAndSet(false, true)) return
+        // Mark the runtime unusable before resuming any waiter that may release its permit.
+        onFailure(error)
+        scope.cancel()
         synchronized(stateLock) { active }?.result?.completeExceptionally(error)
         ready.completeExceptionally(error)
-        scope.cancel()
-        onFailure(error)
     }
 
     override fun close() {
@@ -421,7 +420,7 @@ class PluginRpcClient(
                         )
                 active?.cancelling == true && message.method != "http.close" ->
                     rejection = PluginRpcError(PluginErrorCode.CANCELLED, "Plugin call cancelled")
-                active == null || active?.result?.isCompleted == true ->
+                ready.isCompleted && (active == null || active?.result?.isCompleted == true) ->
                     rejection = PluginRpcError(PluginErrorCode.PLUGIN_PROTOCOL, "No active plugin call")
                 hostRequests.size >= maxPending ->
                     rejection =

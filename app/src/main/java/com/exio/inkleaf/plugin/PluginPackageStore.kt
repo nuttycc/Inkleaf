@@ -95,11 +95,16 @@ class PluginPackageStore(
         }
     }
 
-    fun recordFatalFailure(pluginId: String, nowMs: Long = clockMs()): InstalledPlugin? {
+    fun recordFatalFailure(
+        pluginId: String,
+        nowMs: Long = clockMs(),
+        expectedVersion: String? = null,
+    ): InstalledPlugin? {
         requireValidPluginId(pluginId)
         return synchronized(lock) {
             val directory = pluginDirectory(pluginId)
             val state = readState(directory) ?: return@synchronized null
+            if (expectedVersion != null && state.activeVersion != expectedVersion) return@synchronized null
             val recent = state.fatalFailureTimesMs.filter { nowMs - it < HEALTH_WINDOW_MS } + nowMs
             val nextState =
                 state.copy(

@@ -10,10 +10,11 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -117,7 +118,7 @@ private data class PluginBodyHandle(
     val createdAtMs: Long,
 )
 
-/** Host capability implementation used by one plugin isolate. */
+/** Main-process capabilities and resources belonging to one plugin connection. */
 class PluginHostSession(
     private val pluginId: String,
     pluginDirectory: File,
@@ -129,11 +130,11 @@ class PluginHostSession(
     private val settingsReader: PluginSettingsReader = PluginSettingsReader { _, _ -> null },
     private val networkContext: Context? = null,
 ) : PluginRpcHostHandler, AutoCloseable {
-    private val closed = AtomicBoolean(false)
+    private val closed = CompletableDeferred<Unit>()
     private val lifecycleLock = Any()
-    private val kv = PluginKvStore(pluginDirectory.resolve("kv.json"), json)
+    private val kv = PluginKvStore(pluginDirectory.resolve("kv.json"), json, ::persistIfOpen)
     private val cookieJar by lazy {
-        PersistentPluginCookieJar(pluginDirectory.resolve("cookies.json"), json)
+        PersistentPluginCookieJar(pluginDirectory.resolve("cookies.json"), json, ::persistIfOpen)
     }
     private val httpSemaphore = Semaphore(PluginRuntimePolicy.MAX_PLUGIN_HTTP_CONCURRENCY)
     private val bodyHandles = ConcurrentHashMap<String, PluginBodyHandle>()
@@ -236,7 +237,7 @@ class PluginHostSession(
     }
 
     override suspend fun handle(method: String, params: JsonElement): JsonElement {
-        if (closed.get()) throw hostError("Plugin host session is closed")
+        if (closed.isCompleted) throw hostError("Plugin host session is closed")
         val entry =
             hostMethodsByName[method]
                 ?: throw PluginRpcException(
@@ -245,9 +246,16 @@ class PluginHostSession(
         return entry.invoke(this, params)
     }
 
+    // An old OkHttp callback or a cancelled write must not overwrite a replacement session's files.
+    private fun persistIfOpen(file: File, value: String) {
+        synchronized(lifecycleLock) {
+            if (!closed.isCompleted) writeAtomically(file, value)
+        }
+    }
+
     override fun close() {
         synchronized(lifecycleLock) {
-            if (!closed.compareAndSet(false, true)) return
+            if (!closed.complete(Unit)) return
             bodyHandles.clear()
             if (httpClientDelegate.isInitialized()) {
                 httpClient.dispatcher.cancelAll()
@@ -258,7 +266,7 @@ class PluginHostSession(
     }
 
     private suspend fun httpRequest(request: PluginHttpRequest): PluginHttpResponse {
-        if (closed.get()) throw hostError("Plugin host session is closed")
+        if (closed.isCompleted) throw hostError("Plugin host session is closed")
         val url = request.url.toHttpUrlOrNull() ?: throw invalidArgumentError("Invalid HTTP URL")
         if (url.scheme != "http" && url.scheme != "https") {
             throw invalidArgumentError("Only http and https URLs are allowed")
@@ -304,11 +312,12 @@ class PluginHostSession(
                 error,
             )
         }
-        return globalHttpSemaphore.withPermit {
-            httpSemaphore.withPermit {
+        // A plugin's fifth request must wait without taking a slot away from other plugins.
+        return httpSemaphore.withPermit {
+            globalHttpSemaphore.withPermit {
                 val callFactory =
                     synchronized(lifecycleLock) {
-                        if (closed.get()) throw hostError("Plugin host session is closed")
+                        if (closed.isCompleted) throw hostError("Plugin host session is closed")
                         httpCallFactoryDelegate.value
                     }
                 executeHttp(callFactory, builder.build())
@@ -354,12 +363,26 @@ class PluginHostSession(
             // the body. Keep this job (and its permits) alive until the callback has finished.
             if (!result.isCompleted) {
                 call.cancel()
-                withContext(NonCancellable) { result.join() }
+                withContext(NonCancellable) {
+                    select<Unit> {
+                        result.onJoin { }
+                        closed.onJoin { }
+                    }
+                }
             }
         }
     }
 
-    override fun clearCancelledBodies() = bodyHandles.clear()
+    internal suspend fun <T> withBodyCleanup(call: suspend () -> T): T {
+        val retained = bodyHandles.keys.toSet()
+        return try {
+            call()
+        } catch (error: CancellationException) {
+            // A response may have produced a handle just before JS aborted its Promise.
+            bodyHandles.keys.removeIf { it !in retained }
+            throw error
+        }
+    }
 
     private fun readResponse(response: Response): PluginHttpResponse {
         val bytes = response.body.readBounded(PluginRuntimePolicy.MAX_HTTP_RESPONSE_BYTES.toLong())
@@ -375,7 +398,7 @@ class PluginHostSession(
         }
         val handle = "b-${UUID.randomUUID()}"
         synchronized(lifecycleLock) {
-            if (closed.get()) throw hostError("Plugin host session is closed")
+            if (closed.isCompleted) throw hostError("Plugin host session is closed")
             bodyHandles[handle] = PluginBodyHandle(pluginId, bytes, clockMs())
             trimBodyHandles()
         }
@@ -489,6 +512,7 @@ private data class StoredCookie(
 private class PersistentPluginCookieJar(
     private val file: File,
     private val json: Json,
+    private val write: (File, String) -> Unit,
 ) : CookieJar {
     private val lock = Any()
     private val cookies = mutableListOf<StoredCookie>()
@@ -573,7 +597,7 @@ private class PersistentPluginCookieJar(
     }
 
     private fun persist() {
-        writeAtomically(file, json.encodeToString(cookies))
+        write(file, json.encodeToString(cookies))
     }
 }
 
@@ -609,6 +633,7 @@ private fun Cookie.toStored() =
 private class PluginKvStore(
     private val file: File,
     private val json: Json,
+    private val persist: (File, String) -> Unit,
 ) {
     private val lock = Any()
 
@@ -676,7 +701,7 @@ private class PluginKvStore(
     }
 
     private fun write(value: String) {
-        writeAtomically(file, value)
+        persist(file, value)
     }
 
     private fun validateKey(key: String) {
