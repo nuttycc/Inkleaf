@@ -108,6 +108,7 @@ fun PluginDiscoverScreen(
     onOpenComic: (String, ComicSummary) -> Unit = { _, _ -> },
     onOpenSources: () -> Unit = {},
     onOpenRepository: () -> Unit = {},
+    sourceRevision: Int = 0,
     onOpenAccounts: () -> Unit = {},
     onOpenSource: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -142,7 +143,7 @@ fun PluginDiscoverScreen(
 
     BackHandler(enabled = mode == DiscoverViewModel.Mode.SEARCH, onBack = viewModel::exitSearch)
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(sourceRevision) {
         viewModel.refreshSources()
     }
 

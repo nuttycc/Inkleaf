@@ -8,20 +8,12 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Stable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
-
-internal enum class SourceFeedbackKind {
-    INFO,
-    ERROR,
-}
 
 internal data class SourceSnackbarVisuals(
     override val message: String,
-    val kind: SourceFeedbackKind,
+    val isError: Boolean,
     override val actionLabel: String? = null,
     override val withDismissAction: Boolean = false,
     override val duration: SnackbarDuration = SnackbarDuration.Short,
@@ -31,45 +23,30 @@ internal data class SourceSnackbarVisuals(
  * Transient feedback shared by the source screens. Results that need reading stay on the screen that
  * raised them; this carries the outcomes a user watches land in a list they are already looking at.
  */
-@Stable
-internal class SourceFeedback(
-    val hostState: SnackbarHostState,
-    private val scope: CoroutineScope,
-) {
-    fun show(
-        message: String,
-        kind: SourceFeedbackKind = SourceFeedbackKind.INFO,
-        actionLabel: String? = null,
-        onAction: () -> Unit = {},
-    ) {
-        scope.launch {
-            val result =
-                hostState.showSnackbar(
-                    SourceSnackbarVisuals(
-                        message = message,
-                        kind = kind,
-                        actionLabel = actionLabel,
-                        withDismissAction = actionLabel != null,
-                        duration = if (kind == SourceFeedbackKind.ERROR) SnackbarDuration.Long else SnackbarDuration.Short,
-                    )
+@Composable
+internal fun SourceSnackbarHost(coordinator: SourceInstallCoordinator, onOpenSource: (String) -> Unit) {
+    val hostState = remember { SnackbarHostState() }
+    val message = coordinator.notice
+    LaunchedEffect(message) {
+        if (message == null) return@LaunchedEffect
+        val id = message.openPluginId
+        try {
+            val result = hostState.showSnackbar(
+                SourceSnackbarVisuals(
+                    message = message.text,
+                    isError = message.isError,
+                    actionLabel = id?.let { "查看详情" },
+                    withDismissAction = id != null,
+                    duration = if (message.isError || id != null) SnackbarDuration.Long else SnackbarDuration.Short,
                 )
-            if (result == SnackbarResult.ActionPerformed) onAction()
+            )
+            if (result == SnackbarResult.ActionPerformed && id != null && !coordinator.busy) onOpenSource(id)
+        } finally {
+            coordinator.consumeNotice(message)
         }
     }
-}
-
-@Composable
-internal fun rememberSourceFeedback(): SourceFeedback {
-    val hostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    return remember(hostState, scope) { SourceFeedback(hostState, scope) }
-}
-
-@Composable
-internal fun SourceSnackbarHost(hostState: SnackbarHostState) {
     SnackbarHost(hostState) { data ->
-        val isError =
-            (data.visuals as? SourceSnackbarVisuals)?.kind == SourceFeedbackKind.ERROR
+        val isError = (data.visuals as? SourceSnackbarVisuals)?.isError == true
         if (isError) {
             Snackbar(
                 snackbarData = data,

@@ -617,6 +617,7 @@ class MainActivity : AppCompatActivity() {
                                     }
                                     composable<PluginDiscoverRoute> {
                                         PluginDiscoverScreen(
+                                            sourceRevision = sourceRepo.sourceRevision,
                                             onOpenRepository = { outerNavController.navigate(PluginRepoRoute) },
                                             onOpenAccounts = { outerNavController.navigate(SourceAccountsRoute) },
                                             onOpenComic = { pluginId, comic ->
@@ -770,6 +771,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         composable<SourceAccountsRoute> {
                             SourceAccountsScreen(
+                                sourceRevision = sourceRepo.sourceRevision,
                                 onOpenSources = { outerNavController.navigate(SourcesRoute) },
                                 onBack = { outerNavController.popBackStack() },
                                 onAccount = { outerNavController.navigate(SourceDetailRoute(it, openAccount = true)) },

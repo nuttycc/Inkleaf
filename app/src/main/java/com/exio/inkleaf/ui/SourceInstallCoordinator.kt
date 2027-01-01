@@ -10,142 +10,177 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.exio.inkleaf.InkleafApplication
+import com.exio.inkleaf.plugin.InstalledPlugin
 import com.exio.inkleaf.plugin.PluginDownloadSource
 import com.exio.inkleaf.plugin.PluginInstallResult
-import com.exio.inkleaf.plugin.PluginManager
 import com.exio.inkleaf.plugin.PluginRepoEntry
 import com.exio.inkleaf.plugin.PluginRuntimeUnavailableException
 import com.exio.inkleaf.plugin.PluginUpdateCandidate
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * The one gate every source install goes through.
- *
- * It owns the busy gate, the list refresh afterwards, and the wording of each outcome, so the source
- * list, the repository screen and both import screens cannot disagree about what "installing a
- * source" means. Install outcomes are either announced (the list screens, where the user is already
- * looking at the result land) or placed on the screen that raised them (the import screens, which the
- * user is about to leave).
- */
+internal data class SourceInstallProgress(
+    val id: String,
+    val name: String,
+    val verb: SourceInstallVerb,
+    val position: Int? = null,
+    val total: Int? = null,
+) {
+    val text: String get() = buildString {
+        if (position != null) append("$position / $total · ")
+        append("${verb.working}：$name")
+    }
+}
+
+/** Both list destinations share this gate, including the read back after a rollback. */
 @Stable
 internal class SourceInstallCoordinator(
-    private val pluginManager: PluginManager,
-    private val feedback: SourceFeedback,
+    application: InkleafApplication,
     private val scope: CoroutineScope,
-    private val refresh: suspend () -> Unit,
-    private val onOpenSource: (String) -> Unit,
+    private val onSourcesChanged: () -> Unit = {},
 ) {
-    private var _busy by mutableStateOf(false)
+    private val manager = application.pluginManager
+    private val store = SourceUpdateReportStore(File(application.noBackupFilesDir, "plugin-repo/update-report.json"))
+    var plugins by mutableStateOf<List<InstalledPlugin>?>(null)
+        private set
+    var loadFailed by mutableStateOf(false)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var progress by mutableStateOf<SourceInstallProgress?>(null)
+        private set
+    var notice by mutableStateOf<SourceInstallMessage?>(null)
+        private set
+    var report by mutableStateOf<SourceUpdateReport?>(null)
+        private set
 
-    /** True while a gated operation is in flight. */
-    var busy: Boolean
-        get() = _busy
-        private set(value) {
-            _busy = value
+    fun refresh() = runGuarded { readInstalled() }
+
+    private suspend fun readInstalled() {
+        try {
+            val installed = withContext(Dispatchers.IO) { manager.installed() }
+            if (report == null) report = store.read()
+            plugins = installed
+            loadFailed = false
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            plugins = null
+            loadFailed = true
         }
+    }
 
-    /**
-     * Runs [operation] under the busy gate, refreshing afterwards and reporting failures. Installs
-     * run one at a time: each activates (and, on failure, rolls back) a plugin runtime, so
-     * overlapping them would only add contention.
-     */
-    fun runOperation(operation: suspend () -> Unit) =
-        runGuarded {
-            try {
-                operation()
-                refresh()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                feedback.show("操作失败：${error.sourceFailureReason()}", SourceFeedbackKind.ERROR)
-                runCatching { refresh() }
-            }
-        }
-
-    /**
-     * Runs [operation] under the same gate without refreshing or reporting, so the caller owns how
-     * a failure reads. Used by work that shares the gate but is not an install, like loading the
-     * repository index.
-     */
-    fun runGuarded(operation: suspend () -> Unit) {
+    private fun runGuarded(operation: suspend () -> Unit) {
         if (busy) return
-        _busy = true
+        busy = true
         scope.launch {
             try {
                 operation()
             } finally {
-                if (currentCoroutineContext().isActive) _busy = false
+                if (progress != null) onSourcesChanged()
+                progress = null
+                busy = false
             }
         }
     }
 
-    /** Installs a repository entry, which may be a first install, so it reads as an install. */
-    fun install(entry: PluginRepoEntry) {
-        installEntry(entry, entry.name, SourceInstallVerb.Install)
+    fun consumeNotice(message: SourceInstallMessage) {
+        if (notice === message) notice = null
     }
 
-    /** Updates a source the device list already holds, so a success reads as an update. */
-    fun update(entry: PluginRepoEntry, sourceName: String) {
-        installEntry(entry, sourceName, SourceInstallVerb.Update)
+    fun install(entry: PluginRepoEntry, name: String) = runGuarded {
+        notice = null
+        progress = SourceInstallProgress(entry.id, name, SourceInstallVerb.Install)
+        val message = try {
+            val outcome = manager.installUrl(entry.downloadSource(), activate = true)
+            sourceInstallMessage(outcome, SourceInstallVerb.Install, name)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            SourceInstallMessage("$name 安装失败：${error.sourceFailureReason()}", isError = true)
+        }
+        readInstalled()
+        notice = message
     }
 
-    /** Installs every pending update in sequence and reports the tally. */
-    fun updateAll(candidates: List<PluginUpdateCandidate>) =
-        runOperation {
-            val outcomes = mutableListOf<PluginInstallResult?>()
-            var failure: String? = null
-            for (candidate in candidates) {
-                try {
-                    outcomes += pluginManager.installUrl(candidate.entry.downloadSource(), activate = true)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    outcomes.add(null)
-                    if (error is PluginRuntimeUnavailableException) {
-                        // 其他漫画源依赖同一运行环境。停止下载，单列尚未尝试的数量。
-                        failure = error.sourceFailureReason()
-                        break
+    fun update(url: String, entry: PluginRepoEntry, name: String, active: String) =
+        updateEntries(url, listOf(PluginUpdateCandidate(entry, active, entry.version)), singleName = name)
+
+    fun updateAll(url: String, candidates: List<PluginUpdateCandidate>) = updateEntries(url, candidates)
+
+    /** A single retry replaces only its own failure. Successful entries are never queued for retry. */
+    private fun updateEntries(url: String, candidates: List<PluginUpdateCandidate>, singleName: String? = null) =
+        runGuarded {
+            notice = null
+            val previous = report?.takeIf { it.repository == url }?.problems.orEmpty()
+            val problems = previous.toMutableMap()
+            var failed = 0
+            var skipped = 0
+            var stopped: String? = null
+            var singleResult: SourceInstallMessage? = null
+            for ((index, candidate) in candidates.withIndex()) {
+                val entry = candidate.entry
+                val skip = stopped != null
+                val reason = if (skip) {
+                    skipped++
+                    stopped
+                } else {
+                    val name = singleName ?: entry.name
+                    progress = SourceInstallProgress(
+                        id = entry.id,
+                        name = name,
+                        verb = SourceInstallVerb.Update,
+                        position = if (singleName == null) index + 1 else null,
+                        total = candidates.size,
+                    )
+                    try {
+                        val outcome = manager.installUrl(entry.downloadSource(), activate = true)
+                        if (singleName != null) singleResult = sourceInstallMessage(outcome, SourceInstallVerb.Update, name)
+                        outcome.failureReason()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        val reason = error.sourceFailureReason()
+                        if (error is PluginRuntimeUnavailableException) stopped = reason
+                        if (singleName != null) singleResult = SourceInstallMessage("$name 更新失败：$reason", true)
+                        reason
                     }
-                    if (failure == null) failure = "${candidate.entry.name}：${error.sourceFailureReason()}"
+                }
+                if (reason == null) {
+                    problems.remove(entry.id)
+                } else {
+                    if (!skip) failed++
+                    problems[entry.id] = SourceUpdateProblem(
+                        candidate.installedVersion, entry.version, entry.sha256, reason, skip,
+                    )
                 }
             }
-            val summary = summarizeUpdateAll(outcomes)
-            val skipped = candidates.size - outcomes.size
-            feedback.show(
-                buildString {
-                    append(summary.text)
+            val next = SourceUpdateReport(url, problems)
+            report = next
+            val saved = problems == previous || store.save(next)
+            readInstalled()
+            val result = singleResult ?: SourceInstallMessage(
+                text = buildString {
+                    append("已更新 ${candidates.size - failed - skipped} 个漫画源")
+                    if (failed > 0) append("，$failed 个失败")
                     if (skipped > 0) append("，$skipped 个未尝试")
-                    failure?.let { append("。$it") }
                 },
-                if (summary.isError) SourceFeedbackKind.ERROR else SourceFeedbackKind.INFO,
+                isError = failed > 0,
             )
+            notice = if (saved) result else result.copy(text = "${result.text}。更新记录未保存", isError = true)
         }
 
-    /**
-     * Installs a package from a download URL under the shared gate. The outcome is placed on the
-     * screen that asked for it rather than announced, because that screen is about to be left.
-     */
     fun installUrl(source: PluginDownloadSource, onOutcome: (PluginInstallResult?, String?) -> Unit) {
-        place(onOutcome) { pluginManager.installUrl(source, activate = true) }
+        place(onOutcome) { manager.installUrl(source, activate = true) }
     }
 
-    /** Installs a package the user already has on the device, under the same gate and rules. */
     fun installFile(uri: Uri, onOutcome: (PluginInstallResult?, String?) -> Unit) {
-        place(onOutcome) { pluginManager.installUri(uri, activate = true) }
+        place(onOutcome) { manager.installUri(uri, activate = true) }
     }
-
-    private fun installEntry(entry: PluginRepoEntry, sourceName: String, verb: SourceInstallVerb) =
-        runOperation {
-            report(
-                pluginManager.installUrl(entry.downloadSource(), activate = true),
-                sourceName,
-                verb,
-            )
-        }
 
     private fun place(
         onOutcome: (PluginInstallResult?, String?) -> Unit,
@@ -155,55 +190,16 @@ internal class SourceInstallCoordinator(
             onOutcome(call(), null)
         } catch (error: CancellationException) {
             throw error
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             onOutcome(null, error.sourceFailureReason())
-        } finally {
-            runCatching { refresh() }
-        }
-    }
-
-    /**
-     * Shows the outcome with the requested verb and offers navigation only when a plugin ID is
-     * available.
-     */
-    private fun report(outcome: PluginInstallResult, sourceName: String, verb: SourceInstallVerb) {
-        val message = sourceInstallMessage(outcome, verb, sourceName)
-        feedback.show(
-            message.text,
-            if (message.isError) SourceFeedbackKind.ERROR else SourceFeedbackKind.INFO,
-            actionLabel = message.openPluginId?.let { "打开" },
-        ) {
-            message.openPluginId?.let(onOpenSource)
         }
     }
 }
 
-private fun Throwable.sourceFailureReason(): String =
-    if (this is PluginRuntimeUnavailableException) {
-        "无法启动漫画源运行环境，激活失败。请重启 Inkleaf 后重试。"
-    } else {
-        message?.takeIf(String::isNotBlank) ?: "未知错误"
-    }
-
-/**
- * The shared gate for screens that place their outcome instead of announcing it. The list screens
- * build their own instance because their refresh has to write to their own state.
- */
+/** File and URL import own their form results and cancellation lifetime. */
 @Composable
-internal fun rememberSourceInstallCoordinator(
-    onOpenSource: (String) -> Unit = {},
-): SourceInstallCoordinator {
+internal fun rememberSourceInstallCoordinator(): SourceInstallCoordinator {
     val application = LocalContext.current.applicationContext as InkleafApplication
-    val feedback = rememberSourceFeedback()
     val scope = rememberCoroutineScope()
-    val manager = application.pluginManager
-    return remember(manager, feedback, scope, onOpenSource) {
-        SourceInstallCoordinator(
-            pluginManager = manager,
-            feedback = feedback,
-            scope = scope,
-            refresh = {},
-            onOpenSource = onOpenSource,
-        )
-    }
+    return remember(application, scope) { SourceInstallCoordinator(application, scope) }
 }

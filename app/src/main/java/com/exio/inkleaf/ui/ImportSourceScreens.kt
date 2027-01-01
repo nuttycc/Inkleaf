@@ -248,7 +248,7 @@ private fun ImportTopBar(title: String, onBack: () -> Unit) {
 /** The result stays on screen so the user can read it, act on it, or try another package. */
 @Composable
 private fun InstallOutcomeCard(outcome: PluginInstallResult, onOpen: () -> Unit) {
-    val message = sourceInstallMessage(outcome, SourceInstallVerb.Install, "未知插件")
+    val message = sourceInstallMessage(outcome, SourceInstallVerb.Install)
     OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),

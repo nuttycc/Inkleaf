@@ -25,6 +25,11 @@ import kotlinx.coroutines.launch
 @Stable
 internal class PluginRepoState(app: Application) : AndroidViewModel(app) {
     private val repository by lazy { (app as InkleafApplication).pluginRepoRepository }
+    var sourceRevision by mutableStateOf(0)
+        private set
+    val installs by lazy {
+        SourceInstallCoordinator(app as InkleafApplication, viewModelScope) { sourceRevision++ }
+    }
     private var loadJob: Job? = null
     private var needCatalog = false
     private var cache by mutableStateOf<PluginRepoCacheEntry?>(null)

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -38,25 +39,22 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlinedR
-import com.exio.inkleaf.InkleafApplication
 import com.exio.inkleaf.R
-import com.exio.inkleaf.plugin.InstalledPlugin
 import com.exio.inkleaf.plugin.PluginHealth
 import com.exio.inkleaf.plugin.PluginState
 import com.exio.inkleaf.plugin.PluginUpdatePlanner
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /** Which list of sources a screen is showing. */
 internal enum class SourceListMode {
@@ -83,38 +81,12 @@ internal fun SourceListScreen(
     onOpenRepository: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val application = LocalContext.current.applicationContext as InkleafApplication
-    val feedback = rememberSourceFeedback()
-    val scope = rememberCoroutineScope()
-
-    var plugins by remember { mutableStateOf<List<InstalledPlugin>>(emptyList()) }
-    var loaded by remember { mutableStateOf(false) }
-    var loadFailed by remember { mutableStateOf(false) }
+    val coordinator = repo.installs
+    val plugins = coordinator.plugins.orEmpty()
+    val loaded = coordinator.plugins != null
+    val loadFailed = coordinator.loadFailed
+    val progress = coordinator.progress
     var showAddMenu by rememberSaveable { mutableStateOf(false) }
-
-    suspend fun refresh() {
-        try {
-            plugins = withContext(Dispatchers.IO) { application.pluginManager.installed() }
-            loaded = true
-            loadFailed = false
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            loaded = false
-            loadFailed = true
-        }
-    }
-
-    val coordinator =
-        remember(application.pluginManager, feedback, scope) {
-            SourceInstallCoordinator(
-                pluginManager = application.pluginManager,
-                feedback = feedback,
-                scope = scope,
-                refresh = { refresh() },
-                onOpenSource = onOpenSource,
-            )
-        }
     val busy = coordinator.busy || repo.changing
 
     val rows =
@@ -129,12 +101,12 @@ internal fun SourceListScreen(
             repo.index?.let { PluginUpdatePlanner.updates(it.plugins, plugins) }.orEmpty()
         }
 
-    LaunchedEffect(coordinator) { coordinator.runGuarded { refresh() } }
+    LaunchedEffect(coordinator) { coordinator.refresh() }
     LaunchedEffect(repo, mode) { repo.enter(mode) }
 
     Scaffold(
         modifier = modifier,
-        snackbarHost = { SourceSnackbarHost(feedback.hostState) },
+        snackbarHost = { SourceSnackbarHost(coordinator, onOpenSource) },
         topBar = {
             TopAppBar(
                 title = {
@@ -201,22 +173,18 @@ internal fun SourceListScreen(
             )
         },
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        SourceListContent(
+            modifier = Modifier.padding(padding),
+            progress = progress,
+            loading = busy || (!loaded && !loadFailed) || repo.loading,
         ) {
-            if (busy || (!loaded && !loadFailed) || repo.loading) {
-                item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp)) }
-            }
-
             if (loadFailed) {
                 item(key = "sources-retry") {
                     InkleafActionListItem(
                         headline = "重新读取已安装的漫画源",
                         supporting = "暂时无法确认设备上的安装状态。",
                         enabled = !busy,
-                        onClick = { coordinator.runGuarded { refresh() } },
+                        onClick = coordinator::refresh,
                     )
                 }
             }
@@ -242,7 +210,7 @@ internal fun SourceListScreen(
                     UpdateBanner(
                         count = updates.size,
                         busy = busy,
-                        onUpdateAll = { coordinator.updateAll(updates) },
+                        onUpdateAll = { coordinator.updateAll(repo.url, updates) },
                     )
                 }
             }
@@ -270,21 +238,20 @@ internal fun SourceListScreen(
                 }
             }
 
-            items(if (loaded) rows else emptyList(), key = { it.pluginId }) { row ->
+            items(if (loaded) rows else emptyList(), key = { "source:${it.pluginId}" }) { row ->
                 SourceLifecycleRowItem(
                     row = row,
                     busy = busy,
+                    working = progress?.takeIf { it.id == row.pluginId }?.verb?.working,
+                    problem = coordinator.report?.problemFor(repo.url, row.pluginId, row.activeVersion, row.entry),
                     onActivate = {
-                        repo.index
-                            ?.plugins
-                            ?.firstOrNull { it.id == row.pluginId }
-                            ?.let { entry ->
-                                if (row.action == SourceRowAction.Update || row.action == SourceRowAction.RetryUpdate) {
-                                    coordinator.update(entry, row.name)
-                                } else {
-                                    coordinator.install(entry)
-                                }
+                        row.entry?.let { entry ->
+                            if (row.activeVersion != null) {
+                                coordinator.update(repo.url, entry, row.name, row.activeVersion)
+                            } else {
+                                coordinator.install(entry, row.name)
                             }
+                        }
                     },
                     onOpen = { onOpenSource(row.pluginId) },
                 )
@@ -304,6 +271,36 @@ internal fun SourceListScreen(
                 repo = repo,
             )
         }
+    }
+}
+
+/** Keep the operation visible without changing the scroll position or covering a row. */
+@Composable
+private fun SourceListContent(
+    progress: SourceInstallProgress?,
+    loading: Boolean,
+    modifier: Modifier = Modifier,
+    content: LazyListScope.() -> Unit,
+) {
+    Column(modifier.fillMaxSize()) {
+        if (progress != null) {
+            Text(
+                text = progress.text,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
     }
 }
 

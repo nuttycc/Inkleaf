@@ -62,6 +62,7 @@ private data class AccountSourceLoadResult(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SourceAccountsScreen(
+    sourceRevision: Int,
     onBack: () -> Unit,
     onOpenSources: () -> Unit,
     onAccount: (String) -> Unit,
@@ -79,7 +80,7 @@ internal fun SourceAccountsScreen(
         refresh++
         onPauseOrDispose {}
     }
-    LaunchedEffect(refresh) {
+    LaunchedEffect(refresh, sourceRevision) {
         loading = true
         var failures = 0
         try {

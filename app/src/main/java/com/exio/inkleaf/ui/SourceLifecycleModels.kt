@@ -33,6 +33,8 @@ data class SourceLifecycleRow(
     val action: SourceRowAction,
     val statusText: String,
     val description: String?,
+    val activeVersion: String?,
+    val entry: PluginRepoEntry?,
 )
 
 /**
@@ -89,6 +91,8 @@ object SourceLifecycleRows {
                 },
             statusText = statusText(plugin, entryState, entry, retryUpdate),
             description = plugin?.manifest?.description ?: entry?.description,
+            activeVersion = plugin?.state?.activeVersion,
+            entry = entry,
         )
     }
 

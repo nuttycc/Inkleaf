@@ -27,18 +27,20 @@ import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlin
 internal fun SourceLifecycleRowItem(
     row: SourceLifecycleRow,
     busy: Boolean,
+    working: String?,
+    problem: SourceUpdateProblem?,
     onActivate: () -> Unit,
     onOpen: () -> Unit,
 ) {
     val actionLabel =
-        when (row.action) {
+        working ?: when (row.action) {
             SourceRowAction.Install -> "安装"
             SourceRowAction.Reinstall -> "重新安装"
-            SourceRowAction.Update -> "更新"
+            SourceRowAction.Update -> if (problem?.skipped == false) "重试更新" else "更新"
             SourceRowAction.RetryUpdate -> "重试更新"
             SourceRowAction.Manage -> null
         }
-    val supporting =
+    val supporting = if (problem != null && working == null) "${row.statusText}\n${problem.text}" else
         row.description
             ?.takeIf { row.action == SourceRowAction.Install }
             ?.let { "${row.statusText} · $it" }
