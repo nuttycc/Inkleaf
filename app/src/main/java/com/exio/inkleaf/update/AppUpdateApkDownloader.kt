@@ -1,11 +1,13 @@
 package com.exio.inkleaf.update
 
 import android.content.Context
+import com.exio.inkleaf.replaceFileAtomically
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Request
@@ -32,11 +34,11 @@ class AppUpdateApkDownloader(
         withContext(Dispatchers.IO) {
             val url = entry.apkUrl.trim()
             val directory = File(context.cacheDir, "app-updates")
-            if (!directory.exists() && !directory.mkdirs()) {
+            if (!directory.mkdirs() && !directory.isDirectory) {
                 throw IOException("Unable to create update cache directory")
             }
 
-            val fileName = "Inkleaf-${entry.version}.apk"
+            val fileName = "Inkleaf-${entry.versionCode}.apk"
             val target = File(directory, fileName)
             if (target.isFile && isExistingFileValid(target, entry)) {
                 onProgress(ApkDownloadProgress(target.length(), target.length()))
@@ -50,59 +52,60 @@ class AppUpdateApkDownloader(
                     throw IOException("APK 下载失败: HTTP ${result.code}")
                 }
                 val contentLength = result.body.contentLength().takeIf { it >= 0L }
-                val totalBytes = contentLength ?: entry.sizeBytes
-
-                val partial = File(directory, "$fileName.partial")
-                FileOutputStream(partial).use { output ->
-                    result.body.byteStream().use { input ->
+                if (entry.sizeBytes != null && contentLength != null && contentLength != entry.sizeBytes) {
+                    throw IOException("APK 大小与更新清单不符")
+                }
+                val totalBytes = entry.sizeBytes ?: contentLength
+                val digest = entry.sha256?.let { MessageDigest.getInstance("SHA-256") }
+                val partial = File.createTempFile(fileName, ".partial", directory)
+                try {
+                    val input = result.body.byteStream()
+                    var downloaded = 0L
+                    partial.outputStream().buffered().use { output ->
                         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        var downloaded = 0L
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val count = input.read(buffer)
                             if (count < 0) break
                             downloaded += count
+                            if (totalBytes != null && downloaded > totalBytes) {
+                                throw IOException("APK 大小与更新清单不符")
+                            }
+                            digest?.update(buffer, 0, count)
                             output.write(buffer, 0, count)
                             onProgress(ApkDownloadProgress(downloaded, totalBytes))
                         }
                     }
-                }
-
-                if (!isExistingFileValid(partial, entry)) {
+                    if (downloaded == 0L || (totalBytes != null && downloaded != totalBytes)) {
+                        throw IOException("APK 下载不完整")
+                    }
+                    if (digest != null && !entry.sha256.equals(digest.hexDigest(), ignoreCase = true)) {
+                        throw IOException("APK 校验失败")
+                    }
+                    currentCoroutineContext().ensureActive()
+                    replaceFileAtomically(partial.toPath(), target.toPath())
+                    target
+                } finally {
                     partial.delete()
-                    throw IOException("APK 校验失败")
                 }
-
-                if (target.exists() && !target.delete()) {
-                    partial.delete()
-                    throw IOException("Unable to replace existing update APK")
-                }
-                if (!partial.renameTo(target)) {
-                    partial.delete()
-                    throw IOException("Unable to finalize update APK")
-                }
-                target
             }
         }
 
-    private fun isExistingFileValid(file: File, entry: AppUpdateEntry): Boolean {
+    private suspend fun isExistingFileValid(file: File, entry: AppUpdateEntry): Boolean {
+        val expected = entry.sha256 ?: return false
         if (entry.sizeBytes != null && file.length() != entry.sizeBytes) return false
-        if (entry.sha256 != null) {
-            val actual = sha256(file)
-            if (!entry.sha256.equals(actual, ignoreCase = true)) return false
-        }
-        return true
-    }
-
-    private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val count = input.read(buffer)
                 if (count < 0) break
                 digest.update(buffer, 0, count)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return expected.equals(digest.hexDigest(), ignoreCase = true)
     }
+
+    private fun MessageDigest.hexDigest(): String = digest().joinToString("") { "%02x".format(it) }
 }

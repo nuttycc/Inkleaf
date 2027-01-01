@@ -97,17 +97,12 @@ class PluginRepoRepository(
                 if (!result.isSuccessful) {
                     throw IOException("仓库请求失败（HTTP ${result.code}）")
                 }
-                val body = result.body
-                val bytes =
-                    body.byteStream().use { input ->
-                        val buffer = input.readBytes()
-                        buffer
-                    }
-                if (bytes.size > maxIndexBytes) {
+                val source = result.body.source()
+                if (source.request(maxIndexBytes + 1L)) {
                     throw IOException("插件仓库索引超出大小限制")
                 }
                 try {
-                    PluginRepoIndexParser.parse(String(bytes, Charsets.UTF_8))
+                    PluginRepoIndexParser.parse(source.readUtf8())
                 } catch (error: PluginRepoIndexFormatException) {
                     throw IOException(error.message, error)
                 }

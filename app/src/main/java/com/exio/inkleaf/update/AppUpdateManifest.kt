@@ -2,6 +2,7 @@ package com.exio.inkleaf.update
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** The single release entry in the remote update manifest. */
 @Serializable
@@ -51,8 +52,14 @@ object AppUpdateManifestParser {
     }
 
     private fun AppUpdateEntry.validate() {
-        if (version.isBlank() || versionCode <= 0 || !apkUrl.startsWith("https://")) {
+        if (version.isBlank() || versionCode <= 0 || apkUrl.toHttpUrlOrNull()?.isHttps != true) {
             throw AppUpdateManifestException("更新清单 release 通道缺少必要字段")
+        }
+        if (sizeBytes != null && sizeBytes <= 0L) {
+            throw AppUpdateManifestException("更新清单中的安装包大小无效")
+        }
+        if (sha256 != null && !sha256.matches(Regex("[0-9a-fA-F]{64}"))) {
+            throw AppUpdateManifestException("更新清单中的安装包校验值无效")
         }
     }
 }

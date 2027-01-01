@@ -2,9 +2,7 @@ package com.exio.inkleaf.update
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import androidx.core.content.FileProvider
 import java.io.File
 
@@ -23,27 +21,11 @@ object AppUpdateInstaller {
         }
     }
 
-    fun hasInstallPermission(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.packageManager.canRequestPackageInstalls()
-        } else {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(
-                context.packageName,
-                PackageManager.GET_PERMISSIONS,
-            ).requestedPermissions
-                ?.any { it == android.Manifest.permission.REQUEST_INSTALL_PACKAGES }
-                ?: false
-        }
-    }
+    fun hasInstallPermission(context: Context): Boolean =
+        context.packageManager.canRequestPackageInstalls()
 
-    fun createPermissionIntent(context: Context): Intent {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                data = Uri.parse("package:${context.packageName}")
-            }
-        } else {
-            Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)
+    fun createPermissionIntent(context: Context): Intent =
+        Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+            data = Uri.parse("package:${context.packageName}")
         }
-    }
 }

@@ -44,11 +44,11 @@ class AppUpdateChecker(
             if (!result.isSuccessful) {
                 throw IOException("更新服务器返回 HTTP ${result.code}")
             }
-            val body = result.body.string()
-            if (body.length > MAX_MANIFEST_BYTES) {
+            val body = result.body
+            if (body.source().request(MAX_MANIFEST_BYTES + 1L)) {
                 throw AppUpdateManifestException("更新清单超出大小限制")
             }
-            return AppUpdateManifestParser.parse(body)
+            return AppUpdateManifestParser.parse(body.string())
         }
     }
 
@@ -70,10 +70,5 @@ internal fun installedVersionCode(context: Context): Long {
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0)
         }
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        packageInfo.longVersionCode
-    } else {
-        @Suppress("DEPRECATION")
-        packageInfo.versionCode.toLong()
-    }
+    return packageInfo.longVersionCode
 }
