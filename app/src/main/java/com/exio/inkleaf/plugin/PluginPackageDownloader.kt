@@ -5,6 +5,8 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -13,8 +15,7 @@ import okhttp3.Request
 
 data class PluginDownloadSource(
     val url: String,
-    val expectedSha256: String? = null,
-    val expectedSizeBytes: Long? = null,
+    val entry: PluginRepoEntry? = null,
 )
 
 data class PluginDownloadProgress(
@@ -53,20 +54,22 @@ class PluginPackageDownloader(
             val key = sha256String(url)
             val partial = cacheDirectory.resolve("$key.zip.partial")
             val completed = cacheDirectory.resolve("$key.zip")
-            val completedSizeMatches =
-                source.expectedSizeBytes == null || completed.length() == source.expectedSizeBytes
-            val completedHashMatches =
-                !completed.isFile ||
-                    source.expectedSha256 == null ||
-                    source.expectedSha256.equals(sha256(completed), ignoreCase = true)
-            if (completed.isFile && completedSizeMatches && completedHashMatches) {
+            val expectedHash = source.entry?.sha256
+            val expectedSize = source.entry?.sizeBytes
+            // A plain URL can serve different releases over time. Only a pinned digest permits
+            // reuse of a previous download or appending new bytes to an interrupted transfer.
+            if (
+                expectedHash != null && completed.isFile &&
+                    (expectedSize == null || completed.length() == expectedSize) &&
+                    expectedHash.equals(sha256(completed), ignoreCase = true)
+            ) {
                 onProgress(
                     PluginDownloadProgress(completed.length(), completed.length(), resumed = false)
                 )
                 return@withContext completed
             }
 
-            val existingBytes = partial.takeIf { it.isFile }?.length() ?: 0L
+            val existingBytes = partial.takeIf { expectedHash != null && it.isFile }?.length() ?: 0L
             val requestBuilder = Request.Builder().url(parsedUrl)
             if (existingBytes > 0L) requestBuilder.header("Range", "bytes=$existingBytes-")
             val response = callFactory.newCall(requestBuilder.build()).execute()
@@ -80,8 +83,9 @@ class PluginPackageDownloader(
                 if (!resumed && partial.exists() && !partial.delete())
                     throw PluginDownloadException("无法清理未完成的下载")
                 val contentLength = result.body.contentLength().takeIf { it >= 0L }
-                val total = contentLength?.let { it + startBytes } ?: source.expectedSizeBytes
+                val total = contentLength?.let { it + startBytes } ?: expectedSize
                 if (total != null && total > PluginStorageLimits.MAX_PACKAGE_BYTES) {
+                    partial.delete()
                     throw PluginDownloadException("安装包超出大小限制")
                 }
                 result.body.byteStream().use { input ->
@@ -93,13 +97,13 @@ class PluginPackageDownloader(
             if (partial.length() > PluginStorageLimits.MAX_PACKAGE_BYTES) {
                 throw PluginDownloadException("安装包超出大小限制")
             }
-            source.expectedSizeBytes?.let { expected ->
+            expectedSize?.let { expected ->
                 if (partial.length() != expected) {
                     partial.delete()
                     throw PluginDownloadException("安装包大小与目录不符，请刷新仓库")
                 }
             }
-            source.expectedSha256?.let { expected ->
+            expectedHash?.let { expected ->
                 if (!expected.equals(sha256(partial), ignoreCase = true)) {
                     partial.delete()
                     throw PluginDownloadException("安装包校验失败，请刷新仓库")
@@ -112,7 +116,7 @@ class PluginPackageDownloader(
             completed
         }
 
-    private fun copyBounded(
+    private suspend fun copyBounded(
         input: java.io.InputStream,
         output: java.io.OutputStream,
         startBytes: Long,
@@ -120,19 +124,18 @@ class PluginPackageDownloader(
         resumed: Boolean,
         onProgress: (PluginDownloadProgress) -> Unit,
     ) {
-        output.use { sink ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            var downloaded = startBytes
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                downloaded += count
-                if (downloaded > PluginStorageLimits.MAX_PACKAGE_BYTES) {
-                    throw PluginDownloadException("安装包超出大小限制")
-                }
-                sink.write(buffer, 0, count)
-                onProgress(PluginDownloadProgress(downloaded, totalBytes, resumed))
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var downloaded = startBytes
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val count = input.read(buffer)
+            if (count < 0) break
+            downloaded += count
+            if (downloaded > PluginStorageLimits.MAX_PACKAGE_BYTES) {
+                throw PluginDownloadException("安装包超出大小限制")
             }
+            output.write(buffer, 0, count)
+            onProgress(PluginDownloadProgress(downloaded, totalBytes, resumed))
         }
     }
 

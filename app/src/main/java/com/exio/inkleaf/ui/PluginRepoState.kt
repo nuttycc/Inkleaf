@@ -147,8 +147,4 @@ internal fun relativeAge(thenMs: Long): String {
 
 /** A repository entry is a download source with the integrity claims the index published. */
 internal fun PluginRepoEntry.downloadSource(): PluginDownloadSource =
-    PluginDownloadSource(
-        url = packageUrl,
-        expectedSha256 = sha256,
-        expectedSizeBytes = sizeBytes,
-    )
+    PluginDownloadSource(url = packageUrl, entry = this)

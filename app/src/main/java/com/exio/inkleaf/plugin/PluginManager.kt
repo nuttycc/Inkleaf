@@ -28,8 +28,12 @@ class PluginManager(
 ) {
     private val installUrlLocks = Array(INSTALL_URL_LOCK_COUNT) { Mutex() }
 
-    suspend fun installFile(packageFile: File, activate: Boolean = false): PluginInstallResult =
-        runtimeManager.install(packageFile, activate).also { result ->
+    suspend fun installFile(
+        packageFile: File,
+        activate: Boolean = false,
+        expected: PluginRepoEntry? = null,
+    ): PluginInstallResult =
+        runtimeManager.install(packageFile, activate, expected).also { result ->
             if (activate && result.status != PluginInstallStatus.REJECTED && result.activatable) {
                 result.pluginId?.let { pluginId ->
                     markAvailable(pluginId)
@@ -58,7 +62,7 @@ class PluginManager(
         return installUrlLocks[lockIndex].withLock {
             val downloaded = downloader.download(source, onProgress)
             try {
-                installFile(downloaded, activate)
+                installFile(downloaded, activate, source.entry)
             } finally {
                 deleteStagedPackage(downloaded)
             }
@@ -79,7 +83,7 @@ class PluginManager(
     suspend fun invalidateDerivedData(pluginId: String) {
         runtimeManager.reload(pluginId)
         browseRepository?.clear(pluginId)
-        onlineContentRepository?.invalidateMetadata(pluginId)
+        invalidateMetadata(pluginId)
     }
 
     suspend fun uninstall(pluginId: String): Boolean {
@@ -87,6 +91,7 @@ class PluginManager(
         if (removed) {
             // The uninstall contract includes user-selected source settings.
             settingsRepository?.clear(pluginId)
+            browseRepository?.clear(pluginId)
             withContext(Dispatchers.IO) {
                 onlineContentRepository?.setPluginAvailability(
                     pluginId,

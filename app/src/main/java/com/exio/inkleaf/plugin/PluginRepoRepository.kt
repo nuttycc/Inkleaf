@@ -77,7 +77,7 @@ class PluginRepoRepository(
 
     /** True once the persisted entry is older than the cache lifetime. */
     fun isCacheExpired(entry: PluginRepoCacheEntry): Boolean =
-        clock() - entry.fetchedAtMs >= PluginRepoContract.CACHE_TTL_MS
+        clock() - entry.fetchedAtMs !in 0L until PluginRepoContract.CACHE_TTL_MS
 
     private suspend fun fetchAndParse(url: String): PluginRepoIndex =
         withContext(Dispatchers.IO) {

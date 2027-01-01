@@ -29,10 +29,11 @@ class PluginPackageStore(
         require(pluginsRoot.isAbsolute) { "pluginsRoot must be absolute" }
     }
 
-    fun install(packageFile: File, activate: Boolean = false): PluginInstallResult =
-        synchronized(lock) {
-            installLocked(packageFile, activate)
-        }
+    fun install(
+        packageFile: File,
+        activate: Boolean = false,
+        expected: PluginRepoEntry? = null,
+    ): PluginInstallResult = synchronized(lock) { installLocked(packageFile, activate, expected) }
 
     fun activate(pluginId: String, version: String): InstalledPlugin {
         requireValidPluginId(pluginId)
@@ -173,7 +174,11 @@ class PluginPackageStore(
         }
     }
 
-    private fun installLocked(packageFile: File, activate: Boolean): PluginInstallResult {
+    private fun installLocked(
+        packageFile: File,
+        activate: Boolean,
+        expected: PluginRepoEntry?,
+    ): PluginInstallResult {
         if (!packageFile.isFile) {
             return rejected(
                 PluginInstallErrorCode.NOT_A_FILE,
@@ -199,6 +204,12 @@ class PluginPackageStore(
         }
 
         val manifest = content.manifest
+        if (expected != null && (manifest.id != expected.id || manifest.version != expected.version)) {
+            return rejected(
+                PluginInstallErrorCode.CATALOG_MISMATCH,
+                "Package identity does not match the selected catalog entry",
+            )
+        }
         val directory = pluginDirectory(manifest.id)
         val state = readState(directory) ?: PluginState(pluginId = manifest.id)
         val activeVersion = state.activeVersion

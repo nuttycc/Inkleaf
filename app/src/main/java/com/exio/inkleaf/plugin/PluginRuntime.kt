@@ -80,9 +80,13 @@ class PluginRuntimeManager(
     suspend fun checkSession(pluginId: String): JsonElement =
         invoke(pluginId, "checkSession", timeoutMs = PluginRuntimePolicy.NORMAL_DEADLINE_MS)
 
-    suspend fun install(packageFile: File, activate: Boolean = false): PluginInstallResult =
+    suspend fun install(
+        packageFile: File,
+        activate: Boolean = false,
+        expected: PluginRepoEntry? = null,
+    ): PluginInstallResult =
         withContext(Dispatchers.IO) {
-            val result = store.install(packageFile, activate = false)
+            val result = store.install(packageFile, activate = false, expected = expected)
             if (activate && result.status != PluginInstallStatus.REJECTED && result.activatable) {
                 val id = requireNotNull(result.pluginId)
                 val version = requireNotNull(result.version)

@@ -63,6 +63,7 @@ private fun PluginInstallErrorCode?.installReason(): String = when (this) {
     PluginInstallErrorCode.NOT_A_FILE -> "找不到安装包，请重新选择文件"
     PluginInstallErrorCode.PACKAGE_TOO_LARGE -> "安装包超出大小限制"
     PluginInstallErrorCode.VALIDATION_FAILED -> "安装包未通过验证，请换用有效的安装包"
+    PluginInstallErrorCode.CATALOG_MISMATCH -> "安装包中的漫画源或版本与目录不符，请刷新仓库"
     PluginInstallErrorCode.VERSION_CONFLICT -> "与已安装的同版本包冲突，请换用新版"
     PluginInstallErrorCode.DOWNGRADE_NOT_ALLOWED -> "安装包比当前版本旧，无法降级"
     PluginInstallErrorCode.INCOMPATIBLE_VERSION -> "与当前 Inkleaf 不兼容，请换用兼容版本"
