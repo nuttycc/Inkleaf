@@ -1,81 +1,122 @@
 package com.exio.inkleaf.ui
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import android.app.Application
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.exio.inkleaf.InkleafApplication
 import com.exio.inkleaf.plugin.PluginDownloadSource
+import com.exio.inkleaf.plugin.PluginRepoCacheEntry
 import com.exio.inkleaf.plugin.PluginRepoContract
 import com.exio.inkleaf.plugin.PluginRepoEntry
-import com.exio.inkleaf.plugin.PluginRepoIndex
-import com.exio.inkleaf.plugin.PluginRepoRepository
 import java.time.Duration
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
- * The repository view shared by the source list and the repository screen. The cached index records
- * the URL it was fetched from, so the list on screen and the address that produced it cannot drift
- * apart between visits.
+ * Activity-scoped so both destinations see the same selection, including during a Back transition.
+ * Fetches only start on entry to a source list or on an explicit request.
  */
 @Stable
-class PluginRepoState(private val repository: PluginRepoRepository) {
-    // A manual URL change must win over an older automatic refresh, including the disk cache.
-    private val loadMutex = Mutex()
-    var index by mutableStateOf<PluginRepoIndex?>(null)
-        private set
+internal class PluginRepoState(app: Application) : AndroidViewModel(app) {
+    private val repository by lazy { (app as InkleafApplication).pluginRepoRepository }
+    private var loadJob: Job? = null
+    private var needCatalog = false
+    private var cache by mutableStateOf<PluginRepoCacheEntry?>(null)
+    val index get() = cache?.index
+    val fetchedAtMs get() = cache?.fetchedAtMs
     var url by mutableStateOf(PluginRepoContract.DEFAULT_REPO_URL)
-        private set
-    var fetchedAtMs by mutableStateOf<Long?>(null)
         private set
     var restored by mutableStateOf(false)
         private set
+    var loading by mutableStateOf(false)
+        private set
+    var failure by mutableStateOf<String?>(null)
+        private set
+    var changing by mutableStateOf(false)
+        private set
+    var draft by mutableStateOf<String?>(null)
+        private set
+    var draftError by mutableStateOf<String?>(null)
+        private set
+    var failedSelection by mutableStateOf<String?>(null)
+        private set
 
-    /** Shows the last good index immediately, then re-fetches quietly once it passes its lifetime. */
-    suspend fun restore() = loadMutex.withLock {
-        val cached = repository.cachedIndex()
-        restored = true
-        if (cached == null) return@withLock
-        apply(cached.index, cached.sourceUrl ?: url, cached.fetchedAtMs)
-        if (repository.isCacheExpired(cached)) {
+    fun enter(mode: SourceListMode) {
+        if (mode == SourceListMode.Repository) needCatalog = true
+        if (!loading) request(force = false)
+    }
+
+    fun refresh() {
+        if (!loading) request(force = true)
+    }
+
+    fun edit(value: String?) {
+        if (changing && value != null) return
+        draft = value
+        draftError = null
+    }
+
+    fun select(address: String) {
+        val target = address.trim()
+        if (changing || target.isBlank() || (loading && restored && target == url)) return
+        edit(target)
+        // A slow automatic fetch must never publish its response after a manual choice.
+        loadJob?.cancel()
+        request(force = true, selection = target)
+    }
+
+    private fun request(force: Boolean, selection: String? = null) {
+        loading = true
+        changing = selection != null
+        loadJob = viewModelScope.launch {
             try {
-                fetch(url)
+                if (!restored && selection == null) {
+                    val saved = repository.restore()
+                    url = saved.url
+                    cache = saved.cache
+                    restored = true
+                }
+                if (!force && !(cache?.let(repository::isCacheExpired) ?: needCatalog)) return@launch
+                failedSelection = null
+                if (selection == null) failure = null
+                val target = selection ?: url
+                val fetched = repository.fetchIndex(target, select = selection != null)
+                cache = fetched
+                url = target
+                restored = true
+                failure = null
+                if (selection != null) draft = null
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // Keep the last good index and its age while offline.
+            } catch (error: Exception) {
+                val reason = error.message ?: "无法读取源仓库"
+                when {
+                    selection == null -> failure = if (restored) reason else "无法读取仓库地址"
+                    draft != null -> {
+                        draftError = reason
+                        if (selection == url) failure = reason
+                        else if (index == null && failure == null) failure = "仓库目录尚未加载"
+                    }
+                    else -> {
+                        failedSelection = selection
+                        failure = "仓库设置未保存：$reason"
+                    }
+                }
+            } finally {
+                if (isActive) {
+                    loading = false
+                    changing = false
+                    needCatalog = false
+                }
             }
         }
     }
-
-    /** A failed fetch leaves the previous index on screen; the caller reports the error. */
-    suspend fun load(newUrl: String) = loadMutex.withLock { fetch(newUrl.trim()) }
-
-    private suspend fun fetch(sourceUrl: String) {
-        val fetched = repository.fetchIndex(sourceUrl)
-        val stored = repository.cachedIndex()?.takeIf { it.sourceUrl == sourceUrl && it.index == fetched }
-        apply(fetched, sourceUrl, stored?.fetchedAtMs)
-    }
-
-    private fun apply(index: PluginRepoIndex, sourceUrl: String, atMs: Long?) {
-        this.index = index
-        url = sourceUrl
-        fetchedAtMs = atMs
-    }
-}
-
-@Composable
-internal fun rememberPluginRepoState(): PluginRepoState {
-    val application = LocalContext.current.applicationContext as InkleafApplication
-    val state = remember(application.pluginRepoRepository) { PluginRepoState(application.pluginRepoRepository) }
-    LaunchedEffect(state) { state.restore() }
-    return state
 }
 
 internal fun relativeAge(thenMs: Long): String {
@@ -86,13 +127,6 @@ internal fun relativeAge(thenMs: Long): String {
         minutes < 24 * 60 -> "${minutes / 60} 小时前"
         else -> "${minutes / (24 * 60)} 天前"
     }
-}
-
-/** One line describing which repository is on screen and how current it is. */
-internal fun repoSummary(repo: PluginRepoState): String {
-    val index = repo.index ?: return "仓库目录尚未加载"
-    val age = repo.fetchedAtMs?.let { " · 缓存于 ${relativeAge(it)}" } ?: ""
-    return "${index.repoName ?: "源仓库"} · ${index.plugins.size} 个漫画源$age"
 }
 
 /** A repository entry is a download source with the integrity claims the index published. */

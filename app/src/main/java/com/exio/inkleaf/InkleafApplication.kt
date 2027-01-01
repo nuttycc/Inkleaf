@@ -109,6 +109,7 @@ class InkleafApplication : Application(), ImageLoaderFactory {
         PluginRepoRepository(
             PluginNetworkPolicy.createCallFactory(this, client, followSslRedirects = true),
             cacheFile = File(cacheDir, "plugin-repo/index-cache.json"),
+            addressFile = File(noBackupFilesDir, "plugin-repo/address"),
         )
     }
     val onlineContentRepository: OnlineContentRepository by lazy {

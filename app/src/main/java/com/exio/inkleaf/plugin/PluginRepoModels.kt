@@ -60,7 +60,10 @@ object PluginRepoIndexParser {
             )
         }
         if (index.plugins.isEmpty()) {
-            throw PluginRepoIndexFormatException("插件仓库索引不包含任何插件")
+            throw PluginRepoIndexFormatException("仓库目录中没有漫画源")
+        }
+        if (index.plugins.distinctBy { it.id }.size != index.plugins.size) {
+            throw PluginRepoIndexFormatException("仓库目录中有重复的漫画源")
         }
         val invalidEntry = index.plugins.firstOrNull { entry -> !entry.isValid() }
         if (invalidEntry != null) {

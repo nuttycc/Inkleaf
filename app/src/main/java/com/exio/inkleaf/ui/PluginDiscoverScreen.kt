@@ -107,6 +107,7 @@ private const val LOAD_MORE_PREFETCH = 6
 fun PluginDiscoverScreen(
     onOpenComic: (String, ComicSummary) -> Unit = { _, _ -> },
     onOpenSources: () -> Unit = {},
+    onOpenRepository: () -> Unit = {},
     onOpenAccounts: () -> Unit = {},
     onOpenSource: (String) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -510,6 +511,7 @@ fun PluginDiscoverScreen(
                             NoSources(
                                 hasInstalledSources = installedPlugins.isNotEmpty(),
                                 onOpenSources = onOpenSources,
+                                onOpenRepository = onOpenRepository,
                             )
                         }
                     }
@@ -1424,7 +1426,7 @@ private fun SourceSignInState(
 }
 
 @Composable
-private fun NoSources(hasInstalledSources: Boolean, onOpenSources: () -> Unit) {
+private fun NoSources(hasInstalledSources: Boolean, onOpenSources: () -> Unit, onOpenRepository: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1443,18 +1445,8 @@ private fun NoSources(hasInstalledSources: Boolean, onOpenSources: () -> Unit) {
             if (hasInstalledSources) "已安装的漫画源暂不可用" else "还没有漫画源",
             style = MaterialTheme.typography.titleMedium,
         )
-        Text(
-            if (hasInstalledSources) {
-                "当前安装的漫画源无法运行，请在源管理中查看激活状态或运行异常。"
-            } else {
-                "先安装一个漫画源，再开始浏览和搜索。"
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Button(onClick = onOpenSources) {
-            Text(if (hasInstalledSources) "查看漫画源" else "管理漫画源")
+        Button(onClick = if (hasInstalledSources) onOpenSources else onOpenRepository) {
+            Text(if (hasInstalledSources) "管理漫画源" else "从源仓库安装")
         }
     }
 }

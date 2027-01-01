@@ -3,6 +3,7 @@ package com.exio.inkleaf.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,7 +18,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,7 +52,6 @@ import com.exio.inkleaf.InkleafApplication
 import com.exio.inkleaf.R
 import com.exio.inkleaf.plugin.InstalledPlugin
 import com.exio.inkleaf.plugin.PluginHealth
-import com.exio.inkleaf.plugin.PluginRepoContract
 import com.exio.inkleaf.plugin.PluginState
 import com.exio.inkleaf.plugin.PluginUpdatePlanner
 import kotlinx.coroutines.CancellationException
@@ -67,17 +69,13 @@ internal enum class SourceListMode {
 
 /**
  * The one source list screen: the device list and the repository list differ only in where their rows
- * come from, so both share the coordinator, the refresh, the busy gate and the repository sheet.
- *
- * Adding a source is a deliberate detour behind the "+" menu — a local file, a download link, or the
- * repository — so the resting screen carries only what is installed. The repository address is
- * reachable from either list, because the device list annotates its rows with the index and a user who
- * sees wrong update information needs to be able to fix the address where they noticed it.
+ * come from. Both expose the address that supplies their update information.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SourceListScreen(
     mode: SourceListMode,
+    repo: PluginRepoState,
     onBack: () -> Unit,
     onOpenSource: (String) -> Unit,
     onImportFromFile: () -> Unit = {},
@@ -86,7 +84,6 @@ internal fun SourceListScreen(
     modifier: Modifier = Modifier,
 ) {
     val application = LocalContext.current.applicationContext as InkleafApplication
-    val repo = rememberPluginRepoState()
     val feedback = rememberSourceFeedback()
     val scope = rememberCoroutineScope()
 
@@ -94,10 +91,6 @@ internal fun SourceListScreen(
     var loaded by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     var showAddMenu by rememberSaveable { mutableStateOf(false) }
-    var showOptionsMenu by remember { mutableStateOf(false) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    var settingsDraft by rememberSaveable { mutableStateOf("") }
-    var settingsError by rememberSaveable { mutableStateOf<String?>(null) }
 
     suspend fun refresh() {
         try {
@@ -122,24 +115,7 @@ internal fun SourceListScreen(
                 onOpenSource = onOpenSource,
             )
         }
-    val busy = coordinator.busy
-
-    /** Reads the repository index under the shared busy gate, keeping failures in the settings form. */
-    fun loadRepo(url: String) {
-        coordinator.runGuarded {
-            settingsError = null
-            try {
-                repo.load(url)
-                showSettings = false
-                feedback.show("已读取 ${repo.index?.plugins?.size ?: 0} 个漫画源")
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                settingsError = error.message ?: "无法读取源仓库"
-                if (!showSettings) feedback.show("无法读取源仓库，请在仓库设置中重试", SourceFeedbackKind.ERROR)
-            }
-        }
-    }
+    val busy = coordinator.busy || repo.changing
 
     val rows =
         remember(repo.index, plugins) {
@@ -154,6 +130,7 @@ internal fun SourceListScreen(
         }
 
     LaunchedEffect(coordinator) { coordinator.runGuarded { refresh() } }
+    LaunchedEffect(repo, mode) { repo.enter(mode) }
 
     Scaffold(
         modifier = modifier,
@@ -209,25 +186,16 @@ internal fun SourceListScreen(
                                 }
                             }
                         }
+                    } else {
+                        IconButton(onClick = repo::refresh, enabled = !busy && repo.restored && !repo.loading) {
+                            Icon(Icons.Default.Refresh, contentDescription = "刷新源仓库")
+                        }
                     }
-                    // The address is reachable from both lists: the device list annotates its rows
-                    // with the index, so whoever notices wrong update information can fix it here.
-                    IconButton(onClick = { showOptionsMenu = true }, enabled = !busy && repo.restored) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "源选项")
-                    }
-                    DropdownMenu(
-                        expanded = showOptionsMenu,
-                        onDismissRequest = { showOptionsMenu = false },
+                    IconButton(
+                        onClick = { repo.edit(repo.url) },
+                        enabled = !busy && (repo.restored || repo.failure != null),
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("仓库设置") },
-                            onClick = {
-                                showOptionsMenu = false
-                                settingsDraft = repo.url
-                                settingsError = null
-                                showSettings = true
-                            },
-                        )
+                        Icon(Icons.Default.Settings, contentDescription = "仓库设置")
                     }
                 },
             )
@@ -238,7 +206,7 @@ internal fun SourceListScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (busy || (!loaded && !loadFailed) || (mode == SourceListMode.Repository && !repo.restored)) {
+            if (busy || (!loaded && !loadFailed) || repo.loading) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp)) }
             }
 
@@ -253,17 +221,23 @@ internal fun SourceListScreen(
                 }
             }
 
-            if (mode == SourceListMode.Repository && repo.index != null) {
-                item(key = "repo-status") {
-                    Text(
-                        text = repoSummary(repo),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            repo.failure?.let { reason ->
+                item(key = "repo-retry") {
+                    val failedSelection = repo.failedSelection
+                    InkleafActionListItem(
+                        headline = when {
+                            failedSelection != null -> "修改仓库地址"
+                            repo.index == null -> "重试加载源仓库"
+                            else -> "重试刷新源仓库"
+                        },
+                        supporting = repo.fetchedAtMs?.let { "$reason。仍显示${relativeAge(it)}的目录。" } ?: reason,
+                        enabled = !busy && !repo.loading,
+                        onClick = { if (failedSelection != null) repo.edit(failedSelection) else repo.refresh() },
                     )
                 }
             }
 
-            if (!loadFailed && updates.isNotEmpty()) {
+            if (loaded && updates.isNotEmpty()) {
                 item(key = "batch-update") {
                     UpdateBanner(
                         count = updates.size,
@@ -283,42 +257,16 @@ internal fun SourceListScreen(
                     )
                 }
             }
-            if (mode == SourceListMode.Device && loaded) {
-                if (rows.isEmpty()) {
-                    item(key = "sources-empty") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(24.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "还没有漫画源。点右上角「+」添加。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+            if (mode == SourceListMode.Device && loaded && rows.isEmpty()) {
+                item(key = "sources-empty") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("还没有漫画源", style = MaterialTheme.typography.titleMedium)
+                        Button(onClick = onOpenRepository, enabled = !busy) { Text("从源仓库安装") }
                     }
-                }
-            }
-
-            if (mode == SourceListMode.Repository && repo.restored && repo.index == null) {
-                item(key = "repo-load") {
-                    InkleafActionListItem(
-                        headline = "加载源仓库",
-                        supporting = "使用默认仓库或填写其他索引地址",
-                        enabled = !busy,
-                        onClick = {
-                            settingsDraft = repo.url
-                            settingsError = null
-                            showSettings = true
-                        },
-                        trailingContent = { ForwardIcon() },
-                    )
                 }
             }
 
@@ -346,25 +294,14 @@ internal fun SourceListScreen(
         }
     }
 
-    if (showSettings) {
+    repo.draft?.let { draft ->
         ModalBottomSheet(
-            onDismissRequest = { showSettings = false },
+            onDismissRequest = { repo.edit(null) },
             sheetState = rememberExpandOnlySheetState(),
         ) {
             SourceRepoSheetContent(
-                url = settingsDraft,
-                busy = busy,
-                error = settingsError,
-                loadedIndex = repo.index,
-                onUrlChange = {
-                    settingsDraft = it
-                    settingsError = null
-                },
-                onLoad = { loadRepo(it) },
-                onUseDefault = {
-                    settingsDraft = PluginRepoContract.DEFAULT_REPO_URL
-                    loadRepo(PluginRepoContract.DEFAULT_REPO_URL)
-                },
+                url = draft,
+                repo = repo,
             )
         }
     }

@@ -19,27 +19,19 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.exio.inkleaf.plugin.PluginRepoIndex
+import com.exio.inkleaf.plugin.PluginRepoContract
 
-/**
- * Repository configuration, reached from the source list's caption row rather than resident on the
- * resting screen: the URL is a setting for the few people who change it.
- */
 @Composable
 internal fun SourceRepoSheetContent(
     url: String,
-    busy: Boolean,
-    error: String?,
-    loadedIndex: PluginRepoIndex?,
-    onUrlChange: (String) -> Unit,
-    onLoad: (String) -> Unit,
-    onUseDefault: () -> Unit,
+    repo: PluginRepoState,
 ) {
     val focusManager = LocalFocusManager.current
-    fun load() {
-        if (busy || url.isBlank()) return
+    val sameAddress = repo.restored && url.trim() == repo.url
+    val canLoad = !repo.changing && url.isNotBlank() && !(sameAddress && repo.loading)
+    fun load(address: String) {
         focusManager.clearFocus()
-        onLoad(url.trim())
+        repo.select(address)
     }
     SheetColumn(modifier = Modifier.imePadding(), scrollable = true) {
         StandardSheetTitle("仓库设置")
@@ -50,17 +42,17 @@ internal fun SourceRepoSheetContent(
 
             InkleafPrecisionField(
                 value = url,
-                onValueChange = { onUrlChange(it) },
+                onValueChange = repo::edit,
                 label = "仓库索引地址（HTTPS）",
                 singleLine = true,
-                enabled = !busy,
-                isError = error != null,
+                enabled = !repo.changing,
+                isError = repo.draftError != null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { load() }),
+                keyboardActions = KeyboardActions(onGo = { if (canLoad) load(url) }),
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            error?.let { message ->
+            repo.draftError?.let { message ->
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodySmall,
@@ -73,15 +65,28 @@ internal fun SourceRepoSheetContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(onClick = ::load, enabled = !busy && url.isNotBlank()) {
-                    Text(if (busy) "加载中…" else "加载")
+                Button(onClick = { load(url) }, enabled = canLoad) {
+                    Text(when {
+                        repo.changing || (sameAddress && repo.loading) -> "加载中…"
+                        sameAddress -> "刷新"
+                        else -> "使用此仓库"
+                    })
                 }
-                TextButton(onClick = onUseDefault, enabled = !busy) { Text("恢复默认仓库") }
+                if (repo.url != PluginRepoContract.DEFAULT_REPO_URL || url != repo.url) {
+                    TextButton(
+                        onClick = {
+                            if (repo.url == PluginRepoContract.DEFAULT_REPO_URL) repo.edit(repo.url)
+                            else load(PluginRepoContract.DEFAULT_REPO_URL)
+                        },
+                        enabled = !repo.changing,
+                    ) { Text("恢复默认") }
+                }
             }
 
-            loadedIndex?.let { index ->
+            repo.index?.let { index ->
+                val age = repo.fetchedAtMs?.let { " · ${relativeAge(it)}更新" }.orEmpty()
                 Text(
-                    text = "当前：${index.repoName ?: "源仓库"} · ${index.plugins.size} 个漫画源",
+                    text = "当前：${index.repoName ?: "源仓库"} · ${index.plugins.size} 个漫画源$age",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

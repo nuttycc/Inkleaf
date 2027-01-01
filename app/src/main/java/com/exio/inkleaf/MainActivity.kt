@@ -78,6 +78,7 @@ import com.exio.inkleaf.ui.OnlineComicScreen
 import com.exio.inkleaf.ui.OnlineReaderScreen
 import com.exio.inkleaf.ui.OnlineReaderTarget
 import com.exio.inkleaf.ui.PluginDiscoverScreen
+import com.exio.inkleaf.ui.PluginRepoState
 import com.exio.inkleaf.ui.ReaderScreen
 import com.exio.inkleaf.ui.SavedScreen
 import com.exio.inkleaf.ui.SettingsScreen
@@ -456,6 +457,7 @@ class MainActivity : AppCompatActivity() {
                 val outerNavController = rememberNavController()
                 SystemBars(outerNavController)
                 val imports: ComicImportViewModel = viewModel()
+                val sourceRepo: PluginRepoState = viewModel()
                 ComicImportDialog(imports)
                 // Navigate from the current composition, even if the Activity changed mid-copy.
                 val savedComic = imports.pendingOpenId
@@ -615,6 +617,7 @@ class MainActivity : AppCompatActivity() {
                                     }
                                     composable<PluginDiscoverRoute> {
                                         PluginDiscoverScreen(
+                                            onOpenRepository = { outerNavController.navigate(PluginRepoRoute) },
                                             onOpenAccounts = { outerNavController.navigate(SourceAccountsRoute) },
                                             onOpenComic = { pluginId, comic ->
                                                 outerNavController.navigate(
@@ -727,6 +730,7 @@ class MainActivity : AppCompatActivity() {
                         composable<SourcesRoute> {
                             SourceListScreen(
                                 mode = SourceListMode.Device,
+                                repo = sourceRepo,
                                 onBack = { outerNavController.popBackStack() },
                                 onOpenSource = { pluginId ->
                                     outerNavController.navigate(SourceDetailRoute(pluginId))
@@ -757,6 +761,7 @@ class MainActivity : AppCompatActivity() {
                         composable<PluginRepoRoute> {
                             SourceListScreen(
                                 mode = SourceListMode.Repository,
+                                repo = sourceRepo,
                                 onBack = { outerNavController.popBackStack() },
                                 onOpenSource = { pluginId ->
                                     outerNavController.navigate(SourceDetailRoute(pluginId))
