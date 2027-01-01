@@ -43,6 +43,8 @@ enum class DiscoverStructuralItem {
     /** No source returned anything for the query. */
     SEARCH_EMPTY,
 
+    SEARCH_NO_SELECTION,
+
     /** One source's header above its slice of results. */
     SOURCE_HEADER,
 
@@ -151,37 +153,31 @@ data class DiscoverSearchGroupInput(
     val hasError: Boolean,
 )
 
-/** Everything the search grid's structure depends on, and nothing else. */
-data class DiscoverSearchGridInput(
-    val query: String,
-    val isSearching: Boolean,
-    val hasError: Boolean,
-    val groups: List<DiscoverSearchGroupInput>,
-)
-
-/**
- * True when no source returned anything for [input]. This used to live inline in a Composable, which
- * changed the index of every comic below it while being invisible to tests.
- */
-fun discoverSearchHasNoResults(input: DiscoverSearchGridInput): Boolean =
-    input.groups.isEmpty() || input.groups.all { !it.hasError && it.comicKeys.isEmpty() }
-
-fun discoverSearchGridLayout(input: DiscoverSearchGridInput): DiscoverGridLayout {
-    val leading = buildList {
-        if (input.isSearching) add(DiscoverStructuralItem.SEARCH_PROGRESS)
-        if (input.hasError) add(DiscoverStructuralItem.SEARCH_ERROR)
-    }
-    if (!input.isSearching && !input.hasError && input.query.isNotBlank() && discoverSearchHasNoResults(input)) {
-        return DiscoverGridLayout(
-            leading = leading + DiscoverStructuralItem.SEARCH_EMPTY,
-            sections = emptyList(),
-            trailing = emptyList(),
-        )
-    }
+internal fun discoverSearchGridLayout(
+    search: DiscoverSearchState,
+    groups: List<DiscoverSearchGroupInput>,
+): DiscoverGridLayout {
+    val leading =
+        when (search) {
+            is DiscoverSearchState.Editing -> emptyList()
+            is DiscoverSearchState.NoSelection -> listOf(DiscoverStructuralItem.SEARCH_NO_SELECTION)
+            is DiscoverSearchState.Loading -> listOf(DiscoverStructuralItem.SEARCH_PROGRESS)
+            is DiscoverSearchState.Failed -> listOf(DiscoverStructuralItem.SEARCH_ERROR)
+            is DiscoverSearchState.Complete -> {
+                if (groups.all { !it.hasError && it.comicKeys.isEmpty() }) {
+                    return DiscoverGridLayout(
+                        leading = listOf(DiscoverStructuralItem.SEARCH_EMPTY),
+                        sections = emptyList(),
+                        trailing = emptyList(),
+                    )
+                }
+                emptyList()
+            }
+        }
     return DiscoverGridLayout(
         leading = leading,
         sections =
-            input.groups.map { group ->
+            groups.map { group ->
                 val structural =
                     buildList {
                         add(DiscoverStructuralItem.SOURCE_HEADER)

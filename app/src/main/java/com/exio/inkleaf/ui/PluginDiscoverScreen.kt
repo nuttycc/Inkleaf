@@ -1,5 +1,6 @@
 package com.exio.inkleaf.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -133,22 +134,25 @@ fun PluginDiscoverScreen(
     val isLoadingFeeds by viewModel.isLoadingFeeds.collectAsStateWithLifecycle()
     val feedLoadError by viewModel.feedLoadError.collectAsStateWithLifecycle()
     val selectedFeedKey by viewModel.selectedFeedKey.collectAsStateWithLifecycle()
-    val browseFilters by viewModel.browseFilters.collectAsStateWithLifecycle()
-    val pageFilters by viewModel.pageFilters.collectAsStateWithLifecycle()
-    val browseErrorCode by viewModel.browseErrorCode.collectAsStateWithLifecycle()
-    val browseItems by viewModel.browseItems.collectAsStateWithLifecycle()
-    val browseNextCursor by viewModel.browseNextCursor.collectAsStateWithLifecycle()
-    val isBrowsing by viewModel.isBrowsing.collectAsStateWithLifecycle()
-    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
-    val browseError by viewModel.browseError.collectAsStateWithLifecycle()
-    val browseReady by viewModel.browseReady.collectAsStateWithLifecycle()
-    val browseCommitRevision by viewModel.browseFirstPageCommitRevision.collectAsStateWithLifecycle()
-    val query by viewModel.query.collectAsStateWithLifecycle()
+    val browse by viewModel.browseState.collectAsStateWithLifecycle()
+    val browseFilters = browse.filters
+    val pageFilters = browse.pageFilters
+    val browseItems = browse.items
+    val browseNextCursor = browse.nextCursor
+    val isBrowsing = browse.isBrowsing
+    val browseError = browse.error
+    val browseCommitRevision = browse.firstPageCommitRevision
+    val search by viewModel.search.collectAsStateWithLifecycle()
+    val query = search.query
+    val results = search.results
     val selectedPluginIds by viewModel.selectedPluginIds.collectAsStateWithLifecycle()
-    val results by viewModel.results.collectAsStateWithLifecycle()
-    val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
-    val searchReady by viewModel.searchReady.collectAsStateWithLifecycle()
-    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val isRefreshing =
+        when (mode) {
+            DiscoverViewModel.Mode.BROWSE -> browse.load == BrowseLoad.PULL_REFRESH
+            DiscoverViewModel.Mode.SEARCH -> (search as? DiscoverSearchState.Loading)?.refreshing == true
+        }
+
+    BackHandler(enabled = mode == DiscoverViewModel.Mode.SEARCH, onBack = viewModel::exitSearch)
 
     LaunchedEffect(Unit) {
         viewModel.refreshSources()
@@ -186,7 +190,7 @@ fun PluginDiscoverScreen(
                 userOrder = feedOrder[selectedFeed?.pluginId].orEmpty(),
             ).mapNotNull { byKey[it] }
         }
-    val browseAuthRequired = browseErrorCode == PluginErrorCode.AUTH_REQUIRED
+    val browseAuthRequired = browse.errorCode == PluginErrorCode.AUTH_REQUIRED
 
     // Coming back from the source's login screen should replace the sign-in state with the feed.
     val latestBrowseAuthRequired by rememberUpdatedState(browseAuthRequired)
@@ -249,14 +253,7 @@ fun PluginDiscoverScreen(
             )
         }
     val searchLayout =
-        remember(visibleResults, query, isSearching, errorMessage) {
-            searchGridLayout(
-                visibleResults = visibleResults,
-                query = query,
-                isSearching = isSearching,
-                errorMessage = errorMessage,
-            )
-        }
+        remember(visibleResults, search) { searchGridLayout(visibleResults, search) }
     val gridComicItems =
         remember(activeHealthyPlugins.isEmpty(), mode, browseLayout, searchLayout) {
             when {
@@ -282,8 +279,8 @@ fun PluginDiscoverScreen(
         when {
             scrollContext == null -> true
             savedScrollAnchor == null -> true
-            mode == DiscoverViewModel.Mode.BROWSE -> browseReady
-            else -> searchReady
+            mode == DiscoverViewModel.Mode.BROWSE -> browse.ready
+            else -> search.readyForRestore
         }
     val latestRestoreReady by rememberUpdatedState(restoreReady)
     val gridState = remember(scrollContext) { LazyGridState() }
@@ -414,17 +411,11 @@ fun PluginDiscoverScreen(
                                 pluginId,
                                 activeHealthyPlugins.map { it.state.pluginId },
                             )
-                            if (query.isNotBlank()) {
-                                viewModel.performSearch()
-                            }
                         },
                         onSelectAll = {
                             viewModel.selectAllPlugins(
                                 activeHealthyPlugins.map { it.state.pluginId }
                             )
-                            if (query.isNotBlank()) {
-                                viewModel.performSearch()
-                            }
                         },
                     )
                 } else if (currentSourceFeeds.isNotEmpty()) {
@@ -540,10 +531,10 @@ fun PluginDiscoverScreen(
                         layout = searchLayout,
                         visibleResults = visibleResults,
                         installedPlugins = installedPlugins,
-                        errorMessage = errorMessage,
+                        errorMessage = (search as? DiscoverSearchState.Failed)?.message,
                         isListLayout = isListLayout,
                         onOpenComic = onOpenComic,
-                        onRetry = { viewModel.retrySearch() },
+                        onRetry = { viewModel.performSearch() },
                     )
                 }
             }
@@ -922,27 +913,20 @@ private fun browseGridLayout(
 /** The search grid's structure, derived once and read by both the anchor mapper and the renderer. */
 private fun searchGridLayout(
     visibleResults: List<PluginSearchResult>,
-    query: String,
-    isSearching: Boolean,
-    errorMessage: String?,
+    search: DiscoverSearchState,
 ): DiscoverGridLayout =
     discoverSearchGridLayout(
-        input =
-            DiscoverSearchGridInput(
-                query = query,
-                isSearching = isSearching,
-                hasError = errorMessage != null,
-                groups =
-                    visibleResults.map { result ->
-                        DiscoverSearchGroupInput(
-                            comicKeys =
-                                result.page?.items.orEmpty().map { comic ->
-                                    DiscoverComicKey(result.pluginId, comic.sourceId)
-                                },
-                            hasError = result.error != null,
-                        )
-                    },
-            )
+        search = search,
+        groups =
+            visibleResults.map { result ->
+                DiscoverSearchGroupInput(
+                    comicKeys =
+                        result.page?.items.orEmpty().map { comic ->
+                            DiscoverComicKey(result.pluginId, comic.sourceId)
+                        },
+                    hasError = result.error != null,
+                )
+            },
     )
 
 /**
@@ -974,9 +958,10 @@ private fun LazyGridScope.discoverStructuralItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 24.dp),
                 )
+            DiscoverStructuralItem.SEARCH_NO_SELECTION,
             DiscoverStructuralItem.BROWSE_EMPTY ->
                 Text(
-                    emptyMessage,
+                    if (item == DiscoverStructuralItem.SEARCH_NO_SELECTION) "请选择要搜索的漫画源" else emptyMessage,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(vertical = 16.dp),
@@ -1094,6 +1079,7 @@ private fun LazyGridScope.searchContent(
     layout.leading.forEach { entry ->
         discoverStructuralItem(entry, errorMessage.orEmpty(), onRetry)
     }
+    if (layout.sections.isEmpty()) return
 
     visibleResults.forEach { result ->
         val sourceName =

@@ -8,7 +8,6 @@ import com.exio.inkleaf.data.DiscoverLayoutMode
 import com.exio.inkleaf.data.DiscoverLayoutSettings
 import com.exio.inkleaf.data.DiscoverSettingsRepository
 import com.exio.inkleaf.data.GridColumnsMode
-import com.exio.inkleaf.plugin.ComicSummary
 import com.exio.inkleaf.plugin.InstalledPlugin
 import com.exio.inkleaf.plugin.PluginBrowseCacheKey
 import com.exio.inkleaf.plugin.PluginBrowseRequest
@@ -23,13 +22,32 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Only a completed request can establish that a query has no results. */
+internal sealed class DiscoverSearchState(
+    val query: String,
+    val results: List<PluginSearchResult> = emptyList(),
+) {
+    class Editing(query: String) : DiscoverSearchState(query)
+    class NoSelection(query: String) : DiscoverSearchState(query)
+
+    // Each submission has its own identity, even when retrying the exact same query.
+    class Loading(query: String, previous: List<PluginSearchResult>, val refreshing: Boolean) :
+        DiscoverSearchState(query, previous)
+    class Complete(query: String, results: List<PluginSearchResult>) :
+        DiscoverSearchState(query, results)
+    class Failed(query: String, previous: List<PluginSearchResult>, val message: String) :
+        DiscoverSearchState(query, previous)
+
+    val readyForRestore: Boolean
+        get() = this !is Loading && (this !is Editing || query.isBlank())
+}
 
 /**
  * Navigation-scoped state holder for the comic discovery surface. Retains browse and search state
@@ -104,10 +122,6 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
             DiscoverLayoutSettings(),
         )
 
-    /** 下拉刷新指示器专用，与 isBrowsing 刻意分开：isBrowsing 在翻下一页时同样为 true， 共用一个标志会让触底加载把顶部的刷新圈也转起来。 */
-    private val _isRefreshing = MutableStateFlow(false)
-    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
-
     private val _installedPlugins = MutableStateFlow<List<InstalledPlugin>>(emptyList())
     val installedPlugins: StateFlow<List<InstalledPlugin>> = _installedPlugins.asStateFlow()
 
@@ -135,68 +149,12 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
     private val _selectedFeedKey = MutableStateFlow<String?>(null)
     val selectedFeedKey: StateFlow<String?> = _selectedFeedKey.asStateFlow()
 
-    private val _browseFilters = MutableStateFlow<Map<String, String>>(emptyMap())
-    val browseFilters: StateFlow<Map<String, String>> = _browseFilters.asStateFlow()
-
-    /** Filters the loaded page introduced, such as an account's favorite folders. */
-    private val _pageFilters = MutableStateFlow<List<BrowsePageFilter>>(emptyList())
-    internal val pageFilters: StateFlow<List<BrowsePageFilter>> = _pageFilters.asStateFlow()
-
-    private val _browseItems = MutableStateFlow<List<ComicSummary>>(emptyList())
-    val browseItems: StateFlow<List<ComicSummary>> = _browseItems.asStateFlow()
-
-    private val _browseNextCursor = MutableStateFlow<String?>(null)
-    val browseNextCursor: StateFlow<String?> = _browseNextCursor.asStateFlow()
-
-    private val _isBrowsing = MutableStateFlow(false)
-    val isBrowsing: StateFlow<Boolean> = _isBrowsing.asStateFlow()
-
-    private val _browseError = MutableStateFlow<String?>(null)
-    val browseError: StateFlow<String?> = _browseError.asStateFlow()
-
-    private val _browseErrorCode = MutableStateFlow<String?>(null)
-    val browseErrorCode: StateFlow<String?> = _browseErrorCode.asStateFlow()
-
-    private val _browseReady = MutableStateFlow(false)
-    val browseReady: StateFlow<Boolean> = _browseReady.asStateFlow()
-
-    private val _browseFirstPageCommitRevision = MutableStateFlow(0L)
-    val browseFirstPageCommitRevision: StateFlow<Long> =
-        _browseFirstPageCommitRevision.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            browse.state.collect { state ->
-                _browseFilters.value = state.filters
-                _pageFilters.value = state.pageFilters
-                _browseItems.value = state.items
-                _browseNextCursor.value = state.nextCursor
-                _isBrowsing.value = state.isBrowsing
-                _browseError.value = state.error
-                _browseErrorCode.value = state.errorCode
-                _browseReady.value = state.ready
-                _browseFirstPageCommitRevision.value = state.firstPageCommitRevision
-            }
-        }
-    }
-
-    private val _query = MutableStateFlow("")
-    val query: StateFlow<String> = _query.asStateFlow()
+    internal val browseState = browse.state
+    private val _search = MutableStateFlow<DiscoverSearchState>(DiscoverSearchState.Editing(""))
+    internal val search = _search.asStateFlow()
 
     private val _selectedPluginIds = MutableStateFlow<Set<String>?>(null)
     val selectedPluginIds: StateFlow<Set<String>?> = _selectedPluginIds.asStateFlow()
-
-    private val _results = MutableStateFlow<List<PluginSearchResult>>(emptyList())
-    val results: StateFlow<List<PluginSearchResult>> = _results.asStateFlow()
-
-    private val _isSearching = MutableStateFlow(false)
-    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
-
-    private val _searchReady = MutableStateFlow(true)
-    val searchReady: StateFlow<Boolean> = _searchReady.asStateFlow()
-
-    private val _errorMessage = MutableStateFlow<String?>(null)
-    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
     private var loadedFeedSignature: List<String>? = null
     private var installedLoadJob: Job? = null
@@ -205,7 +163,6 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
     private var installedLoadGeneration = 0L
     private var feedLoadGeneration = 0L
     private var loadedSearchSignature: List<String>? = null
-    private val searchRequestGate = DiscoverSearchRequestGate()
 
     fun scrollAnchor(contextKey: DiscoverScrollContextKey): DiscoverScrollAnchor? =
         browse.scrollAnchor(contextKey)
@@ -249,21 +206,8 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
     /** 下拉刷新的统一入口：刷新用户此刻真正在看的东西 */
     fun refresh() {
         when (_mode.value) {
-            Mode.BROWSE -> {
-                if (!browse.hasTarget) return
-                _isRefreshing.value = true
-                val job = browse.refresh(force = true)
-                if (job == null) {
-                    _isRefreshing.value = false
-                } else {
-                    job.invokeOnCompletion { _isRefreshing.value = false }
-                }
-            }
-            Mode.SEARCH -> {
-                if (_query.value.isBlank()) return
-                _isRefreshing.value = true
-                performSearch()
-            }
+            Mode.BROWSE -> browse.pullToRefresh()
+            Mode.SEARCH -> performSearch(refreshing = true)
         }
     }
 
@@ -301,7 +245,7 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
                     loadedSearchSignature != null &&
                         loadedSearchSignature != signature &&
                         _mode.value == Mode.SEARCH &&
-                        _query.value.isNotBlank()
+                        _search.value !is DiscoverSearchState.Editing
                 ) {
                     performSearch()
                 }
@@ -493,10 +437,10 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateQuery(newQuery: String) {
-        if (newQuery == _query.value) return
-        finishSearchWithoutRequest()
-        _searchReady.value = newQuery.isBlank()
-        _query.value = newQuery
+        if (newQuery == _search.value.query) return
+        _search.value = DiscoverSearchState.Editing(newQuery)
+        searchJob?.cancel()
+        searchJob = null
     }
 
     fun togglePluginSelection(pluginId: String, availablePluginIds: List<String>) {
@@ -504,10 +448,12 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
         val current = (_selectedPluginIds.value ?: available).intersect(available)
         _selectedPluginIds.value =
             if (pluginId in current) current - pluginId else current + pluginId
+        performSearch()
     }
 
     fun selectAllPlugins(availablePluginIds: List<String>) {
         _selectedPluginIds.value = availablePluginIds.toSet()
+        performSearch()
     }
 
     /**
@@ -520,79 +466,40 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
         if (retained != current) _selectedPluginIds.value = retained
     }
 
-    private fun finishSearchWithoutRequest() {
-        searchRequestGate.invalidate()
-        searchJob?.cancel()
-        searchJob = null
-        _isSearching.value = false
-        _searchReady.value = true
-        _results.value = emptyList()
-        _errorMessage.value = null
-        _isRefreshing.value = false
-    }
-
-    /**
-     * Searches the trimmed query across selected usable sources and publishes only current results.
-     * Clears search state without a request when the query or eligible source set is empty.
-     */
-    fun performSearch() {
-        val currentQuery = _query.value.trim()
-        if (currentQuery.isBlank()) {
-            finishSearchWithoutRequest()
-            return
-        }
-
+    fun performSearch(refreshing: Boolean = false) {
+        val current = _search.value
+        val query = current.query
+        if (query.isBlank() || _mode.value != Mode.SEARCH) return
         val usableIds = DiscoverSources.usable(_installedPlugins.value).map { it.state.pluginId }
-        if (usableIds.isEmpty()) {
-            finishSearchWithoutRequest()
-            return
-        }
-
         val targetIds = DiscoverSources.searchTargets(_selectedPluginIds.value, usableIds)
         if (targetIds.isEmpty()) {
-            finishSearchWithoutRequest()
+            _search.value = DiscoverSearchState.NoSelection(query)
+            searchJob?.cancel()
+            searchJob = null
             return
         }
 
-        val generation = searchRequestGate.next()
+        val request = DiscoverSearchState.Loading(query, current.results, refreshing)
+        _search.value = request
         searchJob?.cancel()
-        _isSearching.value = true
-        _searchReady.value = false
-        _errorMessage.value = null
         searchJob = viewModelScope.launch {
             try {
                 val result =
                     catalog.search(
-                        PluginSearchRequest(query = currentQuery),
+                        PluginSearchRequest(query = query.trim()),
                         pluginIds = targetIds,
                     )
-                if (
-                    searchRequestGate.accepts(generation) &&
-                        _query.value.trim() == currentQuery
-                ) {
-                    _results.value = result
-                }
+                _search.compareAndSet(request, DiscoverSearchState.Complete(query, result))
             } catch (error: CancellationException) {
+                _search.compareAndSet(request, DiscoverSearchState.Editing(query))
                 throw error
             } catch (error: Throwable) {
-                if (searchRequestGate.accepts(generation)) {
-                    _errorMessage.value = error.message ?: "搜索失败"
-                }
-            } finally {
-                if (searchRequestGate.accepts(generation)) {
-                    searchJob = null
-                    _isRefreshing.value = false
-                    _isSearching.value = false
-                    _searchReady.value = true
-                }
+                _search.compareAndSet(
+                    request,
+                    DiscoverSearchState.Failed(query, request.results, error.message ?: "搜索失败"),
+                )
             }
         }
-    }
-
-    /** Clears the displayed search error and retries the current query and source selection. */
-    fun retrySearch() {
-        _errorMessage.value = null
-        performSearch()
     }
 
     private fun selectedFeed(): Feed? =

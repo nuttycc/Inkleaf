@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+internal enum class BrowseLoad { IDLE, FIRST_PAGE, PULL_REFRESH, NEXT_PAGE }
+
 /** The grid state one browse target publishes to the discover surface. */
 internal data class BrowseState(
     val items: List<ComicSummary> = emptyList(),
@@ -23,11 +25,13 @@ internal data class BrowseState(
     /** Filters the loaded page introduced, such as an account's folders, ready to render. */
     val pageFilters: List<BrowsePageFilter> = emptyList(),
     val ready: Boolean = false,
-    val isBrowsing: Boolean = false,
+    val load: BrowseLoad = BrowseLoad.IDLE,
     val error: String? = null,
     val errorCode: String? = null,
     val firstPageCommitRevision: Long = 0L,
-)
+) {
+    val isBrowsing: Boolean get() = load != BrowseLoad.IDLE
+}
 
 /** The source data behind [BrowseSessions]. */
 internal interface BrowseSource {
@@ -116,9 +120,6 @@ internal class BrowseSessions(
     val currentKey: PluginBrowseCacheKey?
         get() = target?.key
 
-    val hasTarget: Boolean
-        get() = target?.key != null
-
     fun scrollAnchor(contextKey: DiscoverScrollContextKey): DiscoverScrollAnchor? =
         scrollAnchors.get(contextKey)
 
@@ -194,7 +195,7 @@ internal class BrowseSessions(
                 pageFilters = pageFilterRows(),
                 error = null,
                 errorCode = null,
-                isBrowsing = false,
+                load = BrowseLoad.IDLE,
                 ready = key == null || session != null,
                 items = session?.items.orEmpty(),
                 nextCursor = session?.nextCursor,
@@ -224,11 +225,7 @@ internal class BrowseSessions(
         return null
     }
 
-    /** Refreshes the first page of the active target, if there is one. */
-    fun refresh(force: Boolean): Job? {
-        if (target?.key == null) return null
-        return loadFirstPage(force = force)
-    }
+    fun pullToRefresh(): Job? = loadFirstPage(force = true, pullRefresh = true)
 
     /**
      * Loads the current cursor and appends comics without duplicate source IDs. Discards results if
@@ -242,10 +239,12 @@ internal class BrowseSessions(
         val cursor = _state.value.nextCursor ?: return null
         val filters = _state.value.filters
         val cacheGeneration = source.cacheGeneration(key.pluginId)
+        // A cursor from before a source invalidation cannot extend the new session.
+        if (sessions[key]?.cacheGeneration != cacheGeneration) return loadFirstPage(force = false)
         val loadGeneration = ++generation
         browseJob?.cancel()
         val job = scope.launch {
-            _state.value = _state.value.copy(isBrowsing = true, error = null)
+            _state.value = _state.value.copy(load = BrowseLoad.NEXT_PAGE, error = null, errorCode = null)
             failure = null
             try {
                 val page =
@@ -292,7 +291,7 @@ internal class BrowseSessions(
                 }
             } finally {
                 if (loadGeneration == generation && key == target?.key) {
-                    _state.value = _state.value.copy(isBrowsing = false)
+                    _state.value = _state.value.copy(load = BrowseLoad.IDLE)
                 }
             }
         }
@@ -302,13 +301,13 @@ internal class BrowseSessions(
 
     /** Retries the failed next page, or refreshes the first page for other failures. */
     fun retry(): Job? =
-        if (failure == Failure.NEXT_PAGE) loadMore() else refresh(force = true)
+        if (failure == Failure.NEXT_PAGE) loadMore() else loadFirstPage(force = true)
 
     /**
      * Publishes a valid cached first page, then refreshes it if stale or [force] is true. Guards
      * publication against target changes.
      */
-    private fun loadFirstPage(force: Boolean): Job? {
+    private fun loadFirstPage(force: Boolean, pullRefresh: Boolean = false): Job? {
         val next = target ?: return null
         var key = next.key ?: return null
         val feedId = next.feedId ?: return null
@@ -316,7 +315,12 @@ internal class BrowseSessions(
         val loadGeneration = ++generation
         browseJob?.cancel()
         val job = scope.launch {
-            _state.value = _state.value.copy(isBrowsing = true, error = null)
+            _state.value =
+                _state.value.copy(
+                    load = if (pullRefresh) BrowseLoad.PULL_REFRESH else BrowseLoad.FIRST_PAGE,
+                    error = null,
+                    errorCode = null,
+                )
             failure = null
             try {
                 while (true) {
@@ -389,7 +393,7 @@ internal class BrowseSessions(
                 }
             } finally {
                 if (loadGeneration == generation && key == target?.key) {
-                    _state.value = _state.value.copy(isBrowsing = false)
+                    _state.value = _state.value.copy(load = BrowseLoad.IDLE)
                 }
             }
         }
