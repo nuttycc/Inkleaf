@@ -452,9 +452,10 @@ internal class OnlinePageCache(
         }
 
     private fun enforceManifestBudget() {
-        val manifests = manifestFiles().sortedBy(File::lastModified).toList()
+        val manifests = manifestFiles().toList()
         var total = manifests.sumOf(File::length)
-        for (manifest in manifests) {
+        if (total <= MANIFESTS_MAX_BYTES) return
+        for ((manifest, _) in manifests.map { it to it.lastModified() }.sortedBy { it.second }) {
             if (total <= MANIFESTS_MAX_BYTES) break
             if (isProtected(manifest)) continue
             val length = manifest.length()

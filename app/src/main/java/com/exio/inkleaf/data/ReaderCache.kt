@@ -7,7 +7,6 @@ import com.exio.inkleaf.replaceFileAtomically
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -197,18 +196,24 @@ object ReaderCache {
         bitmap: Bitmap,
     ) {
         withContext(Dispatchers.IO) {
-            val stored =
-                runCatching {
-                    val file = thumbFile(context, comicId, page, pageIdentity)
-                    file.parentFile?.mkdirs()
-                    file.outputStream().use { output ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output)
-                    }
-                }
-                    .getOrDefault(false)
+            val stored = storeThumbnail(thumbFile(context, comicId, page, pageIdentity), bitmap)
             if (stored) scheduleBudgetEnforcement(context)
         }
     }
+
+    private fun storeThumbnail(destination: File, bitmap: Bitmap): Boolean =
+        runCatching {
+            destination.parentFile?.mkdirs()
+            val temporary = File(destination.parentFile, "${destination.name}.${UUID.randomUUID()}.tmp")
+            try {
+                temporary.outputStream().use { output ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output))
+                }
+                replaceFileAtomically(temporary.toPath(), destination.toPath())
+            } finally {
+                temporary.delete()
+            }
+        }.isSuccess
 
     private fun onlineThumbFile(
         context: Context,
@@ -260,28 +265,7 @@ object ReaderCache {
             val stored =
                 onlineThumbnailWriteMutex.withLock {
                     if (generation != onlineThumbnailGeneration.get()) return@withLock false
-                    val stored =
-                        runCatching {
-                            val destination =
-                                onlineThumbFile(context, namespace, page, pageIdentity)
-                            destination.parentFile?.mkdirs()
-                            val temporary =
-                                File(
-                                    destination.parentFile,
-                                    "${destination.name}.${UUID.randomUUID()}.tmp",
-                                )
-                            try {
-                                temporary.outputStream().use { output ->
-                                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output))
-                                    output.flush()
-                                }
-                                replaceFileAtomically(temporary.toPath(), destination.toPath())
-                                destination.setLastModified(System.currentTimeMillis())
-                            } finally {
-                                temporary.delete()
-                            }
-                        }.isSuccess
-                    stored
+                    storeThumbnail(onlineThumbFile(context, namespace, page, pageIdentity), bitmap)
                 }
             if (stored) scheduleBudgetEnforcement(context)
         }
@@ -302,9 +286,11 @@ object ReaderCache {
                 }
                 .toList()
         var total = files.sumOf(File::length)
+        if (total <= ONLINE_THUMBS_MAX_BYTES) return
         val pageCache = onlinePageCache(context)
-        for (file in files.sortedBy(File::lastModified)) {
+        for (entry in files.map { EvictionEntry(it) }.sortedBy { it.lastModified }) {
             if (total <= ONLINE_THUMBS_MAX_BYTES) break
+            val file = entry.file
             if (pageCache.isProtectedOnlineThumbnail(file)) continue
             val length = file.length()
             if (file.delete()) total -= length
@@ -455,7 +441,7 @@ object ReaderCache {
             .listFiles()
             .orEmpty()
             .asSequence()
-            .filter { it.isDirectory && it.name.startsWith("online-") }
+            .filter(File::isDirectory)
             .flatMap { it.listFiles().orEmpty().asSequence() }
             .filter { it.isFile && it.name.endsWith(".tmp") && it.lastModified() < staleBefore }
             .forEach(File::delete)
