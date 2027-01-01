@@ -4,43 +4,36 @@ package com.exio.inkleaf.data
 object ChapterSort {
 
     fun compareNatural(a: String, b: String): Int {
-        val chunksA = splitChunks(a)
-        val chunksB = splitChunks(b)
-        val len = minOf(chunksA.size, chunksB.size)
-        for (i in 0 until len) {
-            val ca = chunksA[i]
-            val cb = chunksB[i]
-            val cmp =
-                if (ca.isNumber && cb.isNumber) {
-                    val na = ca.value.toLongOrNull() ?: 0L
-                    val nb = cb.value.toLongOrNull() ?: 0L
-                    na.compareTo(nb)
-                } else {
-                    ca.value.compareTo(cb.value, ignoreCase = true)
-                }
-            if (cmp != 0) return cmp
-        }
-        return chunksA.size.compareTo(chunksB.size)
-    }
-
-    private fun splitChunks(name: String): List<Chunk> {
-        val result = mutableListOf<Chunk>()
-        val current = StringBuilder()
-        var wasDigit: Boolean? = null
-        for (ch in name) {
-            val isDigit = ch.isDigit()
-            if (wasDigit != null && wasDigit != isDigit && current.isNotEmpty()) {
-                result.add(Chunk(current.toString(), wasDigit))
-                current.clear()
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            val numericA = a[i].isDigit()
+            val numericB = b[j].isDigit()
+            val endA = a.chunkEnd(i, numericA)
+            val endB = b.chunkEnd(j, numericB)
+            val cmp = when {
+                numericA && numericB -> a.number(i, endA).compareTo(b.number(j, endB))
+                endA - i == endB - j && a.regionMatches(i, b, j, endA - i) -> 0
+                else -> a.substring(i, endA).compareTo(b.substring(j, endB), ignoreCase = true)
             }
-            current.append(ch)
-            wasDigit = isDigit
+            if (cmp != 0) return cmp
+            i = endA
+            j = endB
         }
-        if (current.isNotEmpty()) {
-            result.add(Chunk(current.toString(), wasDigit ?: false))
-        }
-        return result
+        return (a.length - i).compareTo(b.length - j)
     }
 
-    private data class Chunk(val value: String, val isNumber: Boolean)
+    private fun String.chunkEnd(start: Int, numeric: Boolean): Int {
+        var end = start + 1
+        while (end < length && this[end].isDigit() == numeric) end++
+        return end
+    }
+
+    private fun String.number(start: Int, end: Int): Long {
+        // Up to 18 decimal digits always fit. Preserve the original overflow rule for longer runs.
+        if (end - start > 18) return substring(start, end).toLongOrNull() ?: 0L
+        var value = 0L
+        for (i in start until end) value = value * 10 + this[i].digitToInt()
+        return value
+    }
 }
