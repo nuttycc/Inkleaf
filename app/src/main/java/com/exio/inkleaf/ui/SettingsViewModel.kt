@@ -149,9 +149,22 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     /** 改缓存档位：写入后立即按新预算清理，再刷新占用显示。 懒生效（等下次开书才清）会让"改小了占用却没变"被当成 bug */
     fun setCacheLimit(limit: CacheLimit) {
         viewModelScope.launch {
-            cacheRepo.setLimit(limit)
-            ReaderCache.enforceBudget(getApplication())
-            updateCacheUsage()
+            try {
+                cacheRepo.setLimit(limit)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _cacheMessage.value = "缓存上限未能保存，请重试"
+                return@launch
+            }
+            try {
+                ReaderCache.enforceBudget(getApplication())
+                updateCacheUsage()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _cacheMessage.value = "缓存上限已保存，暂时无法确认清理后的用量"
+            }
         }
     }
 
