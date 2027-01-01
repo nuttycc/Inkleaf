@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +48,9 @@ import com.composables.icons.materialsymbols.outlined.R as MaterialSymbolsOutlin
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -362,6 +367,27 @@ class MainActivity : AppCompatActivity() {
     private var externalOpenSequence = 0L
     private var externalOpenRequests by mutableStateOf(emptyList<ExternalOpenRequest>())
 
+    // During preview → saved book both readers are composed. Only the foreground route owns
+    // the system bar policy; the outgoing reader must not restore bars over the new page.
+    @Composable
+    private fun SystemBars(navController: NavHostController) {
+        val entry by navController.currentBackStackEntryAsState()
+        val destination = entry?.destination ?: return
+        val reading =
+            destination.hasRoute<ReaderRoute>() || destination.hasRoute<ComicPreviewRoute>() ||
+                destination.hasRoute<OnlineReaderRoute>()
+        val useDarkIcons = !isSystemInDarkTheme() && !reading && !destination.hasRoute<FavoriteViewerRoute>()
+        SideEffect {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = useDarkIcons
+            controller.isAppearanceLightNavigationBars = useDarkIcons
+            controller.systemBarsBehavior =
+                if (reading) WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                else WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            if (!reading) controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // 必须在 super.onCreate 之前调用：它要接管系统启动画面（API 31+）
         // 或自己换主题（低版本），晚了启动画面就脱离控制了
@@ -422,6 +448,7 @@ class MainActivity : AppCompatActivity() {
             InkleafTheme(settings = themeSettings) {
                 // 外层：壳 ↔ 二级；内层 Tab NavController 建在 Shell 目的地里
                 val outerNavController = rememberNavController()
+                SystemBars(outerNavController)
                 val imports: ComicImportViewModel = viewModel()
                 ComicImportDialog(imports)
                 // Navigate from the current composition, even if the Activity changed mid-copy.

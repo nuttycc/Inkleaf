@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -55,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -95,6 +99,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -102,14 +107,15 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -298,22 +304,14 @@ internal fun SharedReaderScreen(
 
     BackHandler(onBack = exitReader)
     if (window != null) {
-        DisposableEffect(showControls) {
+        DisposableEffect(window, view, showControls) {
             val controller = WindowCompat.getInsetsController(window, view)
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (showControls) {
                 controller.show(WindowInsetsCompat.Type.systemBars())
             } else {
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             }
             onDispose {}
-        }
-        DisposableEffect(Unit) {
-            onDispose {
-                WindowCompat.getInsetsController(window, view)
-                    .show(WindowInsetsCompat.Type.systemBars())
-            }
         }
     }
 
@@ -649,7 +647,7 @@ private fun ComicPager(
             state = pagerState,
             // Local readers prefetch decoded pages without retaining off-screen compositions.
             beyondViewportPageCount = if (pageBitmaps == null) 1 else 0,
-            reverseLayout = readerPagerReverseLayout(settings.pageDirection),
+            reverseLayout = reverseReadingOrder(settings.pageDirection),
             userScrollEnabled = zoom?.blocksPaging != true,
             key = { page ->
                 visibleChapterWindow?.items?.getOrNull(page)?.saveablePagerKey() ?: "single:$page"
@@ -739,15 +737,10 @@ private fun ComicPager(
 
         if (!showControls && !isTransitionPage && snackbarHostState.currentSnackbarData == null) {
             val pageCountLabel = "${currentRealPage + 1} / ${currentVolume.totalPageCount}"
-            val pageLabel =
-                if (readerChapterCount > 1) {
-                    "$currentReaderChapterTitle · $pageCountLabel"
-                } else {
-                    pageCountLabel
-                }
             val pageStatusTone = readerPageStatusTone(settings)
             ReaderPageStatus(
-                pageLabel = pageLabel,
+                chapter = currentReaderChapterTitle.takeIf { readerChapterCount > 1 },
+                pageLabel = pageCountLabel,
                 contentColor = readerPageStatusContentColor(pageStatusTone),
                 containerColor = readerPageStatusContainerColor(pageStatusTone),
                 modifier =
@@ -1050,6 +1043,66 @@ private fun ReaderTopBar(
     }
 }
 
+// LazyRow and HorizontalPager already mirror under an RTL system locale. A reading preference
+// specifies a physical direction, independent of the language used by the surrounding controls.
+@Composable
+private fun reverseReadingOrder(direction: ReaderPageDirection): Boolean =
+    readerPagerReverseLayout(direction) != (LocalLayoutDirection.current == LayoutDirection.Rtl)
+
+@Composable
+private fun ReaderPageSlider(
+    pageCount: Int,
+    pageDirection: ReaderPageDirection,
+    value: Float,
+    accent: Color,
+    onValueChange: (Float) -> Unit,
+    onFinished: () -> Unit,
+) {
+    val direction =
+        if (readerPagerReverseLayout(pageDirection)) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val state = remember(pageCount) { SliderState(trackRange = 0f..(pageCount - 1).toFloat()) }
+    state.value = value
+    val page = value.roundToInt() + 1
+    // Mirror the labels, track, thumb, keyboard and drag together. Keep logical indices unchanged.
+    CompositionLocalProvider(LocalLayoutDirection provides direction) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        ) {
+            Text(
+                text = "$page",
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(min = 36.dp).clearAndSetSemantics {},
+            )
+            Slider(
+                state = state,
+                onValueChange = onValueChange,
+                onValueChangeFinished = onFinished,
+                colors =
+                    SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.32f),
+                    ),
+                modifier =
+                    Modifier.weight(1f).padding(horizontal = 12.dp).semantics {
+                        contentDescription = "跳转页码"
+                        stateDescription = "第 $page 页，共 $pageCount 页"
+                    },
+            )
+            Text(
+                text = "$pageCount",
+                color = Color.White.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.labelLarge,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(min = 36.dp).clearAndSetSemantics {},
+            )
+        }
+    }
+}
+
 /** Shared reader bottom Chrome for page controls and chapter-transition status. */
 @Composable
 private fun ReaderBottomControls(
@@ -1120,10 +1173,6 @@ private fun ReaderBottomControls(
                         // 拖动中的临时值；null = 未在拖动，滑杆跟随真实页码。
                         // 松手才真正跳页：拖动中实时翻页会狂触发图片加载
                         var draggingValue by remember(pageCount) { mutableStateOf<Float?>(null) }
-                        val sliderState = remember(pageCount) {
-                            SliderState(trackRange = 0f..(pageCount - 1).coerceAtLeast(0).toFloat())
-                        }
-                        sliderState.value = draggingValue ?: currentPage.toFloat()
                         val shownPage = draggingValue?.roundToInt() ?: currentPage
 
                         // 胶片条与滑杆共享 shownPage：拖滑杆时胶片实时跟随滚动，
@@ -1140,64 +1189,17 @@ private fun ReaderBottomControls(
                             onPageSelected = onPageSelected,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // 页码在滑杆两端的单行布局：当前页 | 粗轨道滑杆 | 总页数。
-                        // 比"页码单独一行 + 滑杆"省一行高度，也是控制态下唯一的页码来源
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        ) {
-                            Text(
-                                text = "${shownPage + 1}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelLarge,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.widthIn(min = 36.dp),
-                            )
-                            Slider(
-                                state = sliderState,
+                        if (pageCount > 1) {
+                            ReaderPageSlider(
+                                pageCount = pageCount,
+                                pageDirection = pageDirection,
+                                value = draggingValue ?: currentPage.toFloat(),
+                                accent = accent,
                                 onValueChange = { draggingValue = it },
-                                onValueChangeFinished = {
-                                    draggingValue?.let { value ->
-                                        onPageSelected(value.roundToInt())
-                                        draggingValue = null
-                                    }
+                                onFinished = {
+                                    draggingValue?.let { onPageSelected(it.roundToInt()) }
+                                    draggingValue = null
                                 },
-                                thumb = {
-                                    Box(
-                                        modifier =
-                                            Modifier.size(width = 5.dp, height = 28.dp)
-                                                .clip(RoundedCornerShape(2.5.dp))
-                                                .background(Color.White)
-                                    )
-                                },
-                                track = { state ->
-                                    val fraction = state.coercedValueAsFraction
-                                    Box(modifier = Modifier.fillMaxWidth().height(14.dp)) {
-                                        Box(
-                                            modifier =
-                                                Modifier.matchParentSize()
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(Color.White.copy(alpha = 0.25f))
-                                        )
-                                        Box(
-                                            modifier =
-                                                Modifier.fillMaxWidth(fraction)
-                                                    .fillMaxHeight()
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(accent)
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                            )
-                            Text(
-                                text = "$pageCount",
-                                color = Color.White.copy(alpha = 0.7f),
-                                style = MaterialTheme.typography.labelLarge,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.widthIn(min = 36.dp),
                             )
                         }
                     }
@@ -1231,7 +1233,7 @@ private fun ReaderTransitionBottomContent(
             ReaderTransitionStatus.Boundary -> "已经到达内容边界"
         }
     Row(
-        modifier = modifier.fillMaxWidth().height(60.dp).padding(horizontal = 20.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
@@ -1325,7 +1327,8 @@ private fun ReaderDockRow(
     ) {
         Row(
             modifier =
-                Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 6.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min).heightIn(min = 60.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             destinations.forEach { destination ->
@@ -1395,9 +1398,12 @@ internal fun ReaderDockItem(
             modifier
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(20.dp))
-                .clickable(onClick = onClick)
+                .clickable(role = Role.Tab, onClick = onClick)
                 .padding(vertical = 2.dp)
-                .semantics(mergeDescendants = true) { this.selected = selected },
+                .semantics(mergeDescendants = true) {
+                    this.selected = selected
+                    if (isHighlightedBookmark) stateDescription = "当前页已标记"
+                },
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -1453,7 +1459,8 @@ private fun FilmstripRow(
         // 首帧布局完成前 viewport 宽度为 0，算不出居中偏移，等它就绪
         snapshotFlow { listState.layoutInfo.viewportEndOffset }.first { it > 0 }
         val info = listState.layoutInfo
-        val viewportWidth = info.viewportEndOffset - info.viewportStartOffset
+        val viewportWidth =
+            info.viewportSize.width - info.beforeContentPadding - info.afterContentPadding
         val itemWidth = info.visibleItemsInfo.firstOrNull()?.size ?: 0
         // 负偏移 = 让条目起点落在视口中部偏左半个条目宽，即视觉居中
         val centerOffset = -(viewportWidth - itemWidth) / 2
@@ -1490,7 +1497,7 @@ private fun FilmstripRow(
 
     LazyRow(
         state = listState,
-        reverseLayout = readerPagerReverseLayout(pageDirection),
+        reverseLayout = reverseReadingOrder(pageDirection),
         // 顶部留白给选中格的放大腾空间：缩放锚点在底边，80dp 高的格子
         // 放大 15% 全部向上生长（约 12dp）；可滚动容器会裁剪越界内容，
         // 不留白会被切平。底部不生长，只留 2dp 呼吸空隙
@@ -1558,6 +1565,7 @@ private fun FilmstripThumb(
                         if (selected) Modifier.border(1.dp, accent, shape) else Modifier
                     )
                     .semantics {
+                        this.selected = selected
                         contentDescription =
                             if (bookmarked) {
                                 "第 ${page + 1} 页缩略图，已添加书签"
@@ -1941,6 +1949,7 @@ private fun ComicPage(
 
 @Composable
 private fun ReaderPageStatus(
+    chapter: String?,
     pageLabel: String,
     contentColor: Color,
     containerColor: Color,
@@ -1949,12 +1958,25 @@ private fun ReaderPageStatus(
     Row(
         modifier =
             modifier
-                .clearAndSetSemantics { contentDescription = pageLabel }
+                .clearAndSetSemantics {
+                    contentDescription = listOfNotNull(chapter, pageLabel).joinToString(" · ")
+                }
                 .background(containerColor, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (!chapter.isNullOrBlank()) {
+            Text(
+                text = chapter,
+                color = contentColor,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text("·", color = contentColor, style = MaterialTheme.typography.labelLarge)
+        }
         Text(
             text = pageLabel,
             color = contentColor,
