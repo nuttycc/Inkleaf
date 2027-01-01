@@ -63,6 +63,7 @@ private data class AccountSourceLoadResult(
 @Composable
 internal fun SourceAccountsScreen(
     onBack: () -> Unit,
+    onOpenSources: () -> Unit,
     onAccount: (String) -> Unit,
     onFavorites: (String) -> Unit,
 ) {
@@ -157,10 +158,13 @@ internal fun SourceAccountsScreen(
                             supporting = "暂时无法读取漫画源信息，请稍后重试。",
                             enabled = !loading,
                         )
-                    hasInstalledSources && !hasUsableSources ->
-                        InkleafInfoListItem(
-                            "已安装的漫画源暂不可用",
-                            supporting = "请返回漫画源管理，检查激活状态或运行异常。",
+                    !hasUsableSources ->
+                        InkleafActionListItem(
+                            if (hasInstalledSources) "查看漫画源" else "添加漫画源",
+                            onOpenSources,
+                            supporting = if (hasInstalledSources) "已安装的漫画源暂不可用，请检查激活状态。"
+                                else "添加支持登录或收藏的漫画源后，可在这里管理账号。",
+                            trailingContent = { ForwardIcon() },
                         )
                     else ->
                         InkleafInfoListItem(

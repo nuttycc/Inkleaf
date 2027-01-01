@@ -765,6 +765,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         composable<SourceAccountsRoute> {
                             SourceAccountsScreen(
+                                onOpenSources = { outerNavController.navigate(SourcesRoute) },
                                 onBack = { outerNavController.popBackStack() },
                                 onAccount = { outerNavController.navigate(SourceDetailRoute(it, openAccount = true)) },
                                 onFavorites = { outerNavController.navigate(WebsiteFavoritesRoute(it)) },

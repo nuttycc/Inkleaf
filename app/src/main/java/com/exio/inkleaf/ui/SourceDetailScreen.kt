@@ -588,7 +588,7 @@ private fun SourceIdentityCard(
 
             if (state != null && state.activeVersion == null) {
                 Text(
-                    text = "已安装，未激活。若安装时提示 WebView 不兼容，请先更新 Android System WebView。返回漫画源管理后重新安装此源。",
+                    text = "已安装，未激活。若提示 WebView 不兼容，请先更新 Android System WebView 并重启 Inkleaf。可在漫画源管理中重新安装，或重新导入原包。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
