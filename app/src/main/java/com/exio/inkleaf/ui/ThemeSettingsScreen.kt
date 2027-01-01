@@ -8,10 +8,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -65,9 +67,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -75,7 +80,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.exio.inkleaf.data.CustomStyle
@@ -119,6 +126,7 @@ fun ThemeSettingsScreen(
     val scrollState = rememberScrollState()
     val advancedSheetScrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val systemIsDark = isSystemCurrentlyDark()
     val previewIsDark = draft.darkMode.resolveDark(systemIsDark)
     val wallpaperActive = draft.wallpaperActive
@@ -138,11 +146,11 @@ fun ThemeSettingsScreen(
             baseline = appliedSettings
         }
     }
-    LaunchedEffect(saveError) {
+    val editingInSheet = showCustomColorSheet || (showAdvancedColorSheet && !wallpaperActive)
+    LaunchedEffect(saveError, editingInSheet) {
         val message = saveError ?: return@LaunchedEffect
-        // A modal sheet owns a separate Dialog window and would cover the editor Snackbar.
-        showCustomColorSheet = false
-        showAdvancedColorSheet = false
+        // Keep the sheet's input intact. Its Dialog covers the Snackbar until dismissed.
+        if (editingInSheet) return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.consumeSaveError()
     }
@@ -168,6 +176,11 @@ fun ThemeSettingsScreen(
                 latestDraft = currentDraft
             }
 
+            // An external open can put another destination on top during a suspended write.
+            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                isClosing = false
+                return@launch
+            }
             if (latestDraft != appliedSettings) {
                 onApplyTheme(appliedSettings, latestDraft)
             } else {
@@ -203,7 +216,9 @@ fun ThemeSettingsScreen(
                 },
                 snackbarHost = { SnackbarHost(snackbarHostState) },
             ) { innerPadding ->
-                Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)
+                ) {
                     CollapsedSpecimen(settings = draft, isDark = previewIsDark)
 
                     Column(
@@ -270,43 +285,22 @@ fun ThemeSettingsScreen(
                         )
 
                         ThemeSectionLabel("明暗模式")
-                        SingleChoiceSegmentedButtonRow(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                        ) {
-                            DarkMode.entries.forEachIndexed { index, mode ->
-                                SegmentedButton(
-                                    selected = draft.darkMode == mode,
-                                    onClick = { draft = draft.copy(darkMode = mode) },
-                                    shape =
-                                        SegmentedButtonDefaults.itemShape(
-                                            index,
-                                            DarkMode.entries.size,
-                                        ),
-                                ) {
-                                    Text(mode.label)
-                                }
-                            }
-                        }
+                        ThemeChoices(
+                            options = DarkMode.entries,
+                            selection = draft.darkMode,
+                            label = { it.label },
+                            onSelect = { draft = draft.copy(darkMode = it) },
+                        )
 
                         ThemeSectionLabel("配色方案")
-                        SingleChoiceSegmentedButtonRow(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)
-                        ) {
-                            ThemeColorSpec.entries.forEachIndexed { index, spec ->
-                                SegmentedButton(
-                                    selected = !wallpaperActive && draft.colorSpec == spec,
-                                    enabled = !wallpaperActive,
-                                    onClick = { draft = draft.copy(colorSpec = spec) },
-                                    shape =
-                                        SegmentedButtonDefaults.itemShape(
-                                            index,
-                                            ThemeColorSpec.entries.size,
-                                        ),
-                                ) {
-                                    Text(spec.label)
-                                }
-                            }
-                        }
+                        ThemeChoices(
+                            options = ThemeColorSpec.entries,
+                            selection = draft.colorSpec,
+                            enabled = !wallpaperActive,
+                            label = { it.label },
+                            onSelect = { draft = draft.copy(colorSpec = it) },
+                        )
+                        Spacer(Modifier.size(16.dp))
                     }
                 }
             }
@@ -395,6 +389,42 @@ private fun PreviewSystemBars(isDark: Boolean) {
         // MainActivity.SystemBars handles the next destination, including an external reader.
         // A departing preview must not overwrite its icon colors at the end of the transition.
         onPauseOrDispose {}
+    }
+}
+
+@Composable
+private fun <T> ThemeChoices(
+    options: List<T>,
+    selection: T,
+    enabled: Boolean = true,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    // Each segment also reserves room for the checkmark. Keep full labels at large text sizes.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 344.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
+            Column(Modifier.selectableGroup()) {
+                options.forEach { option ->
+                    InkleafChoiceListItem(
+                        headline = label(option),
+                        selected = enabled && selection == option,
+                        enabled = enabled,
+                        onClick = { onSelect(option) },
+                    )
+                }
+            }
+        } else {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                options.forEachIndexed { index, option ->
+                    SegmentedButton(
+                        selected = enabled && selection == option,
+                        enabled = enabled,
+                        onClick = { onSelect(option) },
+                        shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                    ) { Text(label(option)) }
+                }
+            }
+        }
     }
 }
 
@@ -610,7 +640,9 @@ private fun CustomColorSheetContent(
     modifier: Modifier = Modifier,
 ) {
     var hexText by rememberSaveable(customArgb) { mutableStateOf(customArgb?.let(::hexOf) ?: "") }
+    var submitted by rememberSaveable(customArgb) { mutableStateOf(false) }
     val parsedColor = parseHexColor(hexText)
+    val invalid = parsedColor == null && (submitted || hexText.removePrefix("#").length >= 6)
 
     SheetColumn(modifier = modifier.imePadding(), scrollable = true) {
         StandardSheetTitle("自定义主题色")
@@ -631,13 +663,12 @@ private fun CustomColorSheetContent(
         InkleafPrecisionField(
             value = hexText,
             onValueChange = { input ->
-                val cleaned = input.trim().uppercase()
-                val body = cleaned.removePrefix("#")
-                if (body.length <= 6 && body.all { it in '0'..'9' || it in 'A'..'F' }) {
-                    hexText = cleaned
-                }
+                // Keep an extra character so an overlong paste can never become a valid color.
+                hexText = input.trim().take(8).uppercase()
+                submitted = false
             },
             label = "十六进制颜色",
+            isError = invalid,
             placeholder = "#RRGGBB",
             keyboardOptions =
                 KeyboardOptions(
@@ -646,9 +677,20 @@ private fun CustomColorSheetContent(
                     keyboardType = KeyboardType.Ascii,
                     imeAction = ImeAction.Done,
                 ),
-            keyboardActions = KeyboardActions(onDone = { parsedColor?.let(onPickColor) }),
+            keyboardActions = KeyboardActions(onDone = {
+                submitted = true
+                parsedColor?.let(onPickColor)
+            }),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 16.dp),
         )
+        if (invalid) {
+            Text(
+                text = "请输入 6 位十六进制颜色，如 #1685A9",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         Button(
             onClick = { parsedColor?.let(onPickColor) },
             enabled = parsedColor != null,
@@ -743,6 +785,6 @@ private fun hexOf(argb: Long): String = "#%06X".format(argb and 0xFFFFFF)
 
 private fun parseHexColor(text: String): Long? {
     val body = text.removePrefix("#")
-    if (body.length != 6) return null
+    if (body.length != 6 || body.any { it !in '0'..'9' && it !in 'A'..'F' }) return null
     return body.toLongOrNull(16)?.let { 0xFF000000L or it }
 }
