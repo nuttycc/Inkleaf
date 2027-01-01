@@ -5,7 +5,7 @@ set -euo pipefail
 # Inkleaf Android Development Environment Setup Script
 # ============================================================
 # Usage:
-#   ./scripts/setup-android-env.sh
+#   ./.scripts/setup-android-env.sh
 #
 # What it does:
 #   1. Detects system info (OS, architecture, CPU, memory, disk space)
@@ -22,9 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # ---- Configurable defaults ----
-COMPILE_SDK="${COMPILE_SDK:-37}"
-BUILD_TOOLS_VERSION="${BUILD_TOOLS_VERSION:-37.0.0}"
-PLATFORM_PACKAGE="${PLATFORM_PACKAGE:-platforms/android-37.0}"
+COMPILE_SDK="${COMPILE_SDK:-}"
 # Prefer Temurin 25 (matches gradle/gradle-daemon-jvm.properties toolchainVersion).
 REQUIRED_JDK_MAJOR="${INKLEAF_REQUIRED_JDK_MAJOR:-25}"
 JDK_MAJOR="${INKLEAF_JDK_MAJOR:-25}"
@@ -495,28 +493,27 @@ install_sdk_packages() {
 
   # Check what's already installed
   local installed
-  installed="$(android sdk list 2>/dev/null | grep -E "^\s+" || true)"
+  # Some CLI versions print the installed list but still return a nonzero exit status.
+  installed="$(android sdk list | awk '/^[[:space:]]+[^[:space:]]/ { print $1 }' || true)"
 
   local packages=()
 
   # Platform tools
-  if echo "$installed" | grep -q "platform-tools"; then
+  if grep -Fxq 'platform-tools' <<< "$installed"; then
     success "platform-tools already installed"
   else
     packages+=("platform-tools")
   fi
 
   # Build tools
-  if echo "$installed" | grep -q "build-tools/$BUILD_TOOLS_VERSION"; then
+  if grep -Fxq "build-tools/$BUILD_TOOLS_VERSION" <<< "$installed"; then
     success "build-tools/$BUILD_TOOLS_VERSION already installed"
   else
     packages+=("build-tools/$BUILD_TOOLS_VERSION")
   fi
 
   # Platform
-  local platform_name
-  platform_name="$(echo "$PLATFORM_PACKAGE" | tr '/' '-')"
-  if echo "$installed" | grep -q "$platform_name"; then
+  if grep -Fxq "$PLATFORM_PACKAGE" <<< "$installed"; then
     success "$PLATFORM_PACKAGE already installed"
   else
     packages+=("$PLATFORM_PACKAGE")
@@ -859,25 +856,22 @@ verify_installation() {
 # ---- Read project config from build.gradle.kts ----
 read_project_config() {
   local build_file="$PROJECT_ROOT/app/build.gradle.kts"
-  if [ ! -f "$build_file" ]; then
-    warn "Project build file not found: $build_file"
-    warn "Using default SDK versions."
-    return 0
+  if [ -z "$COMPILE_SDK" ] && [ -f "$build_file" ]; then
+    # AGP supports both compileSdk = 37 and compileSdk { version = release(37) { ... } }.
+    local major minor
+    major="$(sed -nE '
+      s/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p
+      s/^.*version[[:space:]]*=[[:space:]]*release\(([0-9]+)\).*/\1/p
+    ' "$build_file")"
+    minor="$(sed -nE 's/^.*minorApiLevel[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$build_file")"
+    if [ -n "$major" ]; then
+      COMPILE_SDK="$major.${minor:-0}"
+    fi
   fi
-
-  info "Reading project configuration from app/build.gradle.kts..."
-
-  # Extract compileSdk
-  local compile_sdk
-  compile_sdk="$(grep -E '^\s*compileSdk\s*=' "$build_file" | head -1 | sed 's/.*=\s*//' | tr -d ' ')"
-  if [ -n "$compile_sdk" ]; then
-    COMPILE_SDK="$compile_sdk"
-    info "  compileSdk = $COMPILE_SDK (from project)"
-  fi
-
-  # Set platform package based on compileSdk
-  PLATFORM_PACKAGE="platforms/android-${COMPILE_SDK}.0"
-  BUILD_TOOLS_VERSION="${COMPILE_SDK}.0.0"
+  COMPILE_SDK="${COMPILE_SDK:-37.2}"
+  if [[ "$COMPILE_SDK" != *.* ]]; then COMPILE_SDK="${COMPILE_SDK}.0"; fi
+  PLATFORM_PACKAGE="${PLATFORM_PACKAGE:-platforms/android-${COMPILE_SDK}}"
+  BUILD_TOOLS_VERSION="${BUILD_TOOLS_VERSION:-${COMPILE_SDK%%.*}.0.0}"
 }
 
 # ---- Main ----
