@@ -115,6 +115,7 @@ class ReaderViewModel(
         ReaderProgressWriteQueue<ChapterProgress>(
             scope = viewModelScope,
             delayMillis = PROGRESS_WRITE_INTERVAL_MS,
+            onWriteFailure = { readerMessage = "阅读进度未保存，请检查剩余存储空间" },
         ) { latest ->
             repo.saveProgress(
                 comicId,

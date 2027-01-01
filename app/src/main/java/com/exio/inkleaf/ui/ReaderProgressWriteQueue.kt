@@ -23,12 +23,14 @@ import kotlinx.coroutines.withContext
 internal class ReaderProgressWriteQueue<T>(
     private val scope: CoroutineScope,
     private val delayMillis: Long,
+    private val onWriteFailure: () -> Unit,
     private val write: suspend (T) -> Unit,
 ) {
     private var pending: T? = null
     private var job: Job? = null
     private var flushing = false
     private var closed = false
+    private var writeFailed = false
     private val flushMutex = Mutex()
 
     fun submit(value: T) {
@@ -103,6 +105,15 @@ internal class ReaderProgressWriteQueue<T>(
     }
 
     private suspend fun writeLatest(value: T) {
-        withContext(NonCancellable) { write(value) }
+        // The worker is a separate launch. A caller joining it cannot catch its write errors.
+        try {
+            withContext(NonCancellable) { write(value) }
+            writeFailed = false
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            if (!writeFailed && !closed) onWriteFailure()
+            writeFailed = true
+        }
     }
 }

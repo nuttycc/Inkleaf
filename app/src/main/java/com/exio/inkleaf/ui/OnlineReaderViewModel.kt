@@ -146,6 +146,7 @@ internal class OnlineReaderViewModel(
         ReaderProgressWriteQueue<OnlinePageLocation>(
             scope = viewModelScope,
             delayMillis = PROGRESS_WRITE_INTERVAL_MS,
+            onWriteFailure = { readerMessage = "阅读进度未保存，请检查剩余存储空间" },
         ) { location ->
             withContext(Dispatchers.IO) { persistPositionOnIo(location) }
         }
