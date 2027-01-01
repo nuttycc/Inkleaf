@@ -1,23 +1,20 @@
 package com.exio.inkleaf.ui
 
-import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -26,13 +23,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,9 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -68,10 +65,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.exio.inkleaf.data.CustomStyle
@@ -83,6 +87,7 @@ import com.exio.inkleaf.data.ThemeSettings
 import com.exio.inkleaf.data.resolveDark
 import com.exio.inkleaf.isSystemCurrentlyDark
 import com.exio.inkleaf.ui.theme.rememberInkleafColorScheme
+import com.exio.inkleaf.ui.theme.resolvedPaletteStyle
 import com.materialkolor.hct.Hct
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
@@ -116,12 +121,12 @@ fun ThemeSettingsScreen(
     val scope = rememberCoroutineScope()
     val systemIsDark = isSystemCurrentlyDark()
     val previewIsDark = draft.darkMode.resolveDark(systemIsDark)
-    val appliedIsDark = isSystemInDarkTheme()
+    val wallpaperActive = draft.wallpaperActive
     val typography = MaterialTheme.typography
     val previewColorScheme = rememberInkleafColorScheme(draft, previewIsDark)
 
     viewModel.initialize(appliedSettings)
-    PreviewSystemBars(isDark = previewIsDark, appliedIsDark = appliedIsDark)
+    PreviewSystemBars(isDark = previewIsDark)
 
     // Saveable editor state survives configuration changes. Baseline tracks the Activity snapshot
     // so a recreated Activity can adopt a newer persisted theme without overwriting active edits.
@@ -143,7 +148,9 @@ fun ThemeSettingsScreen(
     }
     LaunchedEffect(draft) {
         delay(THEME_AUTOSAVE_DEBOUNCE_MS.milliseconds)
-        viewModel.persistTheme(draft)
+        // Only debounce pending writes. A newer edit must not cancel a DataStore commit in flight
+        // before persistTheme can update its last-persisted snapshot under the save mutex.
+        if (!isClosing) scope.launch { viewModel.persistTheme(draft) }
     }
 
     fun requestBack() {
@@ -166,7 +173,6 @@ fun ThemeSettingsScreen(
             } else {
                 onBack()
             }
-            isClosing = false
         }
     }
 
@@ -204,20 +210,19 @@ fun ThemeSettingsScreen(
                         modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(scrollState)
                     ) {
                         ThemeSectionLabel("主题色")
-                        Row(
+                        FlowRow(
                             modifier =
                                 Modifier.fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 8.dp)
                                     .selectableGroup(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             ThemeSeed.entries.forEach { seed ->
                                 SeedSwatch(
                                     seed = seed,
                                     selected =
-                                        !draft.useWallpaper &&
-                                            !draft.useCustom &&
-                                            draft.seed == seed,
+                                        !wallpaperActive && !draft.customActive && draft.seed == seed,
                                     onClick = {
                                         draft =
                                             draft.copy(
@@ -231,44 +236,38 @@ fun ThemeSettingsScreen(
                             }
                             CustomSwatch(
                                 customArgb = draft.customArgb,
-                                selected = !draft.useWallpaper && draft.useCustom,
+                                selected = !wallpaperActive && draft.customActive,
                                 onClick = { showCustomColorSheet = true },
                                 modifier = Modifier.weight(1f),
                             )
                         }
 
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            ThemeSwitchRow(
+                                title = "动态配色",
+                                supporting = "使用壁纸配色，暂停手动调色和 AMOLED 模式",
+                                checked = wallpaperActive,
+                                onCheckedChange = { draft = draft.copy(useWallpaper = it) },
+                            )
+                        }
+
                         InkleafActionListItem(
                             headline = "调色参数",
-                            supporting = "${draft.customStyle.label} · ${draft.contrast.label}",
+                            supporting =
+                                if (wallpaperActive) "由系统控制"
+                                else "风格：${draft.effectiveStyle.label} · 对比度：${draft.contrast.label}",
+                            enabled = !wallpaperActive,
                             onClick = { showAdvancedColorSheet = true },
-                            trailingContent = {
-                                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null)
-                            },
+                            trailingContent = { ForwardIcon() },
                         )
 
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            ListItem(
-                                onClick = {
-                                    draft = draft.copy(useWallpaper = !draft.useWallpaper)
-                                },
-                                supportingContent = { Text("跟随壁纸色彩自动生成") },
-                                trailingContent = {
-                                    Switch(checked = draft.useWallpaper, onCheckedChange = null)
-                                },
-                            ) {
-                                Text("动态配色")
-                            }
-                        }
-
-                        ListItem(
-                            onClick = { draft = draft.copy(useAmoled = !draft.useAmoled) },
-                            supportingContent = { Text("深色模式下使用纯黑背景") },
-                            trailingContent = {
-                                Switch(checked = draft.useAmoled, onCheckedChange = null)
-                            },
-                        ) {
-                            Text("AMOLED 模式")
-                        }
+                        ThemeSwitchRow(
+                            title = "AMOLED 模式",
+                            supporting = "深色模式下使用纯黑背景",
+                            checked = !wallpaperActive && draft.useAmoled,
+                            enabled = !wallpaperActive,
+                            onCheckedChange = { draft = draft.copy(useAmoled = it) },
+                        )
 
                         ThemeSectionLabel("明暗模式")
                         SingleChoiceSegmentedButtonRow(
@@ -291,11 +290,12 @@ fun ThemeSettingsScreen(
 
                         ThemeSectionLabel("配色方案")
                         SingleChoiceSegmentedButtonRow(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)
                         ) {
                             ThemeColorSpec.entries.forEachIndexed { index, spec ->
                                 SegmentedButton(
-                                    selected = draft.colorSpec == spec,
+                                    selected = !wallpaperActive && draft.colorSpec == spec,
+                                    enabled = !wallpaperActive,
                                     onClick = { draft = draft.copy(colorSpec = spec) },
                                     shape =
                                         SegmentedButtonDefaults.itemShape(
@@ -335,7 +335,7 @@ fun ThemeSettingsScreen(
             }
         }
 
-        if (showAdvancedColorSheet) {
+        if (showAdvancedColorSheet && !wallpaperActive) {
             val advancedColorSheetState = rememberExpandOnlySheetState()
             ModalBottomSheet(
                 onDismissRequest = { showAdvancedColorSheet = false },
@@ -361,37 +361,59 @@ fun ThemeSettingsScreen(
     }
 }
 
+private val ThemeSettings.wallpaperActive: Boolean
+    get() = useWallpaper && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+private val ThemeSettings.customActive: Boolean
+    get() = useCustom && customArgb != null
+
+private val ThemeSettings.effectiveStyle: CustomStyle
+    get() {
+        val argb = if (useCustom) customArgb ?: seed.argb else seed.argb
+        val style = resolvedPaletteStyle(argb, customStyle.style)
+        return if (style == customStyle.style) customStyle else CustomStyle.MUTED
+    }
+
 private fun previewDescription(settings: ThemeSettings, isDark: Boolean): String {
     val source =
         when {
-            settings.useWallpaper && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "动态配色"
-            settings.useCustom -> "自定义色"
+            settings.wallpaperActive -> "动态配色"
+            settings.customActive -> "自定义色"
             else -> settings.seed.label
         }
     val appearance = if (isDark) "深色" else "浅色"
-    return "$source · $appearance · ${settings.customStyle.label} · ${settings.contrast.label}"
+    return "$source · $appearance"
 }
 
 @Composable
-private fun PreviewSystemBars(isDark: Boolean, appliedIsDark: Boolean) {
-    val view = LocalView.current
-    if (view.isInEditMode) return
+private fun PreviewSystemBars(isDark: Boolean) {
+    val window = LocalActivity.current?.window ?: return
+    LifecycleResumeEffect(window, isDark) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
+        // MainActivity.SystemBars handles the next destination, including an external reader.
+        // A departing preview must not overwrite its icon colors at the end of the transition.
+        onPauseOrDispose {}
+    }
+}
 
-    fun setAppearance(dark: Boolean) {
-        val window = (view.context as? Activity)?.window ?: return
-        val controller = WindowCompat.getInsetsController(window, view)
-        controller.isAppearanceLightStatusBars = !dark
-        controller.isAppearanceLightNavigationBars = !dark
-    }
-
-    SideEffect {
-        setAppearance(isDark)
-    }
-    DisposableEffect(view, appliedIsDark) {
-        onDispose {
-            setAppearance(appliedIsDark)
-        }
-    }
+@Composable
+private fun ThemeSwitchRow(
+    title: String,
+    supporting: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    ListItem(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        enabled = enabled,
+        modifier = Modifier.semantics { role = Role.Switch },
+        supportingContent = { Text(supporting) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
+    ) { Text(title) }
 }
 
 @Composable
@@ -417,7 +439,6 @@ private fun CollapsedSpecimen(settings: ThemeSettings, isDark: Boolean) {
             text = previewDescription(settings, isDark),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
         )
     }
 }
@@ -435,7 +456,6 @@ private fun AdvancedColorSheetContent(
         modifier = modifier,
         scrollable = true,
         scrollState = scrollState,
-        selectable = true,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -450,29 +470,33 @@ private fun AdvancedColorSheetContent(
                 Icon(Icons.Filled.Refresh, contentDescription = "恢复推荐值")
             }
         }
-        if (settings.useWallpaper) {
+        if (settings.effectiveStyle != settings.customStyle) {
             InkleafInfoListItem(
-                headline = "动态配色正在生效",
-                supporting = "高级参数会保留，并在切回种子色时生效",
+                headline = "当前主题色使用素雅风格",
+                supporting = "切换到饱和度较高的颜色后，会使用所选风格。",
             )
         }
         ThemeSectionLabel("风格")
-        CustomStyle.entries.forEach { style ->
-            InkleafChoiceListItem(
-                headline = style.label,
-                selected = settings.customStyle == style,
-                onClick = { onPickStyle(style) },
-                supportingContent = { Text(paletteStyleDescription(style)) },
-            )
+        Column(Modifier.selectableGroup()) {
+            CustomStyle.entries.forEach { style ->
+                InkleafChoiceListItem(
+                    headline = style.label,
+                    selected = settings.customStyle == style,
+                    onClick = { onPickStyle(style) },
+                    supportingContent = { Text(paletteStyleDescription(style)) },
+                )
+            }
         }
         ThemeSectionLabel("对比度")
-        ThemeContrast.entries.forEach { contrast ->
-            InkleafChoiceListItem(
-                headline = contrast.label,
-                selected = settings.contrast == contrast,
-                onClick = { onPickContrast(contrast) },
-                supportingContent = { Text(contrast.description) },
-            )
+        Column(Modifier.selectableGroup()) {
+            ThemeContrast.entries.forEach { contrast ->
+                InkleafChoiceListItem(
+                    headline = contrast.label,
+                    selected = settings.contrast == contrast,
+                    onClick = { onPickContrast(contrast) },
+                    supportingContent = { Text(contrast.description) },
+                )
+            }
         }
     }
 }
@@ -483,7 +507,7 @@ private fun ThemeSectionLabel(text: String) {
         text = text,
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp),
+        modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp).semantics { heading() },
     )
 }
 
@@ -519,7 +543,7 @@ private fun SeedSwatch(
             contentAlignment = Alignment.Center,
         ) {
             if (selected) {
-                Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White)
+                ColorCheck(Color(seed.argb))
             }
         }
         Text(seed.label, style = MaterialTheme.typography.labelMedium)
@@ -566,7 +590,7 @@ private fun CustomSwatch(
             contentAlignment = Alignment.Center,
         ) {
             when {
-                selected -> Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White)
+                selected && customArgb != null -> ColorCheck(Color(customArgb))
                 customArgb == null ->
                     Icon(
                         Icons.Filled.Add,
@@ -585,46 +609,25 @@ private fun CustomColorSheetContent(
     onPickColor: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val selectedHue =
-        remember(customArgb) {
-            customArgb?.let { Hct.fromInt(it.toInt()) }?.takeIf { it.chroma > 10.0 }?.hue
-        }
+    var hexText by rememberSaveable(customArgb) { mutableStateOf(customArgb?.let(::hexOf) ?: "") }
+    val parsedColor = parseHexColor(hexText)
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp)
-    ) {
-        Text(
-            text = "自定义主题色",
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(vertical = 8.dp),
-        )
-        CUSTOM_HUES.chunked(6).forEach { rowHues ->
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                rowHues.forEach { hue ->
-                    HueCell(
-                        color = Color(seedArgbOf(hue)),
-                        selected =
-                            selectedHue != null &&
-                                hueDistance(selectedHue, hue) < HUE_MATCH_TOLERANCE,
-                        onClick = { onPickColor(seedArgbOf(hue)) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+    SheetColumn(modifier = modifier.imePadding(), scrollable = true) {
+        StandardSheetTitle("自定义主题色")
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).selectableGroup(),
+            maxItemsInEachRow = 6,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CUSTOM_COLORS.forEach { argb ->
+                HueCell(
+                    argb = argb,
+                    selected = parsedColor == argb,
+                    onClick = { onPickColor(argb) },
+                )
             }
         }
-        var hexText by
-            rememberSaveable(customArgb) {
-                mutableStateOf(customArgb?.let(::hexOf) ?: "")
-            }
         InkleafPrecisionField(
             value = hexText,
             onValueChange = { input ->
@@ -632,26 +635,41 @@ private fun CustomColorSheetContent(
                 val body = cleaned.removePrefix("#")
                 if (body.length <= 6 && body.all { it in '0'..'9' || it in 'A'..'F' }) {
                     hexText = cleaned
-                    parseHexColor(cleaned)?.let(onPickColor)
                 }
             },
-            label = "Hex",
+            label = "十六进制颜色",
             placeholder = "#RRGGBB",
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            keyboardOptions =
+                KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Done,
+                ),
+            keyboardActions = KeyboardActions(onDone = { parsedColor?.let(onPickColor) }),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 16.dp),
         )
+        Button(
+            onClick = { parsedColor?.let(onPickColor) },
+            enabled = parsedColor != null,
+            modifier = Modifier.align(Alignment.End).padding(end = 16.dp, top = 8.dp),
+        ) { Text("使用该颜色") }
     }
 }
 
 @Composable
 private fun HueCell(
-    color: Color,
+    argb: Long,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val color = Color(argb)
     Box(
         modifier =
-            modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(onClick = onClick),
+            modifier.size(48.dp)
+                .semantics { contentDescription = "主题色 ${hexOf(argb)}" }
+                .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -659,15 +677,18 @@ private fun HueCell(
                 Modifier.size(40.dp).clip(CircleShape).background(color).selectionRing(selected),
             contentAlignment = Alignment.Center,
         ) {
-            if (selected) {
-                Icon(
-                    Icons.Filled.Check,
-                    contentDescription = null,
-                    tint = if (color.luminance() > 0.5f) Color.Black else Color.White,
-                )
-            }
+            if (selected) ColorCheck(color)
         }
     }
+}
+
+@Composable
+private fun ColorCheck(background: Color) {
+    Icon(
+        Icons.Filled.Check,
+        contentDescription = null,
+        tint = if (background.luminance() > 0.179f) Color.Black else Color.White,
+    )
 }
 
 private fun paletteStyleDescription(style: CustomStyle): String =
@@ -711,18 +732,12 @@ private val ThemeSettingsSaver =
         },
     )
 
-private val CUSTOM_HUES = List(12) { it * 30.0 }
-private const val HUE_MATCH_TOLERANCE = 15.0
+private val CUSTOM_COLORS by lazy { List(12) { seedArgbOf(it * 30.0) } }
 private const val NO_CUSTOM_COLOR = Long.MIN_VALUE
 private const val THEME_AUTOSAVE_DEBOUNCE_MS = 400L
 
 private fun seedArgbOf(hue: Double): Long =
     Hct.from(hue, 48.0, 50.0).toInt().toLong() and 0xFFFFFFFFL
-
-private fun hueDistance(a: Double, b: Double): Double {
-    val distance = kotlin.math.abs(a - b)
-    return kotlin.math.min(distance, 360.0 - distance)
-}
 
 private fun hexOf(argb: Long): String = "#%06X".format(argb and 0xFFFFFF)
 
