@@ -1,10 +1,10 @@
 // 紳士漫畫 (WNACG) online source.
 //
 // The site publishes no API: every answer here is scraped from the same HTML its own browser
-// templates use. Page images come from the reader payload embedded in /photos-item-aid-{aid}.html
-// (`mReader.initData({...})`), with the older /photos-gallery-aid slider markup as fallback.
+// templates use. The gallery lists the chapter's images. The item reader may expose only a preview
+// in page_url, even when page_size describes every page.
 //
-// Two properties of the site drive the design:
+// Three properties of the site drive the design:
 //   * Mirror churn. Domains are replaced in blocks, so the address list is read from the site's own
 //     release page and every request rotates to the next candidate when one answers badly.
 //   * Signed image URLs. Each image carries `?verify=<expiry>-<signature>` and the expiry is a
@@ -525,6 +525,8 @@ function parseChapterRows(html) {
     rows.push({
       chapterId: chapterId,
       title: title || "第" + (rows.length + 1) + "话",
+      // The chapter tooltip ends with e.g. "82P 2024-07-12". The parent counts chapters, not pages.
+      pageCount: Number(firstMatch(title, /(?:^|\s)(\d+)P\s+\d{4}-\d{2}-\d{2}$/i)),
     });
   }
   return rows;
@@ -539,9 +541,9 @@ function parseChapterRows(html) {
 function parseReaderPayload(html) {
   const source = String(html || "");
   const marker = source.indexOf("mReader.initData(");
-  if (marker < 0) return [];
-  let start = source.indexOf("{", marker);
-  if (start < 0) return [];
+  if (marker < 0) return {};
+  const start = source.indexOf("{", marker);
+  if (start < 0) return {};
   let depth = 0;
   let end = -1;
   let quoted = false;
@@ -570,34 +572,34 @@ function parseReaderPayload(html) {
       }
     }
   }
-  if (end < 0) return [];
-  let payload;
+  if (end < 0) return {};
   try {
-    payload = JSON.parse(source.slice(start, end).replace(/,\s*([}\]])/g, "$1"));
+    return asObject(JSON.parse(source.slice(start, end).replace(/,\s*([}\]])/g, "$1")));
   } catch (error) {
-    return [];
+    return {};
   }
-  return asArray(payload.page_url)
-    .map(function (url) {
-      return String(url || "").trim();
-    })
-    .filter(Boolean);
 }
 
 /**
- * Fallback for the legacy slider page, which writes its list through `document.writeln`, so every
- * quote arrives escaped. The final entry is the site's own bookmark banner and carries no host.
+ * Gallery writes its list through document.writeln. Match image URL fields with or without the
+ * host variable, retaining signed query strings and excluding the relative bookmark banner.
  */
 function parseGalleryPayload(html) {
-  const source = String(html || "").replace(/\\"/g, '"');
-  const found = source.match(/url:\s*fast_img_host\+"([^"]*)"/g) || [];
+  const source = String(html || "").replace(/\\(["'/])/g, "$1");
+  const pattern = /\burl["']?\s*:\s*(?:[\w$]+\s*\+\s*)?["']((?:https?:)?\/\/[^\s"'\\]+)["']/gi;
   const urls = [];
-  for (let index = 0; index < found.length; index += 1) {
-    const value = found[index].replace(/^[\s\S]*fast_img_host\+"/, "").replace(/"$/, "");
-    if (value.indexOf("//") !== 0) continue;
-    urls.push(value);
+  let match;
+  while ((match = pattern.exec(source))) {
+    if (/\.(?:jpe?g|png|webp|gif|avif)(?:[?#]|$)/i.test(match[1])) urls.push(match[1]);
   }
   return urls;
+}
+
+function normalisePageUrls(urls) {
+  const absolute = urls.map(function (url) {
+    return toAbsolute(url, "");
+  });
+  return dedupeBy(absolute, function (url) { return url; });
 }
 
 // --------------------------------------------------------------------------- settings & storage
@@ -1169,6 +1171,7 @@ async function chapters(request, context) {
   }
 
   if (!rows.length) {
+    const pageCount = pageCountOf(first.html);
     return {
       sourceId: sourceId,
       chapters: [
@@ -1177,10 +1180,10 @@ async function chapters(request, context) {
           title: "第1話",
           number: 1,
           available: true,
-          opaqueContext: { albumId: sourceId },
+          opaqueContext: { albumId: sourceId, chapterId: sourceId, pageCount: pageCount },
         },
       ],
-      revision: String(pageCountOf(first.html) || 0),
+      revision: String(pageCount),
     };
   }
 
@@ -1199,45 +1202,57 @@ async function chapters(request, context) {
         title: row.title || "第" + (index + 1) + "话",
         number: index + 1,
         available: true,
-        opaqueContext: { albumId: sourceId },
+        opaqueContext: { albumId: sourceId, chapterId: row.chapterId, pageCount: row.pageCount },
       };
     }),
     revision: String(declared || rows.length),
   };
 }
 
+async function chapterImages(chapterId, pageCount, signal) {
+  let gallery;
+  let galleryError;
+  try {
+    gallery = await siteRequest("/photos-gallery-aid-" + chapterId + ".html", signal);
+  } catch (error) {
+    if ((signal && signal.aborted) || !["NETWORK", "TIMEOUT", "HTTP"].includes(error.code)) throw error;
+    galleryError = error;
+  }
+  const urls = gallery ? normalisePageUrls(parseGalleryPayload(gallery.html)) : [];
+  if (urls.length && urls.length === pageCount) return { urls: urls, base: gallery.base };
+
+  // Older saved chapters have no count. Check the reader's full page table on those opens, or
+  // when the gallery disagrees with the directory. Never infer completeness from page_url alone.
+  const item = await siteRequest("/photos-item-aid-" + chapterId + ".html", signal);
+  const reader = parseReaderPayload(item.html);
+  const direct = asArray(reader.page_url);
+  const extra = asArray(reader.p_enc).length;
+  const expected = Math.max(pageCount, asArray(reader.page_size).length, extra ? direct.length + extra : 0);
+  if (expected && urls.length === expected) return { urls: urls, base: gallery.base };
+
+  const fallback = normalisePageUrls(direct);
+  if (urls.length < expected && fallback.length === expected) return { urls: fallback, base: item.base };
+  if (galleryError) throw galleryError;
+  if (!expected && !urls.length && !fallback.length) {
+    throw pluginError("NOT_FOUND", "这一话没有可读图片（合集请从章节列表进入）", false);
+  }
+  const reason = expected ? "这一话应有 " + expected + " 页，图片列表与页数不符" : "无法确认这一话的完整页数";
+  throw pluginError("PLUGIN_PROTOCOL", reason + "，请刷新漫画详情后重试", true);
+}
+
 async function pages(request, context) {
   const signal = context && context.signal;
   const sourceId = text(request.sourceId);
   const chapterId = text(request.chapterId) || sourceId;
-
-  // A 合集's parent answers with its first sub-album rather than an error, so chapter ids coming
-  // from chapters() are always the sub-album's own aid and only the bare album id is trusted here.
-  const found = await siteRequest("/photos-item-aid-" + chapterId + ".html", signal);
-  let urls = parseReaderPayload(found.html);
-  if (!urls.length) {
-    const legacy = await siteRequest("/photos-gallery-aid-" + chapterId + ".html", signal);
-    urls = parseGalleryPayload(legacy.html);
-    if (urls.length) found.base = legacy.base;
-  }
-  if (!urls.length) {
-    throw pluginError("NOT_FOUND", "这一话没有可读图片（合集请从章节列表进入）", false);
-  }
-
+  // A restored route can carry another chapter's context. Only use the count for this exact aid.
+  const hint = asObject(request.opaqueContext);
+  const pageCount = hint.chapterId === chapterId ? finiteNumber(hint.pageCount, 0) : 0;
+  const found = await chapterImages(chapterId, pageCount, signal);
   const referer = found.base + albumPath(chapterId);
-  const normalised = [];
-  const seen = {};
-  for (let index = 0; index < urls.length; index += 1) {
-    const url = toAbsolute(urls[index], "");
-    if (!url || seen[url]) continue;
-    seen[url] = true;
-    normalised.push(url);
-  }
-
   return {
     sourceId: sourceId,
     chapterId: chapterId,
-    pages: normalised.map(function (url, index) {
+    pages: found.urls.map(function (url, index) {
       return Object.assign(
         {
           pageId: chapterId + "/" + (index + 1),
