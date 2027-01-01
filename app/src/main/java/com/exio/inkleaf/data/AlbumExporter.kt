@@ -109,9 +109,9 @@ class AlbumExporter(context: Context) {
         private const val EXPORTS_DIRECTORY = "exports"
         private const val MAX_EXPORT_AGE_MS = 24L * 60L * 60L * 1000L
 
-        fun cleanupOnColdStart(context: Context) {
+        suspend fun cleanupOnColdStart(context: Context) = albumFileMutex.withLock {
             val root = exportsDirectory(context.applicationContext)
-            if (!root.exists()) return
+            if (!root.exists()) return@withLock
             val cutoff = System.currentTimeMillis() - MAX_EXPORT_AGE_MS
             root.walkBottomUp().forEach { file ->
                 when {

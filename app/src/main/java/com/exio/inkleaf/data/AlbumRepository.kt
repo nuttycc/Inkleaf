@@ -336,7 +336,10 @@ class AlbumRepository(context: Context) {
     /** Removes abandoned staging data and reconciles restored/missing album files. */
     suspend fun cleanupOnColdStart() = albumFileMutex.withLock {
         withContext(Dispatchers.IO) {
-            stagingRoot().deleteRecursively()
+            // The startup job can run after the editor has already staged its first images.
+            stagingBase().listFiles().orEmpty().forEach { directory ->
+                if (directory.name != processStagingId) directory.deleteRecursively()
+            }
             val allAlbums = comicDao.getBySourceType(BookSourceType.CREATED_ALBUM)
             val drafts = allAlbums.filter { it.isDraft }
             drafts.forEach { comic ->
@@ -606,7 +609,9 @@ class AlbumRepository(context: Context) {
 
     private fun sessionDirectory(sessionId: String) = File(stagingRoot(), sessionId)
 
-    private fun stagingRoot() = File(appContext.cacheDir, "album_staging")
+    private fun stagingRoot() = File(stagingBase(), processStagingId)
+
+    private fun stagingBase() = File(appContext.cacheDir, "album_staging")
 
     private fun albumsRoot() = File(appContext.filesDir, "albums")
 
@@ -615,6 +620,7 @@ class AlbumRepository(context: Context) {
     private fun pagesDirectory(comicId: Long) = File(albumDirectory(comicId), "pages")
 
     companion object {
+        private val processStagingId = UUID.randomUUID().toString()
         private val SESSION_ID = Regex("[A-Za-z0-9_-]{1,128}")
         private const val MAX_CONVERT_PIXELS = 16_000_000L
         private val PRESERVED_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif")
