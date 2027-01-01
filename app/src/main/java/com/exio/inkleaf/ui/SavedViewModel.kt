@@ -59,6 +59,7 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
             .stateIn(viewModelScope, SharingStarted.Lazily, null)
     private val eventChannel = Channel<SavedEvent>(Channel.BUFFERED)
     private var onlineRefreshJob: Job? = null
+    private var resolveJob: Job? = null
 
     internal var onlineBookmarks by mutableStateOf<List<OnlineSavedBookmarkUi>?>(null)
         private set
@@ -79,10 +80,6 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
             .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     internal val events = eventChannel.receiveAsFlow()
-
-    init {
-        refreshOnlineRecords()
-    }
 
     private fun reconcileRemovedBookmarks(storedBookmarks: List<BookmarkWithComic>) {
         val storedIds = storedBookmarks.mapTo(mutableSetOf()) { it.bookmark.id }
@@ -142,7 +139,8 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resolve(bookmark: BookmarkEntity, onResolved: (BookmarkResolution) -> Unit) {
-        viewModelScope.launch {
+        cancelPendingResolve()
+        resolveJob = viewModelScope.launch {
             val resolution =
                 try {
                     repository.resolve(bookmark)
@@ -153,6 +151,11 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                 }
             onResolved(resolution)
         }
+    }
+
+    fun cancelPendingResolve() {
+        resolveJob?.cancel()
+        resolveJob = null
     }
 
     fun showMessage(message: String) {
@@ -238,14 +241,11 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                 onlineFavorites = favorites
             } catch (error: CancellationException) {
                 throw error
-            } catch (error: Exception) {
+            } catch (_: Exception) {
                 // 失败不等于零条；不能把上次会话的在线记录当作仍然有效。
                 onlineBookmarks = null
                 onlineFavorites = null
                 onlineLoadFailed = true
-                error.message?.takeIf(String::isNotBlank)?.let {
-                    eventChannel.send(SavedEvent.Message("加载在线保存记录失败：$it"))
-                }
             }
         }
     }

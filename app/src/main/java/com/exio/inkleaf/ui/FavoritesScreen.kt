@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +38,7 @@ import com.exio.inkleaf.data.db.FavoritePageEntity
 
 @Composable
 internal fun FavoritesContent(
+    gridState: LazyGridState,
     favorites: List<FavoritePageEntity>?,
     onlineFavorites: List<OnlineSavedFavoriteUi>?,
     onOpenFavorite: (Long) -> Unit,
@@ -65,6 +67,7 @@ internal fun FavoritesContent(
                         .sortedByDescending(FavoriteGridEntry::addedAt)
                 }
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = GridDefaults.AdaptiveMinCellWidth),
                 contentPadding = PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -141,6 +144,21 @@ private fun OnlineFavoriteCard(
     modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var confirmRemoval by remember { mutableStateOf(false) }
+    if (confirmRemoval) {
+        val location = listOf(item.title, item.chapterTitle, "第 ${item.pageIndex + 1} 页")
+            .filter { it.isNotBlank() }.distinct().joinToString(" · ")
+        ConfirmDialog(
+            title = "取消收藏这张图片？",
+            text = "$location\n\n将删除保存在本机的收藏图片，书签和网站收藏不受影响。",
+            confirmLabel = "取消收藏",
+            onConfirm = {
+                confirmRemoval = false
+                onRemove()
+            },
+            onDismiss = { confirmRemoval = false },
+        )
+    }
     Column(modifier = modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
         Box(
             modifier =
@@ -160,7 +178,7 @@ private fun OnlineFavoriteCard(
                         text = { Text("取消收藏") },
                         onClick = {
                             menuOpen = false
-                            onRemove()
+                            confirmRemoval = true
                         },
                     )
                 }

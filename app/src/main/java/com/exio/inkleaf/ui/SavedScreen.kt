@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -155,13 +158,15 @@ fun SavedScreen(
     val onlineFavorites = savedViewModel.onlineFavorites
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(BOOKMARKS_TAB_INDEX) }
+    val bookmarkList = rememberLazyListState()
+    val favoritesGrid = rememberLazyGridState()
     val localEmpty = if (selectedTab == BOOKMARKS_TAB_INDEX) bookmarks.isNullOrEmpty() else favorites.isNullOrEmpty()
     val onlineFailure = if (selectedTab == BOOKMARKS_TAB_INDEX) "在线书签暂时无法读取" else "在线收藏暂时无法读取"
     var sourceChanged by remember { mutableStateOf<BookmarkResolution.SourceChanged?>(null) }
 
     LifecycleResumeEffect(savedViewModel) {
         savedViewModel.refreshOnlineRecords()
-        onPauseOrDispose {}
+        onPauseOrDispose { savedViewModel.cancelPendingResolve() }
     }
 
     SnackbarMessageEffect(
@@ -169,12 +174,7 @@ fun SavedScreen(
         hostState = snackbarHostState,
         onConsumed = favoritesViewModel::consumeMessage,
     )
-    LaunchedEffect(viewerMessage) {
-        viewerMessage?.let {
-            onViewerMessageConsumed()
-            snackbarHostState.showSnackbar(it)
-        }
-    }
+    SnackbarMessageEffect(viewerMessage, snackbarHostState, onViewerMessageConsumed)
     LaunchedEffect(savedViewModel) {
         savedViewModel.events.collect { event ->
             when (event) {
@@ -231,7 +231,10 @@ fun SavedScreen(
                     )
                     Tab(
                         selected = selectedTab == FAVORITES_TAB_INDEX,
-                        onClick = { selectedTab = FAVORITES_TAB_INDEX },
+                        onClick = {
+                            savedViewModel.cancelPendingResolve()
+                            selectedTab = FAVORITES_TAB_INDEX
+                        },
                         text = { Text("收藏") },
                     )
                 }
@@ -267,6 +270,7 @@ fun SavedScreen(
         when (selectedTab) {
             BOOKMARKS_TAB_INDEX ->
                 BookmarksContent(
+                    listState = bookmarkList,
                     bookmarks = bookmarks,
                     onlineBookmarks = onlineBookmarks,
                     thumbnailStates = savedViewModel.thumbnailStates,
@@ -292,6 +296,7 @@ fun SavedScreen(
                         }
                     },
                     onOpenOnline = { item ->
+                        savedViewModel.cancelPendingResolve()
                         if (item.availability.canOpenReader()) {
                             onOpenOnlinePage(item.target)
                         } else {
@@ -304,6 +309,7 @@ fun SavedScreen(
 
             else ->
                 FavoritesContent(
+                    gridState = favoritesGrid,
                     favorites = favorites,
                     onlineFavorites = onlineFavorites,
                     onOpenFavorite = onOpenFavorite,
@@ -346,6 +352,7 @@ fun SavedScreen(
 
 @Composable
 private fun BookmarksContent(
+    listState: LazyListState,
     bookmarks: List<BookmarkWithComic>?,
     onlineBookmarks: List<OnlineSavedBookmarkUi>?,
     thumbnailStates: Map<Long, BookmarkThumbnailState>,
@@ -373,7 +380,7 @@ private fun BookmarksContent(
                 remember(onlineBookmarks) {
                     groupAndSortOnlineBookmarks(onlineBookmarks.orEmpty())
                 }
-            LazyColumn(modifier = modifier) {
+            LazyColumn(state = listState, modifier = modifier) {
                 groups.forEach { group ->
                     stickyHeader(key = "header-${group.comicId}") {
                         BookmarkGroupHeader(
