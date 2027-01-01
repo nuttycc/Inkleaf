@@ -223,7 +223,7 @@ private fun ReaderBookmarkRow(
                     )
                 } else if (bookmark.stale) {
                     Text(
-                        text = "源内容已变化，当前页码为近似位置",
+                        text = "漫画内容已变化，页码为近似位置",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
                     )

@@ -631,7 +631,7 @@ internal class OnlineReaderViewModel(
             scheduleDescriptorRevalidation(chapter, opened)
             schedulePagePrefetch(opened, startPage, direction = 1)
             if (restored.stale) {
-                readerMessage = "源内容已变化，已打开最接近的页面"
+                readerMessage = "漫画内容已变化，已打开最接近的页面"
             }
         } catch (error: CancellationException) {
             throw error

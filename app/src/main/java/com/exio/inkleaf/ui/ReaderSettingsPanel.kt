@@ -81,7 +81,7 @@ internal fun ReaderSettingsPanelContent(
         ReaderAttachedPanelHeader(title = ReaderPanel.Settings.title())
         ReaderAttachedPanelDivider()
 
-        ReaderSettingsSectionLabel("翻页方向")
+        ReaderSettingsSectionLabel("阅读方向")
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
         ) {
