@@ -20,16 +20,22 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -69,6 +75,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -76,6 +83,8 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.ViewModelProvider
@@ -181,7 +190,11 @@ fun AlbumEditorScreen(
     val topAppBarScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
-        modifier = modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
+        modifier =
+            modifier
+                .navigationBarsPadding()
+                .imePadding()
+                .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
         contentWindowInsets = WindowInsets(0),
         topBar = {
             MediumFlexibleTopAppBar(
@@ -231,13 +244,11 @@ fun AlbumEditorScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (state.pages.isNotEmpty()) {
+            if (state.pages.isNotEmpty() && !WindowInsets.isImeVisible) {
                 Surface(tonalElevation = 3.dp) {
                     Box(
                         modifier =
                             Modifier.fillMaxWidth()
-                                .navigationBarsPadding()
-                                .imePadding()
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
                     ) {
                         Button(
@@ -265,7 +276,11 @@ fun AlbumEditorScreen(
 
             is AlbumEditorPhase.LoadFailed ->
                 Box(
-                    modifier = Modifier.fillMaxSize().padding(innerPadding).padding(32.dp),
+                    modifier =
+                        Modifier.fillMaxSize()
+                            .padding(innerPadding)
+                            .verticalScroll(rememberScrollState())
+                            .padding(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -283,7 +298,7 @@ fun AlbumEditorScreen(
                             Text("重试")
                         }
                         TextButton(onClick = viewModel::discard) {
-                            Text("返回书架")
+                            Text("返回")
                         }
                     }
                 }
@@ -363,7 +378,9 @@ fun AlbumEditorScreen(
         AlertDialog(
             onDismissRequest = { showDiscardDialog = false },
             title = { Text("放弃未保存的修改？") },
-            text = { Text("当前图册的修改尚未保存，确定要离开吗？") },
+            text = {
+                Text("当前图册的修改尚未保存，确定要离开吗？", Modifier.verticalScroll(rememberScrollState()))
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -409,17 +426,6 @@ private fun AlbumEditorContent(
         }
 
     Column(modifier = modifier.fillMaxSize()) {
-        InkleafNameField(
-            value = state.title,
-            onValueChange = onTitleChange,
-            label = "图册标题",
-            supporting = if (state.title.isBlank()) "请输入图册标题" else null,
-            isError = state.title.isBlank(),
-            singleLine = true,
-            enabled = state.canEditTitle,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        )
-
         if (state.phase == AlbumEditorPhase.Importing) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
@@ -433,53 +439,66 @@ private fun AlbumEditorContent(
             }
         }
 
-        if (state.failedNames.isNotEmpty()) {
-            ImportFailures(
-                failedNames = state.failedNames,
-                onDismiss = onClearFailures,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-
-        if (state.pages.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "还没有图片",
-                        style = MaterialTheme.typography.titleMedium,
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(GridDefaults.AdaptiveMinCellWidth),
+            state = gridState,
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            // Only page items have String keys and participate in drag reordering.
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                val focusManager = LocalFocusManager.current
+                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                    InkleafNameField(
+                        value = state.title,
+                        onValueChange = onTitleChange,
+                        label = "图册标题",
+                        supporting = if (state.title.isBlank()) "请输入图册标题" else null,
+                        isError = state.title.isBlank(),
+                        enabled = state.canEditTitle,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(
-                        text = "添加图片后，可长按缩略图拖动排序，点击缩略图设置封面。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
-                    )
-                    Button(
-                        onClick = onAdd,
-                        enabled = state.canEditPages,
-                    ) {
-                        Text("添加图片")
+                    if (state.failedNames.isNotEmpty()) {
+                        ImportFailures(
+                            failedNames = state.failedNames,
+                            onDismiss = onClearFailures,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                    if (state.pages.isNotEmpty()) {
+                        Text(
+                            text = "${state.pages.size} 张 · 长按拖动排序 · 点击设置封面",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                        )
                     }
                 }
             }
-        } else {
-            Text(
-                text = "${state.pages.size} 张 · 长按拖动排序 · 点击设置封面",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(GridDefaults.AdaptiveMinCellWidth),
-                state = gridState,
-                contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
+            if (state.pages.isEmpty()) {
+                if (state.canEditPages) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("还没有图片", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "添加后可长按图片排序，点按设为封面。",
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
+                            )
+                            Button(onClick = onAdd) { Text("添加图片") }
+                        }
+                    }
+                }
+            } else {
                 itemsIndexed(
                     items = state.pages,
                     key = { _, page -> page.id },
@@ -651,7 +670,7 @@ private fun AlbumPageItem(
             )
 
             Row(
-                modifier = Modifier.fillMaxWidth().height(48.dp).padding(start = 8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(

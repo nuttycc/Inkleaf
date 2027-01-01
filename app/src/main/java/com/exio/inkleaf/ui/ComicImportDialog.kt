@@ -4,11 +4,17 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.text.format.Formatter
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -16,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -40,9 +47,6 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
     var link by mutableStateOf(false)
         private set
 
-    var choosingMethod by mutableStateOf(false)
-        private set
-
     var linkUnavailable by mutableStateOf(false)
         private set
 
@@ -55,7 +59,9 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
     var result by mutableStateOf<String?>(null)
         private set
 
-    var failedFiles by mutableStateOf(emptyList<Uri>())
+    data class Failure(val uri: Uri, val name: String, val reason: String)
+
+    var failures by mutableStateOf(emptyList<Failure>())
         private set
 
     var pendingOpenId by mutableStateOf<Long?>(null)
@@ -72,20 +78,14 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
         select(uris.distinct())
     }
 
-    fun changeMethod() {
-        choosingMethod = true
-    }
-
     fun chooseMethod(useOriginal: Boolean) {
-        link = useOriginal
-        choosingMethod = false
+        link = useOriginal && !linkUnavailable
     }
 
     private fun select(uris: List<Uri>) {
-        choosingMethod = false
         files = uris
         result = null
-        failedFiles = emptyList()
+        failures = emptyList()
         description = "已选择 ${files.size} 个文件"
         val selection = files
         viewModelScope.launch {
@@ -112,12 +112,12 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
         if (progress != null) return
         files = emptyList()
         result = null
-        failedFiles = emptyList()
+        failures = emptyList()
         waiting.removeFirstOrNull()?.let { offer(it.first, it.second) }
     }
 
     fun retry() {
-        if (failedFiles.isNotEmpty()) select(failedFiles)
+        if (failures.isNotEmpty()) select(failures.map { it.uri })
     }
 
     fun opened(id: Long) {
@@ -133,8 +133,7 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
             var succeeded = 0
             var lastId = 0L
             var denied = 0
-            val failed = mutableListOf<Uri>()
-            val failures = mutableListOf<String>()
+            val failed = mutableListOf<Failure>()
             for ((index, uri) in uris.withIndex()) {
                 try {
                     val comic =
@@ -147,15 +146,20 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    failed += uri
                     if (useOriginal && e is SecurityException) denied++
                     val reason =
                         when {
                             e is SecurityException && useOriginal -> "未获得长期访问权限，请改用独立副本"
                             e is SecurityException -> "无法读取文件，请从原应用重新分享"
-                            else -> e.message ?: "无法读取文件"
+                            else -> e.message?.takeIf { it.isNotBlank() } ?: "无法读取文件"
                         }
-                    failures += "第 ${index + 1} 个：$reason"
+                    val name =
+                        withContext(Dispatchers.IO) {
+                            runCatching { DocumentFile.fromSingleUri(getApplication(), uri)?.name }
+                                .getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                        } ?: "第 ${index + 1} 个文件"
+                    failed += Failure(uri, name, reason)
                 }
                 progress = index + 1
             }
@@ -166,17 +170,14 @@ internal class ComicImportViewModel(app: Application) : AndroidViewModel(app) {
                 pendingOpenId = lastId
                 close()
             } else {
-                if (denied > 0) {
-                    linkUnavailable = denied == failed.size
+                if (denied > 0 && denied == failed.size) {
+                    linkUnavailable = true
                     link = false
                 }
-                failedFiles = failed
-                result = buildString {
-                    if (succeeded > 0) append("已保存 $succeeded 个文件到书架。")
-                    if (failures.isNotEmpty()) {
-                        append("${failures.size} 个文件未保存。\n${failures.take(5).joinToString("\n")}")
-                    }
-                }
+                failures = failed
+                result =
+                    if (failed.isEmpty()) "已保存 $succeeded 个文件到书架。"
+                    else "已保存 $succeeded 个，${failed.size} 个未保存"
             }
             if (succeeded > 0) repo.backfillCovers()
         }
@@ -188,52 +189,68 @@ internal fun ComicImportDialog(model: ComicImportViewModel) {
     if (model.files.isEmpty()) return
     val progress = model.progress
     val result = model.result
-    val canRetry = model.failedFiles.isNotEmpty()
+    val canRetry = model.failures.isNotEmpty()
     AlertDialog(
         onDismissRequest = model::close,
         title = { Text(if (result == null) "保存到书架" else "保存结果") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                when {
-                    result != null -> Text(result)
-                    progress != null -> {
-                        Text("正在保存 $progress / ${model.files.size}")
-                        LinearProgressIndicator()
+            when {
+                result != null -> {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        item { Text(result) }
+                        items(model.failures) { failure ->
+                            Column {
+                                Text(failure.name, style = MaterialTheme.typography.titleSmall)
+                                Text(failure.reason, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
-                    else -> {
+                }
+                progress != null -> {
+                    val total = model.files.size
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (total == 1) {
+                            Text("正在保存…")
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        } else {
+                            Text("已处理 $progress / $total")
+                            LinearProgressIndicator(
+                                progress = { progress.toFloat() / total },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(model.description)
-                        if (!model.linkUnavailable) {
-                            if (model.choosingMethod) {
+                        if (model.linkUnavailable) {
+                            Text("无法长期访问原文件，将保存独立副本。${model.importHint}")
+                        } else {
+                            Column(Modifier.selectableGroup()) {
                                 InkleafChoiceListItem(
                                     "保存独立副本",
                                     !model.link,
                                     { model.chooseMethod(false) },
+                                    supportingContent = { Text("删除原文件后仍可阅读。${model.importHint}") },
                                 )
                                 InkleafChoiceListItem(
                                     "使用原文件",
                                     model.link,
                                     { model.chooseMethod(true) },
-                                )
-                            } else {
-                                InkleafActionListItem(
-                                    if (model.link) "保存方式：使用原文件" else "保存方式：独立副本",
-                                    onClick = model::changeMethod,
-                                    trailingContent = { ForwardIcon() },
+                                    supportingContent = { Text("不另存副本，移动或删除原文件会影响阅读。") },
                                 )
                             }
-                        } else {
-                            Text("原文件仅供临时访问，将保存独立副本。")
                         }
-                        Text(
-                            if (model.link) "移动或清理原文件会影响阅读。下次选择文件时沿用此方式。"
-                            else "删除原文件后仍可阅读。${model.importHint}"
-                        )
                     }
                 }
             }
         },
         confirmButton = {
-            if (canRetry) TextButton(onClick = model::retry) { Text("重试未保存的文件") }
+            if (canRetry) TextButton(onClick = model::retry) { Text("重试未保存的 ${model.failures.size} 个") }
             else if (result != null) TextButton(onClick = model::close) { Text("完成") }
             else if (progress == null)
                 TextButton(onClick = model::save) {
