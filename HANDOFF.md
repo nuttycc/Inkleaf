@@ -1,40 +1,49 @@
-# Inkleaf · 漫画图片处理方案交接（2027-01-01）
+# Inkleaf 全项目静态审查交接 · 2027-01-01
 
 ## 1. 当前总目标与验收标准
 
-为 Inkleaf 设计非 AI 的漫画去条纹、去网纹功能，先由用户确认「简化预设 → 具体算法与参数」对照表和高级模式可调项，获准实施后以同页对比能减轻缩小时的摩尔纹或密集网点、文字与线稿仍清晰、关闭可恢复原有显示且源文件不变为验收标准。
+完成 Inkleaf 全项目审查，修复可确认的故障、冗余和低效之处，将仍需用户决定或实测的事项按影响列在根目录 `REVIEW.md`，以变更通过静态复核、分批提交、没有遗漏的本轮改动且向用户如实报告验证边界为通过标准。
 
 ## 2. 已完成改动清单
 
-项目 `D:\uprivate\building\android-apps\Inkleaf`，分支 `main`，本次交接前基线 `08bde01`。**目前处于方案讨论阶段，未获实施许可。** 用户已明确：不用 AI；简化模式只选预设，由应用配置参数；高级模式由用户自定义；须先列出具体算法，未经同意不实施。
+目录 `D:\uprivate\building\android-apps\Inkleaf`，`main` 起点 `a159de8`，当时已有两个本地提交和未跟踪的 `Inkleaf-icon-preview.html`。本轮新增 13 个本地提交至 `cc90d89`，未推送。下表中每条 `.kt` 路径均精确相对于 `app/src/main/java/com/exio/inkleaf/`，其余路径相对于仓库根目录。
 
-| 文件路径 | 实际改动及最终状态 |
+| 提交 | 路径、符号和内容 |
 | --- | --- |
-| `HANDOFF.md` | 本次仓库内唯一保留的改动，覆盖为本任务交接；原「源仓库 UX」交接可用 `git show 08bde01:HANDOFF.md` 查阅。 |
-| `app/src/main/java/com/exio/inkleaf/data/ReaderSettings.kt` | 讨论中曾提前加入 `ReaderDownsampling`、`ReaderDescreen`、`ReaderImageProcessing`，扩展 `ReaderSettings.imageProcessing`、`readerSettingsFromStoredValues` 及 `ReaderSettingsRepository` 的读写方法 `setDownsampling`、`setDescreen` 和对应键；已逐项撤回，无保留差异。 |
-| `app/src/main/java/com/exio/inkleaf/data/ComicVolume.kt` | 曾给 `PageRenderRequest` 增加 `processing`，已撤回，无保留差异。未写入任何偏好数据。 |
-| `C:\Users\lan\AppData\Local\Temp\opencode\screentone_example.py` | 仓库外自绘示意图脚本；`path` 绘制线稿，`screen` 模拟网点与缩放混叠，混合灰度底图并用高斯模糊示意不同强度。 |
-| `C:\Users\lan\AppData\Local\Temp\opencode\inkleaf-descreen.png` | 上述脚本生成的「关闭、弱、中、强」四格示意图；没有用用户原图，也没有运行拟议的算法，不能当作应用效果证据。 |
-
-**上轮候选方案，均待确认：** 简化预设为原始、自动、高清、柔和、平滑；高级选项为缩小算法（系统默认、面积平均、Lanczos 2、Lanczos 3）、去网纹（关闭、引导滤波、自适应去网纹、FFT 傅里叶陷波）、锐化（关闭、Unsharp Mask、CAS）、去网纹与锐化强度、线稿和文字保护、放大恢复纹理。预览与原图对比、从预设导入高级参数、分别记忆配置、全局与单本覆盖均为建议，未定范围、默认值或性能预算。
+| `d188da8` | `plugin/PluginRepoRepository.kt` 的 `fetchAndParse` 和 `update/AppUpdateChecker.kt` 的 `fetchManifest` 先按字节限制响应；`update/AppUpdateApkDownloader.kt` 的 `download`、`isExistingFileValid` 流式校验、取消清理、独立临时文件及原子替换；`update/AppUpdateManifest.kt` 的 `validate` 校验 URL、可选长度和摘要；`update/AppUpdateInstaller.kt` 的 `hasInstallPermission`、`createPermissionIntent` 及 Checker 的 `installedVersionCode` 去除 minSdk 以下分支。 |
+| `0c8a27a` | `data/ReadingSessionStateMachine.kt` 的 `copyForDispatch`、`onPageVisible`、`settle` 保持已达标的历史并恢复暂停计时；`data/ReadingSessionRepository.kt` 的 `dispatch`、`hydrateLocked`、`deletePermanent`、`clearHistory` 只在写入成功后发布状态，无写入跳过事务；`data/ReadingSessionMapping.kt` 的 `historySnapshot` 让删除的可续记录按检查点撤销为已结束记录，不占用活动槽。 |
+| `c3c71e0` | `data/ReadingClock.kt` 的 `SystemReadingClock` 动态读取时区；`data/HistoryDateGrouping.kt` 的 `sessionZone` 回退设备时区；`ui/HistoryViewModel.kt` 的 `timeline`、`resolveSession`、`formatTimeRange` 在后台处理时间线、PDF 打开、定位和关闭。 |
+| `37a0479` | `data/AlbumRepository.kt` 的 `stageUri`、`stageUris`、`stageFolder`、`folderImages`、`cleanupOnColdStart` 修复只读尺寸必返 null 导致转码失败、无 MIME 的文件过滤、批量取消及重复列目录；`data/LibraryBackup.kt` 的 `restore`、`mergeAlbum` 核对副本摘要、补齐页面后清缺失标记。 |
+| `1e36f2e` | `data/ComicRepository.kt` 的 `backfillSeriesCover` 用缩略图尺寸渲染 PDF；`data/PdfComicVolume.kt` 的 `renderPageToPng` 检查压缩结果。 |
+| `47fe293` | `data/ReaderCache.kt` 的 `storeThumbnail`、`enforceOnlineThumbnailBudget`、`cleanupOnColdStart` 统一缩略图原子写、临时文件清理；`data/OnlinePageCache.kt` 的 `enforceManifestBudget` 和缩略图预算都改为超额才排序，缓存修改时间。 |
+| `ec455d7` | `plugin/PluginPackageDownloader.kt` 的 `PluginDownloadSource`、`download`、`copyBounded` 仅有摘要才复用或续传并检查取消；`ui/PluginRepoState.kt` 的 `downloadSource` 传目录项；`plugin/PluginManager.kt` 的 `installFile`、`installUrl`、`invalidateDerivedData`、`uninstall` 传递目录、后台清缓存；`plugin/PluginRuntime.kt` 的 `install` 转交给 `plugin/PluginPackageStore.kt` 的 `installLocked`，写入前核对 ID 和版本；`plugin/PluginStorageModels.kt` 新增 `CATALOG_MISMATCH`，`ui/SourceInstallReporting.kt` 的 `installReason` 提示；`plugin/PluginRepoRepository.kt` 的 `isCacheExpired` 识别未来时间。 |
+| `e622d46` | `data/FavoriteRepository.kt` 的 `addSnapshot`、`remove`、`exportToGallery` 用 UUID 隔离文件、失败清理和流式导出；`data/db/FavoriteDao.kt` 删除多余 `getById`；`data/GalleryExport.kt` 的 `saveImageToGallery` 检查发布结果并保留原错误。 |
+| `8c5a954` | `.scripts/setup-android-env.sh` 的 `read_project_config`、`install_sdk_packages` 识别 `release(37)` 与 `minorApiLevel = 2`，保留环境覆盖，精确匹配已装平台；`.github/workflows/android-check.yml` 对齐同 SHA 的 setup-java 版本注释。 |
+| `f252d60` | `app/build.gradle.kts`、`gradle/libs.versions.toml` 删除三个未使用的 Paging 依赖；`data/HistoryDateGrouping.kt` 去掉 `withDateSeparators` 和 `HistoryTimelineEntry`；`data/db/ReadingSessionDao.kt` 删除 `countPermanent`；`data/db/ReadingSessionEntity.kt` 更新 `HistoryRowProjection` 注释。 |
+| `9f9472c` | `MainActivity.kt` 删除 `CompactBottomBarPlaceholder`；`data/ComicRepository.kt` 的 `approveSeriesFolderExpansion` 按 ID 查询；`data/FavoriteRepository.kt` 清空行；`data/ReaderContentIdentity.kt` 去掉无调用的 `LocalContentIdentity` 和空接口；`plugin/OnlineContentRepository.kt` 删除 `listPageBookmarks`、`listPageFavorites`、`listReadingSessions`；`plugin/PluginHostApi.kt` 清导入；`ui/SettingsScreen.kt` 缓存 `installedVersion`；`app/src/main/res/xml/backup_rules.xml`、`app/src/main/res/xml/data_extraction_rules.xml` 清模板注释，排除规则未变。 |
+| `5dc5b6b` | `data/AlbumRepository.kt` 的 `stagingBase`、`stagingRoot`、`cleanupOnColdStart` 隔离当前进程暂存目录；`data/AlbumExporter.kt` 的 `cleanupOnColdStart` 复用图册互斥锁。 |
+| `cc90d89` | `ui/OnlineReadingSession.kt` 的 `begin`、`finish`、`FinishedOnlineSession` 在开始时保存时区；`ui/ReaderSessionRecorder.kt` 的 `OnlineReaderSessionRecorder.end` 使用开始时区。 |
+| `98e0bce` | `ui/ReaderProgressWriteQueue.kt` 的 `writeLatest` 捕获独立 worker 的普通写入异常，保留取消，`onWriteFailure` 连续失败只通知一次；`ui/ReaderViewModel.kt`、`ui/OnlineReaderViewModel.kt` 的 `progressWriteQueue` 显示进度保存失败。已复核取消、后台排空和退出时最终写入。 |
+| **文档** | 根目录 `REVIEW.md` 列出高优先级问题、产品取舍、维护和设备复核清单；本文件已按本次接续结果更新。此前图片处理交接可从 `git show cc90d89:HANDOFF.md` 查阅。 |
 
 ## 3. 已运行验证与真实结果
 
-- 撤回后 `git status --short --branch` 仅输出 `## main...origin/main`；`git diff --stat HEAD` 无输出；交接前 `git diff --exit-code HEAD -- app gradle` 退出码 0、无输出。检索 Kotlin 文件中上述新增类型和 setter，返回 `No matches found`。应用代码和构建配置没有本任务改动。
-- `python 'C:\Users\lan\AppData\Local\Temp\opencode\screentone_example.py'` 成功生成 PNG，读取确认尺寸为 `960 × 698`。前期探测 `Get-Command python, bun, magick, inkscape, rsvg-convert, msedge, chrome -ErrorAction SilentlyContinue` 仅列出 Python、Bun，原样摘要 `Exit code: 1`；示意图使用本机 Pillow、NumPy 完成，不依赖其余工具。
-- `android docs search "RuntimeShader AGSL"` 和 `android docs fetch kb://android/develop/ui/views/graphics/agsl/index` 成功，确认 AGSL 支持 Android 13 及以上。用 Python `urllib.request`、`zipfile` 读取 Coil 2.7.0 和 Compose UI Graphics 1.13.1 源码；后者来自 BOM `2026.12.00` 的声明，未独立确认最终依赖解析版本。
-- **未验证项：** 没有收到用户漫画的原始文件或 1:1 裁片，无法确认条纹产生环节；没有实现滤镜，也没有运行 Gradle 编译、测试、真机画质或性能验证。无待修复的应用报错或构建日志，不能据此判定功能通过。
+- `git log --oneline a159de8..HEAD` 共 13 次提交；`git diff --shortstat a159de8..HEAD` 为 `43 files changed, 388 insertions(+), 454 deletions(-)`。`git diff --check a159de8` 在进度队列补丁前无输出。交接前 `git status --short --branch` 为 `main...origin/main [ahead 15]`，另有上面三份 Kotlin 修改、未跟踪 `REVIEW.md` 和既有图标 HTML；覆盖此文件后还应有 `HANDOFF.md`。
+- 在 PowerShell 用 Python 内联调用 `jshell --class-path ... -`，从 Gradle 缓存加载 `kotlin-compiler-embeddable:2.5.0`、stdlib、coroutines、reflect、annotations，`KotlinCoreEnvironment.createForProduction` + `KtPsiFactory.createFile` + `PsiTreeUtil.findChildrenOfType(..., PsiErrorElement.class)`，输出 `Kotlin files parsed: 222`，包括 219 个 `.kt` 与三个 `.gradle.kts`，无语法错误。**此结果在最后三个文件修改之前**，不含类型解析、资源链接或编译。
+- `bun -e` 用 `Bun.Transpiler({loader:"js"}).transformSync` 静态解析六个 `plugin-sources/*/src/main.js`（按 `plugin.build.json` 拼接 shared/runtime.js），均通过。PowerShell `System.Management.Automation.Language.Parser.ParseFile` 检查 `.scripts` 的六份 PowerShell 文件，错误数全为 0。Python `xml.etree.ElementTree`、`json`、`tomllib` 解析 27 份 XML、16 份非工具 JSON 和版本目录，成功。扫描了已跟踪文本、符号引用、资源与 Markdown 链接，并重点阅读部分调用链，未逐行审完所有源码。
+- `& 'D:\Program Files\Git\bin\bash.exe' -n .scripts/setup-android-env.sh` 通过。独立读取 `read_project_config`，输出 `COMPILE_SDK="37.2"`、`BUILD_TOOLS_VERSION="37.0.0"`、`PLATFORM_PACKAGE="platforms/android-37.2"`。`android sdk list 'platforms/android-37*'` 列出 37.0 和 37.2，**仍返回 `Exit code: 1`**；脚本保留容错。机器仅见已装 Build-Tools 36.0.0、36.1.0，37.0.0 在可用列表，未执行安装。
+- `android docs search 'BitmapFactory.Options inJustDecodeBounds'`、`android docs fetch kb://android/topic/performance/graphics/load-bitmap` 及本机 Android 36.1 `BitmapFactory.java` 第 123 行确认只读尺寸返回 null。核对了 Maven 的 OkHttp Android 5.5.1、Okio JVM 3.18.1 源码。
+- 已恢复的工具错误：首次 Python 捕获 JShell 输出出现 `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xd2 in position 0: invalid continuation byte`，改抓原始字节并用 gb18030 解码；首次建 PSI 环境 `java.lang.IllegalStateException：Extensions storage is not registered`，创建环境前调用 `org.jetbrains.kotlin.cli.FrontendConfigurationKeysKt.setExtensionsStorage(cfg,new org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar.ExtensionStorage());` 后成功。PowerShell 不支持 Bash 花括号路径，改用 `rg -g`。没有已知的编译报错，也没有编译成功的证据；未执行测试、设备交互、发布或插件联网。
+- 最终接续验证：按 `git ls-files` 解析 222 个 Kotlin/Gradle Kotlin 文件，PSI 错误数为 0；`REVIEW.md` 的 23 个内部链接及 `#L` 行号片段均可用；`git diff --check a159de8` 无输出。进度修复已提交为 `98e0bce`，文档提交待本次收尾完成；仍未执行 Gradle 编译、测试或设备操作。
 
-## 4. 未完成事项与下一步第一条指令
+## 4. 本次接续已完成
 
-1. **先读 `HANDOFF.md`，只用中文给出一张简短的双模式方案表，不改文件。** 每个候选预设对应缩小算法、去网纹方法与强度、锐化和边缘保护；给出「自动」依据缩放比例、纹理特征作选择的规则，以及无法判断时的保守回退。
-2. 列出高级模式可独立调整的项目，标明首版建议、暂缓项及代价；说明怎样区分缩放产生的条纹、源图已有条纹和作者原生网点。参数仅作建议，未经样图标定。需要判断具体病因时再请用户提供原图或无二次压缩的 1:1 裁片。
-3. 请用户确认算法范围、默认预设、全局或单本作用范围及是否开始实施；**收到明确授权前停在方案阶段**。下轮可验证结果是预设与高级参数逐项对应、自动选择及回退有明确规则、仓库相对接手时无新增改动。
+1. 已复核 `ReaderProgressWriteQueue` 的两个调用方、取消语义、失败通知、后台排空和退出时最终写入。
+2. 已按 Git 跟踪清单重解析最终源码，核对 `REVIEW.md` 链接并运行 `git diff --check a159de8`；进度修复已按 Conventional Commits 提交，文档将在收尾时单独提交，未加入图标 HTML。
+3. 剩余产品取舍、设备复核和静态审查边界均记录在根目录 [`REVIEW.md`](REVIEW.md)，本次接续无需再次扫描全项目。
 
 ## 5. 关键约束与已排雷结论
 
-- 用户原话：「先列出要加入哪些策略或方法，什么傅里叶 lam 啥的，没同意不要实施」。本次只授权写交接。遵守 `AGENTS.md`：中文回复、工具调用用英文、不擅自开子代理；未经要求不运行 Gradle 编译，不编写或运行测试文件。若以后获准开发，使用 Material 3 Expressive，按 Conventional Commits 小批提交。注意会话上下文用量，限制大段工具输出，必要时及时交接。
-- 相册整页也出现条纹，仍可能是两边都缩小了图片。先比较同一位置的 1:1 与整页显示。缩小时产生的混叠应在降采样前抑制；已经写入源图的条纹仅换缩放算法往往难以消除。原生网点属于画面内容，是否淡化由读者选择。
-- `app/src/main/java/com/exio/inkleaf/data/PageStreamDecoder.kt` 的 `decodePageStream` 已按目标尺寸交给 Coil 解码；后续再滤波无法取回解码时丢掉的纹理。查阅的 `AndroidPaint.android.kt` 中 `setNativeFilterQuality` 只设置 `isFilterBitmap = value != FilterQuality.None`，因此单改 Compose `FilterQuality.High` 不能指定 Lanczos。实施前须复核实际解析版本；`app/build.gradle.kts` 的 `minSdk = 29`，若选 AGSL 须覆盖 Android 10–12 的回退路径。
-- 只读定位：以下路径相对 `app/src/main/java/com/exio/inkleaf/`。`ui/ReaderSettingsPanel.kt` 的 `ReaderSettingsPanelContent` 和 `ui/ReaderSettingsViewModel.kt` 管设置；`ui/ReaderScreen.kt` 的 `ComicPage` 区分本地位图与在线字节，当前仅 PDF 支持放大重渲染。`ui/ReaderPageBitmaps.kt` 的 `Key` 包含 `PageRenderRequest`，在线请求显式使用 `data/ReaderPageCacheKey.kt` 的 `forPage`；若以后缓存处理结果，须隔离算法、参数和目标尺寸，避免切换后沿用旧图。
-- FFT 是频谱分析手段，去条纹还需定位周期峰并做陷波；有误伤排线、振铃和处理耗时风险。引导滤波需说明引导图来源；全图模糊可能抹掉文字和发丝，锐化可能重新放大颗粒。上述均为选型依据，尚无本项目实测结论。
+- 中文回复，工具调用英文；优先 Bun，必须用 Bash 时指定 `D:\Program Files\Git\bin\bash.exe`。遵守根目录 `AGENTS.md`：未明确授权不得跑 Gradle 编译，禁止写或运行单元、仪器及其他测试文件；不擅自开子代理、不推送。新会话由用户明确要求。监控上下文，限制大段输出，接近用户加助手 55 轮或 200k 上下文前完成或及时交接。
+- 不修改用户原有 `Inkleaf-icon-preview.html`，不覆盖起点已有两个本地提交，不新增漫画图片算法。不要把旧交接里的算法讨论当成当前任务。审查用户原意为读整个项目、修有把握的问题、其余列给用户；静态解析只能证明语法，不能证明行为。
+- 当前保留清单摘要与长度可选、无摘要时不复用旧下载；撤销暂停记录会恢复成检查点历史、不会重占可续槽。图册暂存路径按进程隔离，既有收藏文件无需迁移。不要擅改数据库结构、历史保留策略、发布签名或首次发布版本基线。原始 `UI-ISSUES.md` 中设备待复核项仍未确认。
