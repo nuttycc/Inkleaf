@@ -12,6 +12,7 @@ import io.github.yuroyami.kitejs.api.JsEngineError
 import io.github.yuroyami.kitejs.api.JsException
 import io.github.yuroyami.kitejs.api.JsFunction
 import io.github.yuroyami.kitejs.api.KiteJs
+import io.github.yuroyami.kitejs.api.function
 import io.github.yuroyami.kitejs.quickjs.QuickJs
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -97,7 +98,8 @@ class PluginRuntimeService : Service() {
                 memoryLimit = PluginRuntimePolicy.JS_HEAP_BYTES
                 interruptWhen = { stopping.get() || expired() }
             }.use { engine ->
-                val post = engine.newFunction("post", 1) { _, args ->
+                // Bind on a private object so only the bootstrap closure gets the native function.
+                val post = engine.newObject().function("post", 1) { args ->
                     connection.send(args.single().asString())
                     null
                 }
