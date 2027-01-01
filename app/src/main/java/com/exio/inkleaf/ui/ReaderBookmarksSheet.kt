@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,9 +16,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -102,13 +102,9 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
             },
     )
     ReaderAttachedPanelDivider()
-    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
         if (orderedBookmarks.isEmpty()) {
-            ReaderBookmarksEmptyState(
-                isCurrentBookmarked = isCurrentBookmarked,
-                isPreview = isPreview,
-                onToggleBookmark = onToggleBookmark,
-            )
+            ReaderBookmarksEmptyState(isPreview)
         } else {
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -268,15 +264,13 @@ private fun ReaderBookmarkRow(
 }
 
 @Composable
-private fun ReaderBookmarksEmptyState(
-    isCurrentBookmarked: Boolean,
-    isPreview: Boolean,
-    onToggleBookmark: (() -> Unit)?,
-) {
+private fun ReaderBookmarksEmptyState(isPreview: Boolean) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 28.dp),
+        modifier =
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
         Icon(
             painter = painterResource(R.drawable.ic_bookmark_border),
@@ -290,36 +284,13 @@ private fun ReaderBookmarksEmptyState(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
         )
-        Text(
-            text =
-                if (isPreview) "先点顶部的“保存到书架”，再为当前页添加书签。"
-                else "将当前页面添加为书签，方便随时快速回顾。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (onToggleBookmark != null) {
-            Spacer(modifier = Modifier.height(4.dp))
-            FilledTonalButton(
-                onClick = onToggleBookmark,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Icon(
-                    painter =
-                        painterResource(
-                            if (isCurrentBookmarked) {
-                                R.drawable.ic_bookmark
-                            } else {
-                                R.drawable.ic_bookmark_border
-                            }
-                        ),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(if (isCurrentBookmarked) "已标记当前页 (点击取消)" else "添加当前页为书签")
-            }
+        if (isPreview) {
+            Text(
+                text = "先点顶部的「保存到书架」，再为当前页添加书签。",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

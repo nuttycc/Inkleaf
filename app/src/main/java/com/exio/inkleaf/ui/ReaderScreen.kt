@@ -1106,7 +1106,6 @@ private fun ReaderBottomControls(
             } else {
                 ReaderAttachedPanel(
                     panel = activePanel,
-                    accent = accent,
                     content = attachedContent,
                     modifier =
                         if (activePanel == ReaderPanel.Tools) {

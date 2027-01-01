@@ -4,9 +4,8 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,10 +14,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.exio.inkleaf.R
 
@@ -29,118 +28,54 @@ internal fun ReaderToolsPanelContent(
     onSetCover: (() -> Unit)?,
     onSaveToGallery: (() -> Unit)?,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-        ReaderAttachedPanelHeader(title = ReaderPanel.Tools.title())
-        ReaderAttachedPanelDivider()
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // 2x2 Expressive Control Grid
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        ) {
-            ReaderToolCard(
-                label = if (isFavorite) "已收藏图片" else "收藏图片",
-                subtitle = if (isFavorite) "取消收藏" else "存入全书收藏集",
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().padding(12.dp),
+    ) {
+        if (onToggleFavorite != null) {
+            ReaderTool(
+                label = if (isFavorite) "取消收藏" else "收藏图片",
                 icon = if (isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
-                isActive = isFavorite,
-                enabled = onToggleFavorite != null,
-                onClick = { onToggleFavorite?.invoke() },
-                modifier = Modifier.weight(1f),
-            )
-            ReaderToolCard(
-                label = "保存到相册",
-                subtitle = "存入系统相册",
-                icon = R.drawable.ic_download,
-                enabled = onSaveToGallery != null,
-                onClick = { onSaveToGallery?.invoke() },
-                modifier = Modifier.weight(1f),
+                onClick = onToggleFavorite,
+                active = isFavorite,
             )
         }
-
+        if (onSaveToGallery != null) {
+            ReaderTool("保存到相册", R.drawable.ic_download, onSaveToGallery)
+        }
         if (onSetCover != null) {
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) {
-                ReaderToolCard(
-                    label = "设为封面",
-                    subtitle = "设置为漫画书缩略图",
-                    icon = R.drawable.ic_image,
-                    onClick = onSetCover,
-                    modifier = Modifier.weight(1f),
-                )
-                // Balance the 2-column grid so the cover card stays at half width
-                Spacer(modifier = Modifier.weight(1f))
-            }
+            ReaderTool("设为封面", R.drawable.ic_image, onSetCover)
         }
     }
 }
 
 @Composable
-private fun ReaderToolCard(
+private fun RowScope.ReaderTool(
     label: String,
-    subtitle: String,
     @DrawableRes icon: Int,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    isActive: Boolean = false,
+    active: Boolean = false,
 ) {
-    val containerColor =
-        when {
-            !enabled -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.5f)
-            isActive -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.surfaceContainerLow
-        }
-
-    val contentColor =
-        when {
-            !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-            isActive -> MaterialTheme.colorScheme.onPrimaryContainer
-            else -> MaterialTheme.colorScheme.onSurface
-        }
-
-    val iconTint =
-        when {
-            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-            else -> MaterialTheme.colorScheme.primary
-        }
-
+    val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
-        enabled = enabled,
         shape = RoundedCornerShape(16.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        tonalElevation = if (isActive) 4.dp else 1.dp,
-        modifier = modifier,
+        color = if (active) colors.primaryContainer else colors.surfaceContainerHigh,
+        contentColor = if (active) colors.onPrimaryContainer else colors.onSurface,
+        modifier = Modifier.weight(1f),
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 12.dp),
+        ) {
             Icon(
                 painter = painterResource(icon),
                 contentDescription = null,
-                tint = iconTint,
+                tint = if (active) colors.onPrimaryContainer else colors.primary,
                 modifier = Modifier.size(24.dp),
             )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = contentColor.copy(alpha = 0.7f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
         }
     }
 }

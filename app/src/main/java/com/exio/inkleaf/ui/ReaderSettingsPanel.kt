@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,7 +18,6 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -104,21 +104,17 @@ internal fun ReaderSettingsPanelContent(
         }
 
         ReaderSettingsSectionLabel("阅读背景")
-        ReaderStageBackground.entries.forEach { background ->
-            InkleafChoiceListItem(
-                headline =
-                    when (background) {
-                        ReaderStageBackground.BLACK -> "黑色"
-                        ReaderStageBackground.DARK_GRAY -> "深灰"
-                        ReaderStageBackground.BEIGE -> "米白"
-                    },
-                selected = settings.stageBackground == background,
-                onClick = { onStageBackgroundChanged(background) },
-                trailingContent = {
-                    ReaderColorSwatch(color = readerStageBackgroundColor(background))
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+        ReaderColorChoices(
+            choices = ReaderStageBackground.entries,
+            selected = settings.stageBackground,
+            onSelect = onStageBackgroundChanged,
+            color = ::readerStageBackgroundColor,
+        ) { background ->
+            when (background) {
+                ReaderStageBackground.BLACK -> "黑色"
+                ReaderStageBackground.DARK_GRAY -> "深灰"
+                ReaderStageBackground.BEIGE -> "米白"
+            }
         }
 
         ReaderSettingsSectionLabel("页码位置")
@@ -147,31 +143,23 @@ internal fun ReaderSettingsPanelContent(
         }
 
         ReaderSettingsSectionLabel("页码颜色")
-        ReaderPageStatusColor.entries.forEach { color ->
-            InkleafChoiceListItem(
-                headline =
-                    when (color) {
-                        ReaderPageStatusColor.AUTO -> "自动"
-                        ReaderPageStatusColor.WHITE -> "白色"
-                        ReaderPageStatusColor.BLACK -> "黑色"
-                    },
-                selected = settings.pageStatusColor == color,
-                onClick = { onPageStatusColorChanged(color) },
-                supportingContent =
-                    if (color == ReaderPageStatusColor.AUTO) {
-                        { Text("跟随阅读背景") }
-                    } else {
-                        null
-                    },
-                trailingContent = {
-                    when (color) {
-                        ReaderPageStatusColor.AUTO -> ReaderAutoColorSwatch()
-                        ReaderPageStatusColor.WHITE -> ReaderColorSwatch(Color.White)
-                        ReaderPageStatusColor.BLACK -> ReaderColorSwatch(Color.Black)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+        ReaderColorChoices(
+            choices = ReaderPageStatusColor.entries,
+            selected = settings.pageStatusColor,
+            onSelect = onPageStatusColorChanged,
+            color = {
+                when (it) {
+                    ReaderPageStatusColor.AUTO -> null
+                    ReaderPageStatusColor.WHITE -> Color.White
+                    ReaderPageStatusColor.BLACK -> Color.Black
+                }
+            },
+        ) { color ->
+            when (color) {
+                ReaderPageStatusColor.AUTO -> "自动"
+                ReaderPageStatusColor.WHITE -> "白色"
+                ReaderPageStatusColor.BLACK -> "黑色"
+            }
         }
     }
 }
@@ -182,35 +170,42 @@ private fun ReaderSettingsSectionLabel(text: String) {
         text = text,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.labelLarge,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 2.dp),
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReaderColorSwatch(color: Color) {
-    Box(
-        modifier =
-            Modifier.size(32.dp)
-                .clip(CircleShape)
-                .background(color)
-                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-    )
-}
-
-@Composable
-private fun ReaderAutoColorSwatch() {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier =
-            Modifier.size(32.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+private fun <T> ReaderColorChoices(
+    choices: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    color: (T) -> Color?,
+    label: (T) -> String,
+) {
+    SingleChoiceSegmentedButtonRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
     ) {
-        Text(
-            text = "A",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelMedium,
-        )
+        choices.forEachIndexed { index, choice ->
+            val swatch = color(choice)
+            SegmentedButton(
+                selected = selected == choice,
+                onClick = { onSelect(choice) },
+                shape = SegmentedButtonDefaults.itemShape(index, choices.size),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                icon = {
+                    if (selected == choice || swatch == null) {
+                        SegmentedButtonDefaults.Icon(selected == choice)
+                    } else {
+                        Box(
+                            Modifier.size(16.dp)
+                                .clip(CircleShape)
+                                .background(swatch)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                        )
+                    }
+                },
+            ) { Text(label(choice)) }
+        }
     }
 }

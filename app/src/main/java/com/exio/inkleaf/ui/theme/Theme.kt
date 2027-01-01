@@ -9,7 +9,9 @@ import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -17,6 +19,8 @@ import androidx.core.view.WindowCompat
 import com.exio.inkleaf.data.ThemeSettings
 import com.materialkolor.PaletteStyle
 import com.materialkolor.rememberDynamicColorScheme
+
+internal val LocalThemeSettings = staticCompositionLocalOf { ThemeSettings() }
 
 /**
  * Applies the selected palette style unless the seed is nearly neutral. Material's chromatic
@@ -56,11 +60,13 @@ fun InkleafTheme(
         }
     }
 
-    MaterialExpressiveTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content,
-    )
+    CompositionLocalProvider(LocalThemeSettings provides settings) {
+        MaterialExpressiveTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content,
+        )
+    }
 }
 
 /** Generates the same scheme for the app root and the isolated editor specimen. */

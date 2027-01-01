@@ -1,16 +1,12 @@
 package com.exio.inkleaf.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -19,8 +15,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -44,37 +38,21 @@ internal fun ReaderPanel.title(): String =
 @Composable
 internal fun ReaderAttachedPanel(
     panel: ReaderPanel?,
-    accent: Color,
     content: @Composable ColumnScope.(ReaderPanel) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    ReaderSheetTheme(accent = accent) {
-        panel?.let { shownPanel ->
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                tonalElevation = 6.dp,
-                shadowElevation = 8.dp,
-                modifier =
-                    modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).semantics {
-                        paneTitle = shownPanel.title()
-                    },
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Expressive drag handle indicator
-                    Box(
-                        modifier =
-                            Modifier.padding(top = 8.dp, bottom = 4.dp)
-                                .width(32.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                )
-                                .align(Alignment.CenterHorizontally)
-                    )
-                    content(shownPanel)
-                }
+    if (panel == null) return
+    ReaderSheetTheme {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier =
+                modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).semantics {
+                    paneTitle = panel.title()
+                },
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                content(panel)
             }
         }
     }
@@ -89,7 +67,7 @@ internal fun ReaderAttachedPanelHeader(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 4.dp),
     ) {
         Text(
             text = title,
