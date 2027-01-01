@@ -23,6 +23,9 @@ data class PluginDownloadProgress(
     val resumed: Boolean,
 )
 
+/** A displayable failure that contains no download URL, file path or response body. */
+internal class PluginDownloadException(message: String) : IOException(message)
+
 /** Downloads local-install-compatible packages with a bounded partial-file resume path. */
 class PluginPackageDownloader(
     client: OkHttpClient = OkHttpClient(),
@@ -43,10 +46,10 @@ class PluginPackageDownloader(
         withContext(Dispatchers.IO) {
             val url = source.url.trim()
             val parsedUrl = url.toHttpUrlOrNull()
-            require(parsedUrl?.isHttps == true) { "Only HTTPS plugin URLs are supported" }
-            if (url.length > 8192) throw IOException("Plugin URL is too long")
+            if (parsedUrl?.isHttps != true) throw PluginDownloadException("下载地址必须使用 HTTPS")
+            if (url.length > 8192) throw PluginDownloadException("下载地址过长")
             if (!cacheDirectory.mkdirs() && !cacheDirectory.isDirectory)
-                throw IOException("Unable to create plugin download cache")
+                throw PluginDownloadException("无法创建下载目录，请检查剩余存储空间")
             val key = sha256String(url)
             val partial = cacheDirectory.resolve("$key.zip.partial")
             val completed = cacheDirectory.resolve("$key.zip")
@@ -68,16 +71,18 @@ class PluginPackageDownloader(
             if (existingBytes > 0L) requestBuilder.header("Range", "bytes=$existingBytes-")
             val response = callFactory.newCall(requestBuilder.build()).execute()
             response.use { result ->
-                if (!result.isSuccessful && result.code != 206)
-                    throw IOException("Plugin download failed with HTTP ${result.code}")
+                if (!result.isSuccessful) {
+                    if (result.code == 416) partial.delete()
+                    throw PluginDownloadException("下载失败（HTTP ${result.code}）")
+                }
                 val resumed = existingBytes > 0L && result.code == 206
                 val startBytes = if (resumed) existingBytes else 0L
                 if (!resumed && partial.exists() && !partial.delete())
-                    throw IOException("Unable to restart partial plugin download")
+                    throw PluginDownloadException("无法清理未完成的下载")
                 val contentLength = result.body.contentLength().takeIf { it >= 0L }
                 val total = contentLength?.let { it + startBytes } ?: source.expectedSizeBytes
                 if (total != null && total > PluginStorageLimits.MAX_PACKAGE_BYTES) {
-                    throw IOException("Plugin download exceeds the package size limit")
+                    throw PluginDownloadException("安装包超出大小限制")
                 }
                 result.body.byteStream().use { input ->
                     java.io.FileOutputStream(partial, resumed).buffered().use { output ->
@@ -86,20 +91,24 @@ class PluginPackageDownloader(
                 }
             }
             if (partial.length() > PluginStorageLimits.MAX_PACKAGE_BYTES) {
-                throw IOException("Plugin download exceeds the package size limit")
+                throw PluginDownloadException("安装包超出大小限制")
             }
             source.expectedSizeBytes?.let { expected ->
-                if (partial.length() != expected)
-                    throw IOException("Plugin download size does not match metadata")
+                if (partial.length() != expected) {
+                    partial.delete()
+                    throw PluginDownloadException("安装包大小与目录不符，请刷新仓库")
+                }
             }
             source.expectedSha256?.let { expected ->
-                if (!expected.equals(sha256(partial), ignoreCase = true))
-                    throw IOException("Plugin SHA-256 does not match metadata")
+                if (!expected.equals(sha256(partial), ignoreCase = true)) {
+                    partial.delete()
+                    throw PluginDownloadException("安装包校验失败，请刷新仓库")
+                }
             }
             if (completed.exists() && !completed.delete())
-                throw IOException("Unable to replace completed plugin download")
+                throw PluginDownloadException("无法替换已下载的安装包")
             if (!partial.renameTo(completed))
-                throw IOException("Unable to finalize plugin download")
+                throw PluginDownloadException("无法保存安装包，请检查剩余存储空间")
             completed
         }
 
@@ -119,7 +128,7 @@ class PluginPackageDownloader(
                 if (count < 0) break
                 downloaded += count
                 if (downloaded > PluginStorageLimits.MAX_PACKAGE_BYTES) {
-                    throw IOException("Plugin download exceeds the package size limit")
+                    throw PluginDownloadException("安装包超出大小限制")
                 }
                 sink.write(buffer, 0, count)
                 onProgress(PluginDownloadProgress(downloaded, totalBytes, resumed))
