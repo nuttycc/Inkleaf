@@ -1,6 +1,8 @@
 package com.exio.inkleaf.ui
 
 import android.app.Application
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.exio.inkleaf.InkleafApplication
@@ -158,6 +160,7 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
     internal val browseState = browse.state
     private val _search = MutableStateFlow<DiscoverSearchState>(DiscoverSearchState.Editing(""))
     internal val search = _search.asStateFlow()
+    internal val searchInput = TextFieldState { updateQuery(it.toString()) }
 
     private val _selectedPluginIds = MutableStateFlow<Set<String>?>(null)
     val selectedPluginIds: StateFlow<Set<String>?> = _selectedPluginIds.asStateFlow()
@@ -187,7 +190,7 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
     /** 退出搜索一并清空查询词与结果：顶栏变回源名后，搜索态在界面上再无任何可见承载， 留着它就成了用户看不见却仍会影响下一次搜索的隐藏状态。 */
     fun exitSearch() {
         _mode.value = Mode.BROWSE
-        updateQuery("")
+        searchInput.clearText()
         browse.ensureFresh()
     }
 
@@ -451,7 +454,7 @@ class DiscoverViewModel(app: Application) : AndroidViewModel(app) {
         browse.retry()
     }
 
-    fun updateQuery(newQuery: String) {
+    private fun updateQuery(newQuery: String) {
         if (newQuery == _search.value.query) return
         _search.value = DiscoverSearchState.Editing(newQuery)
         searchJob?.cancel()

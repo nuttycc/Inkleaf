@@ -1,8 +1,10 @@
 package com.exio.inkleaf.ui
 
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -33,9 +35,8 @@ import androidx.compose.ui.text.input.ImeAction
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ComicSearchTopBar(
-    query: String,
+    state: TextFieldState,
     placeholder: String,
-    onQueryChange: (String) -> Unit,
     onExit: () -> Unit,
     onSearch: (() -> Unit)? = null,
 ) {
@@ -60,18 +61,14 @@ internal fun ComicSearchTopBar(
         },
         title = {
             TextField(
-                value = query,
-                onValueChange = onQueryChange,
+                state = state,
                 placeholder = { Text(placeholder, maxLines = 1) },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions =
-                    KeyboardActions(
-                        onSearch = {
-                            focusManager.clearFocus()
-                            onSearch?.invoke()
-                        }
-                    ),
+                onKeyboardAction = {
+                    focusManager.clearFocus()
+                    onSearch?.invoke()
+                },
                 colors =
                     TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
@@ -83,10 +80,10 @@ internal fun ComicSearchTopBar(
             )
         },
         actions = {
-            if (query.isNotEmpty()) {
+            if (state.text.isNotEmpty()) {
                 IconButton(
                     onClick = {
-                        onQueryChange("")
+                        state.clearText()
                         focusRequester.requestFocus()
                         keyboard?.show()
                     }

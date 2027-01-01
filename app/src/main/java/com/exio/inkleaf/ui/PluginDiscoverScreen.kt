@@ -374,9 +374,8 @@ fun PluginDiscoverScreen(
             Column {
                 if (mode == DiscoverViewModel.Mode.SEARCH) {
                     ComicSearchTopBar(
-                        query = query,
+                        state = viewModel.searchInput,
                         placeholder = "搜索漫画",
-                        onQueryChange = viewModel::updateQuery,
                         onSearch = { viewModel.performSearch() },
                         onExit = { viewModel.exitSearch() },
                     )

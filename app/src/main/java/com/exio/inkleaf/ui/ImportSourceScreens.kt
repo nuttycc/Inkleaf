@@ -11,8 +11,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -33,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,14 +62,17 @@ fun ImportFromUrlScreen(
     modifier: Modifier = Modifier,
 ) {
     val coordinator = rememberSourceInstallCoordinator()
-    var url by rememberSaveable { mutableStateOf("") }
     var outcome by remember { mutableStateOf<PluginInstallResult?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
+    val url = rememberTextFieldState {
+        outcome = null
+        failure = null
+    }
     val focusManager = LocalFocusManager.current
 
     fun install() {
-        if (coordinator.busy || url.isBlank()) return
-        val address = url.trim()
+        if (coordinator.busy || url.text.isBlank()) return
+        val address = url.text.toString().trim()
         if (address.toHttpUrlOrNull()?.isHttps != true) {
             failure = "请输入以 https:// 开头的完整下载链接"
             return
@@ -98,12 +101,7 @@ fun ImportFromUrlScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             OutlinedTextField(
-                value = url,
-                onValueChange = {
-                    url = it
-                    outcome = null
-                    failure = null
-                },
+                state = url,
                 label = { Text("漫画源下载链接") },
                 leadingIcon = {
                     Icon(painter = painterResource(R.drawable.ic_file), contentDescription = null)
@@ -117,16 +115,16 @@ fun ImportFromUrlScreen(
                     )
                 },
                 isError = failure != null,
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 enabled = !coordinator.busy,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { install() }),
+                onKeyboardAction = { install() },
                 modifier = Modifier.fillMaxWidth(),
             )
 
             Button(
                 onClick = ::install,
-                enabled = !coordinator.busy && url.isNotBlank(),
+                enabled = !coordinator.busy && url.text.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (coordinator.busy) {

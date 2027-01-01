@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -180,7 +181,6 @@ fun ShelfScreen(
     if (requestedFolderId != null && folders != null && selectedFolder == null) {
         LaunchedEffect(requestedFolderId) { requestedFolderId = null }
     }
-    var query by rememberSaveable(library) { mutableStateOf("") }
     var searching by rememberSaveable(library) { mutableStateOf(false) }
     val shelfGrid = rememberLazyGridState()
     val libraryGrid = rememberLazyGridState()
@@ -188,6 +188,8 @@ fun ShelfScreen(
     val libraryChips = rememberScrollState()
     val baseGrid = if (library) libraryGrid else shelfGrid
     val grid = if (searching) rememberLazyGridState() else baseGrid
+    val searchInput = if (searching) rememberTextFieldState { grid.requestScrollToItem(0) } else null
+    val query = searchInput?.text?.toString().orEmpty()
     var showLibraryOptions by rememberSaveable { mutableStateOf(false) }
     fun selectSection(value: ShelfSection) {
         if (library) librarySection = value else shelfSection = value
@@ -214,10 +216,7 @@ fun ShelfScreen(
             if (uri != null) viewModel.exportCopies(uri)
         }
     fun back() {
-        if (searching) {
-            searching = false
-            query = ""
-        } else library = false
+        if (searching) searching = false else library = false
     }
     BackHandler(library || searching) { back() }
     val hasProgress = !library && !shelfState?.resume.isNullOrEmpty()
@@ -360,14 +359,10 @@ fun ShelfScreen(
         contentWindowInsets = WindowInsets(0),
         topBar = {
             Column {
-                if (searching) {
+                if (searchInput != null) {
                     ComicSearchTopBar(
-                        query = query,
+                        state = searchInput,
                         placeholder = if (library) "搜索本地书库" else "搜索书架",
-                        onQueryChange = {
-                            query = it
-                            grid.requestScrollToItem(0)
-                        },
                         onExit = ::back,
                     )
                 } else {
