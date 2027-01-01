@@ -2,6 +2,8 @@
 
 An Android comic reader (local zip/cbz, PDF, and online plugin sources) with a shared reader pipeline. This glossary pins down the reading-domain language.
 
+For state ownership, transitions, cancellation and recovery across the app, see [STATE-MACHINES.md](STATE-MACHINES.md).
+
 ## Language
 
 ### Reading
