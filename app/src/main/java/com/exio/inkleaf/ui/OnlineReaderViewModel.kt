@@ -41,6 +41,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -726,11 +727,7 @@ internal class OnlineReaderViewModel(
                     pageCount = candidate.totalPageCount,
                 )
             candidate.loadPageBytes(startPage)
-            if (activeChapterId != previousChapterId || currentRevision != previousRevision) {
-                closeVolumeWhenUnused(candidate)
-                prepared = null
-                return
-            }
+            if (activeChapterId != previousChapterId || currentRevision != previousRevision) return
 
             sessionRecorder.pageVisible(null)
             flushCurrentProgress()
@@ -804,32 +801,30 @@ internal class OnlineReaderViewModel(
                         null
                     }
             }
-        } catch (error: CancellationException) {
-            throw error
         } catch (error: Exception) {
-            // Follow-up work belongs to the new window and cannot fail its old boundary.
-            if (committed) return
-            sessionRecorder.pageVisible(locationForOrNull(currentPage))
-            if (
-                direction == ChapterSwitchDirection.NEXT ||
-                    direction == ChapterSwitchDirection.PREVIOUS
-            ) {
-                val transitionDirection =
-                    if (direction == ChapterSwitchDirection.NEXT) {
-                        ReaderTransitionDirection.NEXT
-                    } else {
-                        ReaderTransitionDirection.PREVIOUS
-                    }
-                // The failed candidate is closed below. Retry must open a fresh volume.
-                adjacentLoads[transitionDirection] = AdjacentLoad.Failed
-                revealedAdjacentChapters -= transitionDirection
-                publishReaderWindow()
-            } else if (direction == ChapterSwitchDirection.MANUAL) {
-                readerMessage = error.message?.let { "无法切换章节：$it" } ?: "无法切换章节"
+            // A shared page request can be cancelled while the reader is still active.
+            if (!committed && currentCoroutineContext().isActive && !sessionRecorder.isEnded) {
+                sessionRecorder.pageVisible(locationForOrNull(currentPage))
+                if (direction == ChapterSwitchDirection.MANUAL) {
+                    readerMessage = error.message?.let { "无法切换章节：$it" } ?: "无法切换章节"
+                }
             }
+            if (error is CancellationException) throw error
         } finally {
-            if (!committed) prepared?.let(::closeVolumeWhenUnused)
+            if (!committed) prepared?.let(::discardChapterCandidate)
         }
+    }
+
+    private fun discardChapterCandidate(candidate: OnlineChapterVolume) {
+        if (candidate === volume) return
+        // Only retire the slot that still owns this volume. A retry may already own the direction.
+        val direction = adjacentLoads.keys.firstOrNull { preloadedChapter(it)?.volume === candidate }
+        if (direction != null) {
+            adjacentLoads[direction] = AdjacentLoad.Failed
+            revealedAdjacentChapters -= direction
+        }
+        closeVolumeWhenUnused(candidate)
+        if (direction != null && !sessionRecorder.isEnded) publishReaderWindow()
     }
 
     private suspend fun activePluginVersion(): String =
