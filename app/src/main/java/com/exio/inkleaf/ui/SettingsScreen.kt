@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -39,12 +40,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.exio.inkleaf.data.CacheLimit
+import com.exio.inkleaf.data.ReaderCache
 import com.exio.inkleaf.data.ThemeSettings
 import com.exio.inkleaf.update.AppUpdateCheckResult
 import com.exio.inkleaf.update.AppUpdateInstaller
@@ -72,13 +76,14 @@ fun SettingsScreen(
     val cacheMessage by viewModel.cacheMessage.collectAsStateWithLifecycle()
     val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var showCacheLimitSheet by remember { mutableStateOf(false) }
+    var showCacheLimitSheet by rememberSaveable { mutableStateOf(false) }
     var showClearOnlineCacheDialog by rememberSaveable { mutableStateOf(false) }
-    var showAboutSheet by remember { mutableStateOf(false) }
+    var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showFoldersSheet by rememberSaveable { mutableStateOf(false) }
     var inlineUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
     val lastPickedFolder by foldersViewModel.lastPickedFolder.collectAsStateWithLifecycle()
+    val folders by foldersViewModel.folders.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val transfer by viewModel.backupStatus.collectAsStateWithLifecycle()
     val backupMessage by viewModel.backupMessage.collectAsStateWithLifecycle()
@@ -113,15 +118,15 @@ fun SettingsScreen(
                         showDestination = false
                         chooseDestination.launch(archiveFolder)
                     },
-                    supportingContent = { Text("以 CBZ 文件保存，卸载后仍保留。可重新选择同一文件夹来恢复授权。") },
+                    supportingContent = { Text("卸载后保留 CBZ 文件。重选同一文件夹可恢复授权。") },
                 )
             }
         }
     }
     if (confirmMigration) {
         ConfirmDialog(
-            "迁移独立副本到「$destination」？",
-            "逐本复制并校验，成功后清理应用内的旧副本。自选文件夹中的旧文件会保留。已在目标位置的副本会跳过。图册和关联的原文件不受影响。",
+            "迁移已有独立副本？",
+            "迁入「$destination」，跳过已在该位置的副本。逐本复制并校验后，清理应用内的旧副本。保留自选文件夹中的旧文件、图册和关联的原文件。",
             "开始迁移",
             {
                 confirmMigration = false
@@ -144,7 +149,7 @@ fun SettingsScreen(
     restoreUri?.let { uri ->
         ConfirmDialog(
             "合并备份到本机？",
-            "仅恢复自己信任的备份。保留已有漫画与分组，合并书签和历史，采用较新的阅读进度。新恢复的副本先存入应用内，可在设置中迁移。关联目录需要重新授权。",
+            "仅恢复自己信任的备份。保留已有漫画与分组，合并书签和历史，采用较新的阅读进度。新恢复的副本先存入应用内，可在设置中迁移。关联的文件夹需要重新授权。",
             "合并恢复",
             {
                 restoreUri = null
@@ -169,7 +174,7 @@ fun SettingsScreen(
     backupMessage?.let { message ->
         AlertDialog(
             onDismissRequest = viewModel::dismissBackupMessage,
-            text = { Text(message) },
+            text = { Text(message, modifier = Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = {
                 TextButton(onClick = viewModel::dismissBackupMessage) { Text("知道了") }
             },
@@ -234,7 +239,10 @@ fun SettingsScreen(
     ) { innerPadding ->
         Column(
             modifier =
-                Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState())
+                Modifier.fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 16.dp)
         ) {
             SectionLabel("个性化")
             InkleafActionListItem(
@@ -263,33 +271,31 @@ fun SettingsScreen(
             InkleafActionListItem(
                 "迁移已有独立副本",
                 { confirmMigration = true },
-                supporting = "将其他位置的副本迁入「$destination」",
+                supporting = "迁入「$destination」",
             )
             InkleafActionListItem(
                 headline = "阅读缓存上限",
                 supporting =
-                    "已用 ${formatBytes(cacheUsage.totalBytes)} / " +
-                        "上限 ${formatBytes(cacheBudgetBytes)}\n" +
-                        "临时阅读缓存 ${formatBytes(cacheUsage.localCopiesBytes)} · " +
-                        "在线正文 ${formatBytes(cacheUsage.onlineBodyBytes)} · " +
-                        "缩略图 ${formatBytes(cacheUsage.thumbnailsBytes)}",
+                    if (cacheBudgetBytes == 0L) "正在计算上限…"
+                    else "已用 ${formatBytes(cacheUsage.totalBytes)} / ${formatBytes(cacheBudgetBytes)}",
                 onClick = { showCacheLimitSheet = true },
                 trailingContent = { ForwardIcon() },
             )
             InkleafActionListItem(
                 headline = "清除在线漫画缓存",
                 supporting =
-                    if (isClearingOnlineCache) {
-                        "正在清除在线正文和在线阅读缩略图"
-                    } else {
-                        "预计可释放 ${formatBytes(cacheUsage.reclaimableOnlineBytes)}"
+                    when {
+                        isClearingOnlineCache -> "正在清除…"
+                        cacheUsage.reclaimableOnlineBytes == 0L -> "暂无在线阅读缓存"
+                        else -> "预计可释放 ${formatBytes(cacheUsage.reclaimableOnlineBytes)}"
                     },
-                onClick = { if (!isClearingOnlineCache) showClearOnlineCacheDialog = true },
+                enabled = !isClearingOnlineCache && cacheUsage.reclaimableOnlineBytes > 0L,
+                onClick = { showClearOnlineCacheDialog = true },
             )
             SectionLabel("本地书库")
             InkleafActionListItem(
-                headline = "已关联的漫画文件夹",
-                supporting = "原地读取，解除关联会保留阅读记录",
+                headline = "漫画文件夹",
+                supporting = folders?.let { if (it.isEmpty()) "尚未关联" else "已关联 ${it.size} 个" },
                 onClick = { showFoldersSheet = true },
                 trailingContent = { ForwardIcon() },
             )
@@ -298,10 +304,10 @@ fun SettingsScreen(
             InkleafActionListItem(
                 "导出备份",
                 { exportBackup.launch("Inkleaf-${System.currentTimeMillis()}.zip") },
-                supporting = "书架与分组、所有独立副本、图册、阅读记录和已保存的页面。备份未加密，不包含关联的原文件或网站登录凭据。",
+                supporting = "含书架与分组、独立副本、图册、阅读记录和已保存的页面。备份未加密，不含关联的原文件或网站登录凭据。",
             )
             InkleafActionListItem(
-                "从文件恢复",
+                "从备份恢复",
                 { chooseBackup.launch(arrayOf("*/*")) },
                 supporting = "选择 Inkleaf 备份文件，与本机数据合并",
             )
@@ -309,7 +315,7 @@ fun SettingsScreen(
             SectionLabel("关于")
             InkleafActionListItem(
                 headline = "诊断报告",
-                supporting = "复制诊断信息、保存日志或查看历史错误",
+                supporting = "复制诊断信息、保存诊断包或查看历史错误",
                 onClick = { showDiagnostics = true },
                 trailingContent = { ForwardIcon() },
             )
@@ -317,17 +323,18 @@ fun SettingsScreen(
                 headline = "检查更新",
                 supporting =
                     when (updateState) {
-                        is AppUpdateState.Checking -> "正在检查..."
-                        is AppUpdateState.Downloading -> "正在下载更新..."
-                        is AppUpdateState.ReadyToInstall -> "正在启动安装..."
+                        is AppUpdateState.Checking -> "正在检查…"
+                        is AppUpdateState.Downloading -> "正在下载更新…"
+                        is AppUpdateState.ReadyToInstall -> "正在启动安装…"
                         is AppUpdateState.AwaitingInstallPermission -> "等待安装权限"
                         is AppUpdateState.UpdateAvailable -> "发现新版本"
                         is AppUpdateState.Error -> "检查失败，点击重试"
                         is AppUpdateState.UpToDate -> "已是最新版本"
                         is AppUpdateState.Idle ->
-                            inlineUpdateVersion?.let { "发现新版本 $it（点击更新）" }
-                                ?: "当前版本: ${appVersionName(context)}"
+                            inlineUpdateVersion?.let { "发现新版本 $it" }
+                                ?: "当前版本：${appVersionName(context)}"
                     },
+                enabled = updateState !is AppUpdateState.Checking,
                 onClick = { updateViewModel.checkForUpdate() },
             )
             InkleafActionListItem(
@@ -342,7 +349,7 @@ fun SettingsScreen(
     if (showClearOnlineCacheDialog) {
         ConfirmDialog(
             title = "清除在线漫画缓存？",
-            text = "这会删除在线正文页和在线阅读缩略图。不会影响本地漫画、收藏、书签、" + "历史、阅读进度或插件登录状态。",
+            text = "清除在线正文和在线缩略图，下次阅读时需重新加载。保留本地漫画及其缓存、已保存的页面、书签、阅读记录和登录状态。",
             confirmLabel = "清除",
             onConfirm = {
                 showClearOnlineCacheDialog = false
@@ -359,6 +366,7 @@ fun SettingsScreen(
         ) {
             CacheLimitSheetContent(
                 selected = cacheLimit,
+                usage = cacheUsage,
                 autoBudgetBytes = autoCacheBudgetBytes,
                 onSelect = { limit ->
                     viewModel.setCacheLimit(limit)
@@ -409,8 +417,8 @@ fun SettingsScreen(
                 onDismissRequest = { updateViewModel.dismissState() },
                 title = { Text("发现新版本") },
                 text = {
-                    Column {
-                        Text("版本: ${state.entry.version}")
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text("版本：${state.entry.version}")
                         state.entry.releaseNotes?.let { notes ->
                             Text(
                                 text = notes,
@@ -490,8 +498,8 @@ fun SettingsScreen(
 private fun themeSummary(settings: ThemeSettings): String {
     val source =
         when {
-            settings.useWallpaper && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "壁纸取色"
-            settings.useCustom -> "自定义色"
+            settings.useWallpaper && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "动态配色"
+            settings.useCustom && settings.customArgb != null -> "自定义色"
             else -> settings.seed.label
         }
     return "$source · ${settings.darkMode.label}"
@@ -503,9 +511,9 @@ private fun AboutSheetContent(
     onOpenGitHub: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    SheetColumn(modifier = modifier) {
+    SheetColumn(modifier = modifier, scrollable = true) {
         StandardSheetTitle("关于 Inkleaf")
-        InkleafInfoListItem(headline = "Inkleaf", supporting = "本地漫画阅读器")
+        InkleafInfoListItem(headline = "Inkleaf", supporting = "漫画阅读器")
         InkleafInfoListItem(headline = "版本", supporting = versionName)
         InkleafActionListItem(
             headline = "GitHub",
@@ -519,26 +527,49 @@ private fun AboutSheetContent(
 @Composable
 private fun CacheLimitSheetContent(
     selected: CacheLimit,
+    usage: ReaderCache.Usage,
     autoBudgetBytes: Long,
     onSelect: (CacheLimit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    SheetColumn(modifier = modifier, selectable = true) {
-        StandardSheetTitle("漫画缓存上限")
+    SheetColumn(modifier = modifier, scrollable = true, selectable = true) {
+        StandardSheetTitle("阅读缓存上限")
+        CacheUsageRow("本地临时副本", usage.localCopiesBytes)
+        CacheUsageRow("本地缩略图", usage.localThumbnailsBytes)
+        CacheUsageRow("在线正文", usage.onlineBodyBytes)
+        CacheUsageRow("在线缩略图", usage.onlineThumbnailsBytes)
         Text(
-            text = "超出上限自动清理最久未读的书，不影响原文件",
+            text = "超出上限时优先清理较早的缓存，保留原文件和独立副本。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         CacheLimit.entries.forEach { limit ->
             InkleafChoiceListItem(
-                headline = limit.label,
+                headline =
+                    if (limit == CacheLimit.AUTO && autoBudgetBytes > 0L) {
+                        "${limit.label} · ${formatBytes(autoBudgetBytes)}"
+                    } else limit.label,
                 selected = selected == limit,
                 onClick = { onSelect(limit) },
-                supportingContent = { Text(cacheLimitDescription(limit, autoBudgetBytes)) },
+                supportingContent = {
+                    Text(if (limit == CacheLimit.AUTO) "随设备剩余空间调整" else limit.description)
+                },
             )
         }
+    }
+}
+
+@Composable
+private fun CacheUsageRow(label: String, bytes: Long) {
+    Row(
+        modifier =
+            Modifier.fillMaxWidth()
+                .semantics(mergeDescendants = true) {}
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(formatBytes(bytes), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -546,9 +577,9 @@ private fun CacheLimitSheetContent(
 private fun SectionLabel(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelMedium,
+        style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = 16.dp, top = 24.dp, bottom = 4.dp).semantics { heading() },
     )
 }
 
@@ -574,14 +605,7 @@ private fun formatBytes(bytes: Long): String =
                 "%.1f GB".format(bytes / (1024f * 1024f * 1024f))
             }
         }
-    }
-
-private fun cacheLimitDescription(limit: CacheLimit, autoBudgetBytes: Long): String =
-    if (limit == CacheLimit.AUTO) {
-        "${limit.description}，当前约 ${formatBytes(autoBudgetBytes)}"
-    } else {
-        limit.description
-    }
+    }.replace(' ', '\u00A0')
 
 private const val GITHUB_URL = "https://github.com/nuttycc/inkleaf"
 

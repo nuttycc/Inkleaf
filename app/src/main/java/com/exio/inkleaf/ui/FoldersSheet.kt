@@ -16,7 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +38,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.exio.inkleaf.R
-import com.exio.inkleaf.data.db.FolderWithCount
 import com.exio.inkleaf.data.db.LibraryFolderType
 
 /** 目录列表区的三态：作为 Crossfade 的 key，列表内容增删不触发整区动画 */
@@ -60,7 +60,7 @@ fun FoldersSheetContent(
     modifier: Modifier = Modifier,
 ) {
     val folders by viewModel.folders.collectAsStateWithLifecycle()
-    var pendingDelete by remember { mutableStateOf<FolderWithCount?>(null) }
+    var pendingUnlinkId by rememberSaveable { mutableStateOf<Long?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     // 宿主 Scaffold 的 Snackbar 会被 sheet 的 window 压住，所以在 sheet 内部展示
@@ -79,7 +79,7 @@ fun FoldersSheetContent(
                     .animateContentSize()
                     .padding(bottom = 12.dp)
         ) {
-            StandardSheetTitle("漫画库目录")
+            StandardSheetTitle("漫画文件夹")
 
             val list = folders
             val phase =
@@ -93,7 +93,7 @@ fun FoldersSheetContent(
                 animationSpec = tween(200),
                 label = "foldersPhase",
                 // weight(fill = false)：列表短则按内容收缩，长则只占剩余高度
-                // 并自行滚动，保证底部"添加目录"永远可见、不被顶出 sheet
+                // 并自行滚动，保证底部关联操作可见
                 modifier = Modifier.weight(1f, fill = false),
             ) { current ->
                 when (current) {
@@ -101,7 +101,7 @@ fun FoldersSheetContent(
                     FoldersPhase.LOADING -> Box(modifier = Modifier.fillMaxWidth())
                     FoldersPhase.EMPTY ->
                         Text(
-                            text = "还没有库目录，添加一个漫画文件夹开始扫描",
+                            text = "尚未关联漫画文件夹",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -133,8 +133,8 @@ fun FoldersSheetContent(
                                             ) { count ->
                                                 val typeLabel =
                                                     when (item.folder.type) {
-                                                        LibraryFolderType.SERIES -> "PDF 章节目录"
-                                                        LibraryFolderType.LIBRARY -> "漫画库"
+                                                        LibraryFolderType.SERIES -> "PDF 章节"
+                                                        LibraryFolderType.LIBRARY -> "ZIP / CBZ"
                                                     }
                                                 Text("$typeLabel · $count 本漫画")
                                             }
@@ -148,8 +148,14 @@ fun FoldersSheetContent(
                                         }
                                     },
                                     trailingContent = {
-                                        IconButton(onClick = { pendingDelete = item }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "解除关联")
+                                        IconButton(
+                                            onClick = { pendingUnlinkId = item.folder.id },
+                                            enabled = !viewModel.isWorking,
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                contentDescription = "解除与「${item.folder.displayName}」的关联",
+                                            )
                                         }
                                     },
                                     colors =
@@ -165,7 +171,9 @@ fun FoldersSheetContent(
             }
 
             InkleafActionListItem(
-                headline = "添加目录",
+                headline = if (viewModel.isWorking) "正在更新文件夹…" else "关联文件夹",
+                supporting = "每个 ZIP 或 CBZ 文件作为一本漫画",
+                enabled = !viewModel.isWorking,
                 onClick = onAddFolder,
                 leadingContent = {
                     Icon(
@@ -183,18 +191,23 @@ fun FoldersSheetContent(
         )
     }
 
-    pendingDelete?.let { item ->
+    folders?.firstOrNull { it.folder.id == pendingUnlinkId }?.let { item ->
+        val recovery =
+            when {
+                item.comicCount == 0 -> ""
+                item.folder.type == LibraryFolderType.SERIES ->
+                    "恢复阅读时，在本地书库长按原漫画，选择“重新关联 PDF 文件夹”。"
+                else -> "要继续阅读这 ${item.comicCount} 本漫画，请重新关联同一文件夹。"
+            }
         ConfirmDialog(
-            title = "解除文件夹关联",
-            text =
-                "停止同步「${item.folder.displayName}」？关联的 ${item.comicCount} 本漫画需要重新授权才能阅读。\n\n" +
-                    "保留原文件、书架、进度和书签。重新关联同一文件夹可以恢复访问。",
+            title = "解除文件夹关联？",
+            text = "停止同步「${item.folder.displayName}」，保留原文件、书架、进度和书签。$recovery",
             confirmLabel = "解除关联",
             onConfirm = {
                 viewModel.removeFolder(item.folder)
-                pendingDelete = null
+                pendingUnlinkId = null
             },
-            onDismiss = { pendingDelete = null },
+            onDismiss = { pendingUnlinkId = null },
         )
     }
 }

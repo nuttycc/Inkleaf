@@ -12,6 +12,7 @@ import com.exio.inkleaf.data.ComicRepository
 import com.exio.inkleaf.data.ShelfSettingsRepository
 import com.exio.inkleaf.data.db.FolderWithCount
 import com.exio.inkleaf.data.db.LibraryFolderEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -39,20 +40,16 @@ class FoldersViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
         private set
 
+    var isWorking by mutableStateOf(false)
+        private set
+
     fun addFolder(uri: Uri) {
-        rememberLastPickedFolder(uri)
-        viewModelScope.launch {
-            try {
-                // 编排（插库 → 首扫 → 补封面）在 Repository，这里只映射消息；
-                // 添加成功不弹提示——列表里新行和计数本身就是反馈
-                when (val outcome = repo.addFolderAndSync(uri)) {
-                    AddFolderOutcome.Duplicate -> message = "该目录已在漫画库中"
-                    is AddFolderOutcome.Rejected -> message = outcome.message
-                    is AddFolderOutcome.Added -> Unit
-                }
-            } catch (e: SecurityException) {
-                // 树权限拿不到则扫描必然失败，必须明确告知
-                message = "无法获得该目录的持久访问权限"
+        updateFolders("文件夹同步未完成，请检查访问权限后重试") {
+            rememberLastPickedFolder(uri)
+            when (val outcome = repo.addFolderAndSync(uri)) {
+                AddFolderOutcome.Duplicate -> message = "该文件夹已关联"
+                is AddFolderOutcome.Rejected -> message = outcome.message
+                is AddFolderOutcome.Added -> Unit
             }
         }
     }
@@ -62,7 +59,23 @@ class FoldersViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeFolder(folder: LibraryFolderEntity) {
-        viewModelScope.launch { repo.removeFolder(folder) }
+        updateFolders("解除关联未完成，请检查文件夹列表后重试") { repo.removeFolder(folder) }
+    }
+
+    private fun updateFolders(failure: String, action: suspend () -> Unit) {
+        if (isWorking) return
+        isWorking = true
+        viewModelScope.launch {
+            try {
+                action()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                message = failure
+            } finally {
+                isWorking = false
+            }
+        }
     }
 
     fun consumeMessage() {
