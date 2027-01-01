@@ -248,7 +248,7 @@ private fun AccountFavoriteApplied(state: OnlineFavoriteSheetState, onRemove: ()
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(state.removeAction?.title ?: "移出账户收藏")
+                        Text(state.removeAction.title)
                     }
                 }
             }

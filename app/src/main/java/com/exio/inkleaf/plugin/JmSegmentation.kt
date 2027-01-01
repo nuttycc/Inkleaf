@@ -74,7 +74,7 @@ internal object JmSegmentation {
     }
 
     private fun lastDigestCharCode(value: String): Int {
-        val digest = md5.get()
+        val digest = checkNotNull(md5.get())
         digest.reset()
         val lastNibble = digest.digest(value.toByteArray(Charsets.UTF_8)).last().toInt() and 0x0f
         val lastHexChar = if (lastNibble < 10) '0' + lastNibble else 'a' + (lastNibble - 10)
