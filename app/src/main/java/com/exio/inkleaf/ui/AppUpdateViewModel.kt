@@ -1,8 +1,6 @@
 package com.exio.inkleaf.ui
 
 import android.app.Application
-import android.content.Intent
-import androidx.activity.result.ActivityResultLauncher
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.exio.inkleaf.InkleafApplication
@@ -49,14 +47,16 @@ class AppUpdateViewModel(app: Application) : AndroidViewModel(app) {
         update.check()
     }
 
-    fun downloadAndInstall(installPermissionLauncher: ActivityResultLauncher<Intent>) {
-        update.downloadAndInstall {
-            installPermissionLauncher.launch(AppUpdateInstaller.createPermissionIntent(application))
-        }
+    fun download() {
+        update.download()
     }
 
-    fun onInstallPermissionGranted() {
-        update.onInstallPermissionGranted()
+    fun install(ready: AppUpdateState.ReadyToInstall, requestPermission: () -> Unit) {
+        update.install(ready, requestPermission)
+    }
+
+    fun onInstallPermissionResult() {
+        update.onInstallPermissionResult()
     }
 
     fun retryInstall() {
@@ -71,5 +71,5 @@ class AppUpdateViewModel(app: Application) : AndroidViewModel(app) {
         update.consumeUpToDate()
     }
 
-    suspend fun checkOnStartup(): AppUpdateCheckResult = update.checkOnStartup()
+    suspend fun checkOnStartup(): AppUpdateCheckResult = update.checkManifest()
 }

@@ -41,11 +41,13 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.exio.inkleaf.data.CacheLimit
 import com.exio.inkleaf.data.ThemeSettings
 import com.exio.inkleaf.update.AppUpdateCheckResult
+import com.exio.inkleaf.update.AppUpdateInstaller
 import com.exio.inkleaf.update.AppUpdateState
 
 /** General settings. Theme editing lives on its own route with an explicit apply boundary. */
@@ -178,7 +180,7 @@ fun SettingsScreen(
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.StartActivityForResult()
         ) {
-            updateViewModel.onInstallPermissionGranted()
+            updateViewModel.onInstallPermissionResult()
         }
 
     LaunchedEffect(Unit) {
@@ -191,7 +193,7 @@ fun SettingsScreen(
 
     LaunchedEffect(updateState) {
         when (val state = updateState) {
-            is AppUpdateState.UpdateAvailable -> inlineUpdateVersion = state.version
+            is AppUpdateState.UpdateAvailable -> inlineUpdateVersion = state.entry.version
             is AppUpdateState.UpToDate -> inlineUpdateVersion = null
             else -> {}
         }
@@ -317,6 +319,7 @@ fun SettingsScreen(
                     when (updateState) {
                         is AppUpdateState.Checking -> "正在检查..."
                         is AppUpdateState.Downloading -> "正在下载更新..."
+                        is AppUpdateState.ReadyToInstall -> "正在启动安装..."
                         is AppUpdateState.AwaitingInstallPermission -> "等待安装权限"
                         is AppUpdateState.UpdateAvailable -> "发现新版本"
                         is AppUpdateState.Error -> "检查失败，点击重试"
@@ -407,10 +410,10 @@ fun SettingsScreen(
                 title = { Text("发现新版本") },
                 text = {
                     Column {
-                        Text("版本: ${state.version}")
-                        if (state.releaseNotes != null) {
+                        Text("版本: ${state.entry.version}")
+                        state.entry.releaseNotes?.let { notes ->
                             Text(
-                                text = state.releaseNotes,
+                                text = notes,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(top = 8.dp),
                             )
@@ -418,9 +421,7 @@ fun SettingsScreen(
                     }
                 },
                 confirmButton = {
-                    TextButton(
-                        onClick = { updateViewModel.downloadAndInstall(installPermissionLauncher) }
-                    ) {
+                    TextButton(onClick = updateViewModel::download) {
                         Text("下载更新")
                     }
                 },
@@ -441,6 +442,14 @@ fun SettingsScreen(
                 },
                 confirmButton = {},
             )
+        }
+        is AppUpdateState.ReadyToInstall -> {
+            LifecycleResumeEffect(state) {
+                updateViewModel.install(state) {
+                    installPermissionLauncher.launch(AppUpdateInstaller.createPermissionIntent(context))
+                }
+                onPauseOrDispose {}
+            }
         }
         is AppUpdateState.AwaitingInstallPermission -> {
             AlertDialog(

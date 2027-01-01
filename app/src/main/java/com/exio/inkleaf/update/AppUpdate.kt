@@ -1,6 +1,7 @@
 package com.exio.inkleaf.update
 
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,14 +15,14 @@ sealed interface AppUpdateState {
 
     data object Checking : AppUpdateState
 
-    data class UpdateAvailable(
-        val version: String,
-        val releaseNotes: String?,
-    ) : AppUpdateState
+    data class UpdateAvailable(val entry: AppUpdateEntry) : AppUpdateState
 
     data class Downloading(val progress: Float) : AppUpdateState
 
-    data object AwaitingInstallPermission : AppUpdateState
+    /** Only the resumed settings screen may hand this download to the system. */
+    class ReadyToInstall(internal val apk: File) : AppUpdateState
+
+    class AwaitingInstallPermission(internal val apk: File) : AppUpdateState
 
     data object UpToDate : AppUpdateState
 
@@ -46,9 +47,8 @@ internal interface AppUpdatePlatform {
  * Owns the app update flow: check against the remote manifest, download the APK, ask for install
  * permission when needed, and hand the APK to the system installer.
  *
- * A download re-checks the manifest first so a cached "new version" prompt cannot install an APK
- * that has since been superseded. Permission is requested through the caller-supplied callback and
- * remembered for [onInstallPermissionGranted].
+ * Re-check the offered release before downloading. The APK belongs to this attempt's install
+ * states; the permission launcher always belongs to the current settings screen.
  */
 internal class AppUpdate(
     private val scope: CoroutineScope,
@@ -57,47 +57,35 @@ internal class AppUpdate(
     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
-    private var downloadedApk: File? = null
-    private var pendingPermissionRequest: (() -> Unit)? = null
-
-    /** Checks the manifest unless a check is already running. */
     fun check(): Job? {
-        if (_state.value is AppUpdateState.Checking) return null
+        when (_state.value) {
+            AppUpdateState.Idle, AppUpdateState.UpToDate, is AppUpdateState.Error -> Unit
+            else -> return null
+        }
         _state.value = AppUpdateState.Checking
         return scope.launch {
-            when (val result = platform.check()) {
-                is AppUpdateCheckResult.UpToDate -> {
-                    _state.value = AppUpdateState.UpToDate
+            _state.value =
+                when (val result = checkManifest()) {
+                    AppUpdateCheckResult.UpToDate -> AppUpdateState.UpToDate
+                    is AppUpdateCheckResult.UpdateAvailable ->
+                        AppUpdateState.UpdateAvailable(result.entry)
+                    is AppUpdateCheckResult.Error -> AppUpdateState.Error(result.message)
                 }
-                is AppUpdateCheckResult.UpdateAvailable -> {
-                    _state.value =
-                        AppUpdateState.UpdateAvailable(
-                            version = result.entry.version,
-                            releaseNotes = result.entry.releaseNotes,
-                        )
-                }
-                is AppUpdateCheckResult.Error -> {
-                    _state.value = AppUpdateState.Error(result.message)
-                }
-            }
         }
     }
 
-    /**
-     * Re-checks the manifest, downloads the offered APK, then installs it. When install permission
-     * is missing, [requestInstallPermission] is invoked instead and the download is kept for
-     * [onInstallPermissionGranted].
-     */
-    fun downloadAndInstall(requestInstallPermission: () -> Unit): Job? {
-        val current = _state.value
-        if (current !is AppUpdateState.UpdateAvailable) return null
-
-        pendingPermissionRequest = requestInstallPermission
+    fun download(): Job? {
+        val offer = _state.value as? AppUpdateState.UpdateAvailable ?: return null
+        _state.value = AppUpdateState.Downloading(0f)
         return scope.launch {
-            _state.value = AppUpdateState.Downloading(0f)
-            val result = platform.check()
+            val result = checkManifest()
             if (result !is AppUpdateCheckResult.UpdateAvailable) {
-                _state.value = AppUpdateState.Error("更新信息已过期，请重新检查")
+                val message = (result as? AppUpdateCheckResult.Error)?.message ?: "更新信息已过期，请重新检查"
+                _state.value = AppUpdateState.Error(message)
+                return@launch
+            }
+            if (result.entry != offer.entry) {
+                _state.value = AppUpdateState.UpdateAvailable(result.entry)
                 return@launch
             }
 
@@ -113,8 +101,9 @@ internal class AppUpdate(
                             }
                         _state.value = AppUpdateState.Downloading(fraction)
                     }
-                downloadedApk = apk
-                triggerInstall(apk)
+                _state.value = AppUpdateState.ReadyToInstall(apk)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 _state.value =
                     AppUpdateState.Error("下载失败: ${error.message ?: "未知错误"}")
@@ -122,24 +111,43 @@ internal class AppUpdate(
         }
     }
 
-    fun onInstallPermissionGranted() {
-        val apk = downloadedApk
-        if (apk != null) {
-            triggerInstall(apk, requestPermission = false)
-        } else {
-            pendingPermissionRequest?.let { request -> downloadAndInstall(request) }
+    fun install(ready: AppUpdateState.ReadyToInstall, requestPermission: () -> Unit) {
+        if (_state.value !== ready) return
+        try {
+            if (platform.hasInstallPermission()) {
+                platform.startInstall(ready.apk)
+                _state.value = AppUpdateState.Idle
+            } else {
+                _state.value = AppUpdateState.AwaitingInstallPermission(ready.apk)
+                requestPermission()
+            }
+        } catch (_: Exception) {
+            _state.value = AppUpdateState.Error("无法启动安装，请检查安装权限后重试")
+        }
+    }
+
+    fun onInstallPermissionResult() {
+        if (_state.value !is AppUpdateState.AwaitingInstallPermission) return
+        // Denial leaves the dialog open. Only an explicit retry may launch settings again.
+        try {
+            if (platform.hasInstallPermission()) retryInstall()
+        } catch (_: Exception) {
+            _state.value = AppUpdateState.Error("无法检查安装权限，请稍后重试")
         }
     }
 
     fun retryInstall() {
-        if (_state.value !is AppUpdateState.AwaitingInstallPermission) return
-        downloadedApk?.let { triggerInstall(it) }
+        val waiting = _state.value as? AppUpdateState.AwaitingInstallPermission ?: return
+        _state.value = AppUpdateState.ReadyToInstall(waiting.apk)
     }
 
     fun dismissState() {
-        downloadedApk = null
-        pendingPermissionRequest = null
-        _state.value = AppUpdateState.Idle
+        when (_state.value) {
+            is AppUpdateState.UpdateAvailable,
+            is AppUpdateState.AwaitingInstallPermission,
+            is AppUpdateState.Error -> _state.value = AppUpdateState.Idle
+            else -> Unit
+        }
     }
 
     fun consumeUpToDate() {
@@ -148,16 +156,14 @@ internal class AppUpdate(
         }
     }
 
-    /** The settings screen's entry check: reports the result without touching [state]. */
-    suspend fun checkOnStartup(): AppUpdateCheckResult = platform.check()
-
-    private fun triggerInstall(apk: File, requestPermission: Boolean = true) {
-        if (!platform.hasInstallPermission()) {
-            _state.value = AppUpdateState.AwaitingInstallPermission
-            if (requestPermission) pendingPermissionRequest?.invoke()
-            return
+    /** Also used for the silent settings entry check, which must not open a dialog. */
+    suspend fun checkManifest(): AppUpdateCheckResult =
+        try {
+            platform.check()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            AppUpdateCheckResult.Error("无法检查更新，请稍后重试")
         }
-        platform.startInstall(apk)
-        _state.value = AppUpdateState.Idle
-    }
+
 }

@@ -41,12 +41,9 @@ object AppUpdateInstaller {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
                 data = Uri.parse("package:${context.packageName}")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
         } else {
-            Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
+            Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)
         }
     }
 }
