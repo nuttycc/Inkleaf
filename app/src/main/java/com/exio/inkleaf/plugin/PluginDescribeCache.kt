@@ -1,9 +1,11 @@
 package com.exio.inkleaf.plugin
 
+import com.exio.inkleaf.diagnostics.runBestEffort
 import com.exio.inkleaf.replaceFileAtomically
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -75,7 +77,9 @@ class PluginDescribeCache(
                 record.describe
             }
         } catch (_: Throwable) {
-            runCatching { file.delete() }
+            runBestEffort("Deleting unreadable plugin description") {
+                Files.deleteIfExists(file.toPath())
+            }
             null
         }
     }

@@ -4,10 +4,12 @@ import com.exio.inkleaf.data.OnlineChapterIdentity
 import com.exio.inkleaf.data.OnlineContentIdentity
 import com.exio.inkleaf.data.OnlinePageIdentity
 import com.exio.inkleaf.data.OnlinePageLocation
+import com.exio.inkleaf.diagnostics.runBestEffort
 import com.exio.inkleaf.replaceFileAtomically
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -383,7 +385,7 @@ class OnlineContentRepository(
                     .first { it.location.identity == location.identity }
             previousSnapshotPath
                 ?.takeIf { it != published.snapshot.relativePath }
-                ?.let { oldPath -> runCatching { resolveStoredSnapshot(oldPath).delete() } }
+                ?.let(::deleteObsoleteSnapshot)
             published
         }
 
@@ -411,7 +413,7 @@ class OnlineContentRepository(
             )
             // Metadata is removed first. A crash can leave an orphan file, but never a broken
             // favorite.
-            runCatching { resolveStoredSnapshot(removed.snapshot.relativePath).delete() }
+            deleteObsoleteSnapshot(removed.snapshot.relativePath)
             true
         }
 
@@ -678,6 +680,12 @@ class OnlineContentRepository(
             .relativize(canonicalSnapshot.toPath())
             .toString()
             .replace(File.separatorChar, '/')
+    }
+
+    private fun deleteObsoleteSnapshot(relativePath: String) {
+        runBestEffort("Deleting obsolete favorite snapshot") {
+            Files.deleteIfExists(resolveStoredSnapshot(relativePath).toPath())
+        }
     }
 
     private fun resolveStoredSnapshot(relativePath: String): File {

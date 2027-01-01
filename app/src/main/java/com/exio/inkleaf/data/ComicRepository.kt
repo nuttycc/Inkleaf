@@ -486,7 +486,7 @@ class ComicRepository(context: Context) {
 
     private fun releaseDocument(uri: Uri) {
         if (uri.scheme == "content")
-            runCatching {
+            tryArchiveCleanup {
                 appContext.contentResolver.releasePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
@@ -1124,7 +1124,7 @@ class ComicRepository(context: Context) {
             // Cancellation can arrive just after commit. Consult actual ownership before release.
             withContext(NonCancellable) {
                 if (acquired && folderDao.getByTreeUri(uri) == null) {
-                    runCatching {
+                    tryArchiveCleanup {
                         resolver.releasePersistableUriPermission(
                             treeUri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION,

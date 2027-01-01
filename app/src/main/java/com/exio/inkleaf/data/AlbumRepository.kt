@@ -12,6 +12,7 @@ import com.exio.inkleaf.data.db.BookSourceType
 import com.exio.inkleaf.data.db.ComicEntity
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -476,8 +477,9 @@ class AlbumRepository(context: Context) {
         oldPages
             .filter { it.relativePath !in retained }
             .forEach { page ->
-                runCatching {
-                    resolveAlbumPageFile(appContext.filesDir, page.relativePath).delete()
+                tryAlbumCleanup {
+                    val file = resolveAlbumPageFile(appContext.filesDir, page.relativePath)
+                    Files.deleteIfExists(file.toPath())
                 }
             }
     }

@@ -12,6 +12,7 @@ import com.exio.inkleaf.data.db.AppDatabase
 import com.exio.inkleaf.data.db.BookSourceType
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.LibraryExclusionEntity
+import com.exio.inkleaf.diagnostics.runBestEffort
 import java.io.File
 import java.io.InputStream
 import kotlinx.coroutines.CancellationException
@@ -46,15 +47,7 @@ internal fun File.discardStagedCopy() {
     deleteArchiveFile { delete() || !exists() }
 }
 
-internal inline fun tryArchiveCleanup(action: () -> Unit) {
-    try {
-        action()
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: Exception) {
-        Timber.w("Post-commit archive cleanup failed: %s", error.javaClass.simpleName)
-    }
-}
+internal inline fun tryArchiveCleanup(action: () -> Unit) = runBestEffort("Archive cleanup", action)
 
 /** The preference only selects the next destination. Existing books always use their own URI. */
 internal class ArchiveStorage(private val context: Context) {
@@ -129,7 +122,7 @@ internal class ArchiveStorage(private val context: Context) {
         val release =
             if (db.libraryFolderDao().getByTreeUri(root.toString()) == null) flags
             else Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        runCatching { resolver.releasePersistableUriPermission(root, release) }
+        tryArchiveCleanup { resolver.releasePersistableUriPermission(root, release) }
     }
 
     // The original document stays in a user-owned tree and may be visible to a library scan.
