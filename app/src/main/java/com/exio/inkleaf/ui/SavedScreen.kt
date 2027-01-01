@@ -155,6 +155,8 @@ fun SavedScreen(
     val onlineFavorites = savedViewModel.onlineFavorites
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(BOOKMARKS_TAB_INDEX) }
+    val localEmpty = if (selectedTab == BOOKMARKS_TAB_INDEX) bookmarks.isNullOrEmpty() else favorites.isNullOrEmpty()
+    val onlineFailure = if (selectedTab == BOOKMARKS_TAB_INDEX) "在线书签暂时无法读取" else "在线收藏暂时无法读取"
     var sourceChanged by remember { mutableStateOf<BookmarkResolution.SourceChanged?>(null) }
 
     LifecycleResumeEffect(savedViewModel) {
@@ -233,10 +235,35 @@ fun SavedScreen(
                         text = { Text("收藏") },
                     )
                 }
+                if (savedViewModel.onlineLoadFailed && !localEmpty) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = onlineFailure,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = savedViewModel::refreshOnlineRecords) { Text("重试") }
+                    }
+                }
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
+        if (savedViewModel.onlineLoadFailed && localEmpty) {
+            LibraryEmptyState(
+                icon = if (selectedTab == BOOKMARKS_TAB_INDEX) R.drawable.ic_bookmark_border else R.drawable.ic_favorite_border,
+                title = onlineFailure,
+                error = true,
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+            ) {
+                TextButton(onClick = savedViewModel::refreshOnlineRecords) { Text("重试") }
+            }
+            return@Scaffold
+        }
         when (selectedTab) {
             BOOKMARKS_TAB_INDEX ->
                 BookmarksContent(

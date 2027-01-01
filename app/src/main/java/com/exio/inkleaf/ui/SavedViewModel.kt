@@ -66,6 +66,9 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
     internal var onlineFavorites by mutableStateOf<List<OnlineSavedFavoriteUi>?>(null)
         private set
 
+    internal var onlineLoadFailed by mutableStateOf(false)
+        private set
+
     val bookmarks: StateFlow<List<BookmarkWithComic>?> =
         combine(
                 repositoryBookmarks,
@@ -160,6 +163,7 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshOnlineRecords() {
         onlineRefreshJob?.cancel()
+        onlineLoadFailed = false
         onlineRefreshJob = viewModelScope.launch {
             try {
                 val (bookmarks, favorites) =
@@ -235,11 +239,13 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                onlineBookmarks = emptyList()
-                onlineFavorites = emptyList()
-                eventChannel.send(
-                    SavedEvent.Message(error.message?.let { "加载在线保存记录失败：$it" } ?: "加载在线保存记录失败")
-                )
+                // 失败不等于零条；不能把上次会话的在线记录当作仍然有效。
+                onlineBookmarks = null
+                onlineFavorites = null
+                onlineLoadFailed = true
+                error.message?.takeIf(String::isNotBlank)?.let {
+                    eventChannel.send(SavedEvent.Message("加载在线保存记录失败：$it"))
+                }
             }
         }
     }
