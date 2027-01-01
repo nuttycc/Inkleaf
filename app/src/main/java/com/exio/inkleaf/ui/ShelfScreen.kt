@@ -169,11 +169,13 @@ fun ShelfScreen(
     val autoCheck by viewModel.autoCheck.collectAsStateWithLifecycle()
     val checking by viewModel.checking.collectAsStateWithLifecycle()
     var library by rememberSaveable { mutableStateOf(false) }
-    var section by rememberSaveable(library) { mutableStateOf(ShelfSection.ALL) }
-    var requestedFolderId by rememberSaveable(library) { mutableStateOf<Long?>(null) }
+    var shelfSection by rememberSaveable { mutableStateOf(ShelfSection.ALL) }
+    var librarySection by rememberSaveable { mutableStateOf(ShelfSection.ALL) }
+    val section = if (library) librarySection else shelfSection
+    var requestedFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
     val selectedFolder = requestedFolderId?.let { id -> folders?.find { it.folder.id == id }?.folder }
-    val folderId = selectedFolder?.id
-    val restoringFolder = requestedFolderId != null && folders == null
+    val folderId = if (library) selectedFolder?.id else null
+    val restoringFolder = library && requestedFolderId != null && folders == null
     // Settings can unlink a folder while this screen is on the back stack.
     if (requestedFolderId != null && folders != null && selectedFolder == null) {
         LaunchedEffect(requestedFolderId) { requestedFolderId = null }
@@ -182,8 +184,23 @@ fun ShelfScreen(
     var searching by rememberSaveable(library) { mutableStateOf(false) }
     val shelfGrid = rememberLazyGridState()
     val libraryGrid = rememberLazyGridState()
-    val grid = if (searching) rememberLazyGridState() else if (library) libraryGrid else shelfGrid
-    var showLibraryOptions by remember { mutableStateOf(false) }
+    val shelfChips = rememberScrollState()
+    val libraryChips = rememberScrollState()
+    val baseGrid = if (library) libraryGrid else shelfGrid
+    val grid = if (searching) rememberLazyGridState() else baseGrid
+    var showLibraryOptions by rememberSaveable { mutableStateOf(false) }
+    fun selectSection(value: ShelfSection) {
+        if (library) librarySection = value else shelfSection = value
+        grid.requestScrollToItem(0)
+        if (searching && value != section) baseGrid.requestScrollToItem(0)
+    }
+    fun selectFolder(id: Long?) {
+        requestedFolderId = id
+        librarySection = ShelfSection.ALL
+        libraryGrid.requestScrollToItem(0)
+        if (searching) grid.requestScrollToItem(0)
+        showLibraryOptions = false
+    }
     var replaceId by rememberSaveable { mutableStateOf<Long?>(null) }
     var restoreCopy by rememberSaveable { mutableStateOf(false) }
     var reconnectId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -229,9 +246,9 @@ fun ShelfScreen(
     }
     var pendingGroupAssignment by remember { mutableStateOf<ComicEntity?>(null) }
     var pendingGroupDelete by remember { mutableStateOf<GroupWithCount?>(null) }
-    var pendingGroupRename by remember { mutableStateOf<GroupWithCount?>(null) }
-    var showCreateGroupDialog by remember { mutableStateOf(false) }
-    var showGroupSheet by remember { mutableStateOf(false) }
+    var renameGroupId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showCreateGroupDialog by rememberSaveable { mutableStateOf(false) }
+    var showGroupSheet by rememberSaveable { mutableStateOf(false) }
     var showLayoutSheet by remember { mutableStateOf(false) }
     var pendingSaveAlbumId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingSaveAlbumTitle by rememberSaveable { mutableStateOf<String?>(null) }
@@ -266,8 +283,7 @@ fun ShelfScreen(
             uri ->
             if (uri != null) {
                 library = true
-                requestedFolderId = null
-                section = ShelfSection.ALL
+                selectFolder(null)
                 viewModel.addFolder(uri)
             }
         }
@@ -280,8 +296,7 @@ fun ShelfScreen(
             if (uri != null) {
                 if (comicId == null) {
                     library = true
-                    requestedFolderId = null
-                    section = ShelfSection.ALL
+                    selectFolder(null)
                 }
                 viewModel.addSeriesFolder(uri, comicId)
             }
@@ -408,17 +423,25 @@ fun ShelfScreen(
                         if (!library) {
                             TextButton(onClick = { library = true }) { Text("本地书库") }
                         } else if (folderId != null) {
-                            TextButton(onClick = { viewModel.shelveFolder(folderId) }) {
+                            TextButton(
+                                onClick = { viewModel.shelveFolder(folderId) },
+                                enabled = entries.orEmpty().any {
+                                    it is ShelfEntry.Local && !it.onShelf && !it.comic.isMissing
+                                },
+                            ) {
                                 Text("整夹加入书架")
                             }
-                        } else if (section == ShelfSection.OWNED) {
-                            TextButton(onClick = { exportTree.launch(null) }) { Text("导出全部副本和图册") }
+                        } else if (section == ShelfSection.OWNED && !entries.isNullOrEmpty()) {
+                            TextButton(
+                                onClick = { exportTree.launch(null) },
+                                modifier = Modifier.semantics { contentDescription = "导出全部副本和图册" },
+                            ) { Text("导出全部") }
                         }
                     }
                 }
                 if (!all.isNullOrEmpty() || hasProgress || section != ShelfSection.ALL) {
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState())
+                        Modifier.horizontalScroll(if (library) libraryChips else shelfChips)
                             .padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -441,10 +464,7 @@ fun ShelfScreen(
                             ShelfFilterChip(
                                 label = name.label,
                                 selected = section == name,
-                                onClick = {
-                                    section = name
-                                    grid.requestScrollToItem(0)
-                                },
+                                onClick = { selectSection(name) },
                             )
                         }
                     }
@@ -493,16 +513,16 @@ fun ShelfScreen(
                                 ShelfNoMatches("当前范围内没有匹配的漫画", "退出搜索", ::back)
                             } else if (section != ShelfSection.ALL) {
                                 ShelfNoMatches("「${section.label}」中没有漫画", "查看全部") {
-                                    section = ShelfSection.ALL
+                                    selectSection(ShelfSection.ALL)
                                 }
                             } else if (folderId != null) {
                                 ShelfNoMatches("这个文件夹里还没有漫画", "查看全部文件夹") {
-                                    requestedFolderId = null
+                                    selectFolder(null)
                                 }
                             } else if (library) {
                                 Button(onClick = { showAddSheet = true }) { Text("添加漫画") }
                             } else if (hasProgress) {
-                                Button(onClick = { section = ShelfSection.RESUME }) { Text("继续阅读") }
+                                Button(onClick = { selectSection(ShelfSection.RESUME) }) { Text("继续阅读") }
                             } else if (filter.isDefault && !shelfState?.library.isNullOrEmpty()) {
                                 Button(onClick = { library = true }) { Text("从本地书库挑选漫画") }
                             } else
@@ -630,22 +650,14 @@ fun ShelfScreen(
                 )
                 InkleafChoiceListItem(
                     "全部文件夹",
-                    folderId == null,
-                    {
-                        requestedFolderId = null
-                        section = ShelfSection.ALL
-                        showLibraryOptions = false
-                    },
+                    requestedFolderId == null,
+                    { selectFolder(null) },
                 )
                 folders.orEmpty().forEach { item ->
                     InkleafChoiceListItem(
                         "${item.folder.displayName} · ${item.comicCount} 本",
                         folderId == item.folder.id,
-                        {
-                            requestedFolderId = item.folder.id
-                            section = ShelfSection.ALL
-                            showLibraryOptions = false
-                        },
+                        { selectFolder(item.folder.id) },
                     )
                 }
                 InkleafActionListItem(
@@ -655,6 +667,7 @@ fun ShelfScreen(
                         exportTree.launch(null)
                     },
                     supporting = "选择长期保存的文件夹，逐本导出为 CBZ",
+                    enabled = shelfState?.library?.any { it.comic.appOwned } == true,
                 )
             }
         }
@@ -679,7 +692,7 @@ fun ShelfScreen(
                 onUngroupedToggle = viewModel::toggleUngrouped,
                 onGroupToggle = viewModel::toggleGroup,
                 onCreate = { showCreateGroupDialog = true },
-                onRename = { pendingGroupRename = it },
+                onRename = { renameGroupId = it.group.id },
                 onDelete = { pendingGroupDelete = it },
             )
         }
@@ -865,7 +878,8 @@ fun ShelfScreen(
         )
     }
 
-    pendingGroupRename?.let { item ->
+    val pendingRename = renameGroupId?.let { id -> groups?.find { it.group.id == id } }
+    pendingRename?.let { item ->
         GroupNameDialog(
             title = "重命名分组",
             initialName = item.group.name,
@@ -876,10 +890,10 @@ fun ShelfScreen(
                     .filter { it.group.id != item.group.id }
                     .map { it.group.name }
                     .toSet(),
-            onDismiss = { pendingGroupRename = null },
+            onDismiss = { renameGroupId = null },
             onConfirm = {
                 viewModel.renameGroup(item.group.id, it)
-                pendingGroupRename = null
+                renameGroupId = null
             },
         )
     }
@@ -963,7 +977,8 @@ private fun ShelfFilterSheetContent(
     onDelete: (GroupWithCount) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showGroupManagement by remember { mutableStateOf(false) }
+    var showGroupManagement by rememberSaveable { mutableStateOf(false) }
+    val filterScroll = rememberScrollState()
     // 后注册的返回回调先执行：管理页先回到筛选，再交给抽屉自身的返回处理
     BackHandler(enabled = showGroupManagement) { showGroupManagement = false }
 
@@ -979,9 +994,13 @@ private fun ShelfFilterSheetContent(
         return
     }
 
-    SheetColumn(modifier = modifier, scrollable = true) {
+    SheetColumn(modifier = modifier, scrollable = true, scrollState = filterScroll) {
         StandardSheetTitle("筛选书架")
-        InkleafActionListItem(if (checking) "正在检查更新…" else "检查在线漫画更新", onCheck)
+        InkleafActionListItem(
+            if (checking) "正在检查更新…" else "检查在线漫画更新",
+            onCheck,
+            enabled = !checking,
+        )
         InkleafInfoListItem(
             "自动检查更新",
             supporting = "打开应用时检查，间隔至少 6 小时",
@@ -1055,7 +1074,11 @@ private fun NestedSheetTitle(title: String, backLabel: String, onBack: () -> Uni
         IconButton(onClick = onBack) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backLabel)
         }
-        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(start = 4.dp),
+        )
     }
 }
 
@@ -1070,29 +1093,24 @@ private fun GroupManagementSheetContent(
 ) {
     SheetColumn(modifier = modifier, scrollable = false) {
         NestedSheetTitle("管理分组", "返回筛选", onBack)
-        if (groups.isEmpty()) {
-            Text(
-                text = "还没有自定义分组。新建一个，把本地和在线漫画归到一起。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            )
-        } else {
-            Text(
-                text = "${groups.size} 个分组 · 点行尾 ⋮ 重命名或删除",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-            )
-            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
-                lazyItems(groups, key = { it.group.id }) { item ->
-                    GroupManagementRow(
-                        item = item,
-                        onRename = { onRename(item) },
-                        onDelete = { onDelete(item) },
-                        modifier = Modifier.animateItem(),
+        LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+            if (groups.isEmpty()) {
+                item {
+                    Text(
+                        text = "还没有自定义分组",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }
+            }
+            lazyItems(groups, key = { it.group.id }) { item ->
+                GroupManagementRow(
+                    item = item,
+                    onRename = { onRename(item) },
+                    onDelete = { onDelete(item) },
+                    modifier = Modifier.animateItem(),
+                )
             }
         }
         InkleafActionListItem(
@@ -1406,7 +1424,7 @@ private fun GroupNameDialog(
     initialName: String = "",
     existingNames: Set<String> = emptySet(),
 ) {
-    var name by remember(initialName) { mutableStateOf(initialName) }
+    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
     val trimmedName = name.trim()
     val error =
         when {
