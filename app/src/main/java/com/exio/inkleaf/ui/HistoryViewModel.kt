@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -74,9 +75,8 @@ internal sealed interface OnlineHistoryLoadState {
 }
 
 internal data class HistoryTimelineState(
+    val filter: HistorySourceFilter,
     val items: List<HistoryListItem>,
-    val localCount: Int,
-    val onlineCount: Int,
     val onlineState: OnlineHistoryLoadState,
 )
 
@@ -98,9 +98,9 @@ data class HistorySessionUi(
 )
 
 sealed interface HistoryEvent {
-    data class SessionDeleted(val snapshot: ReadingSessionEntity) : HistoryEvent
+    data class SessionDeleted(val snapshot: ReadingSessionEntity, val generation: Long) : HistoryEvent
 
-    data class OnlineSessionDeleted(val snapshot: OnlineReadingSessionRecord) : HistoryEvent
+    data class OnlineSessionDeleted(val snapshot: OnlineReadingSessionRecord, val generation: Long) : HistoryEvent
 
     data class Message(val text: String) : HistoryEvent
 
@@ -136,9 +136,14 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 
     private var resolveGeneration = 0L
     private var resolveJob: Job? = null
-    val selectedSource: StateFlow<HistorySourceFilter> = sourceFilter
-
-    val events = eventChannel.receiveAsFlow()
+    // 清空时界面会取消正在显示的撤销；尚未被界面接收的旧事件也要失效。
+    val events = eventChannel.receiveAsFlow().filter { event ->
+        when (event) {
+            is HistoryEvent.SessionDeleted -> event.generation == clearGeneration
+            is HistoryEvent.OnlineSessionDeleted -> event.generation == clearGeneration
+            else -> true
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -176,6 +181,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                         .atZone(ZoneId.systemDefault())
                         .toLocalDate()
                 HistoryTimelineState(
+                    filter = filter,
                     items =
                         buildHistoryTimeline(
                             local,
@@ -184,8 +190,6 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                             today,
                             Locale.getDefault(),
                         ),
-                    localCount = local.size,
-                    onlineCount = onlineState.sessions.size,
                     onlineState = onlineState,
                 )
             }
@@ -193,9 +197,8 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                 viewModelScope,
                 SharingStarted.WhileSubscribed(5_000),
                 HistoryTimelineState(
+                    filter = HistorySourceFilter.ALL,
                     items = emptyList(),
-                    localCount = 0,
-                    onlineCount = 0,
                     onlineState = OnlineHistoryLoadState.Loading(),
                 ),
             )
@@ -306,7 +309,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val snapshot = sessionRepo.deletePermanent(sessionId)
                 if (snapshot != null && generation == clearGeneration) {
-                    eventChannel.send(HistoryEvent.SessionDeleted(snapshot))
+                    eventChannel.send(HistoryEvent.SessionDeleted(snapshot, generation))
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -341,12 +344,11 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     )
                 }
-                onlineMutationGeneration += 1
                 updateOnlineHistorySnapshot { sessions ->
                     sessions.filterNot { it.key == session.key }
                 }
                 if (generation == clearGeneration) {
-                    eventChannel.send(HistoryEvent.OnlineSessionDeleted(session.stored))
+                    eventChannel.send(HistoryEvent.OnlineSessionDeleted(session.stored, generation))
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -394,7 +396,6 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
         }
         try {
             withContext(Dispatchers.IO) { onlineRepository.clearReadingSessions() }
-            onlineMutationGeneration += 1
             updateOnlineHistorySnapshot { emptyList() }
         } catch (error: CancellationException) {
             throw error
@@ -437,6 +438,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
     private fun updateOnlineHistorySnapshot(
         transform: (List<OnlineHistorySessionUi>) -> List<OnlineHistorySessionUi>
     ) {
+        onlineMutationGeneration += 1
         val current = onlineHistory.value
         val sessions = transform(current.sessions)
         onlineHistory.value =
@@ -445,6 +447,8 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                 is OnlineHistoryLoadState.Ready -> current.copy(sessions = sessions)
                 is OnlineHistoryLoadState.Failed -> current.copy(sessions = sessions)
             }
+        // 写入通知可能比 IO 返回更早触发读取。该读取已经失效，必须有下一次读取结束加载。
+        if (current is OnlineHistoryLoadState.Loading) retryOnlineHistory()
     }
 }
 

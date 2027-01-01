@@ -72,7 +72,7 @@ fun HistoryScreen(
     viewModel: HistoryViewModel = viewModel(),
 ) {
     val timelineState by viewModel.timeline.collectAsStateWithLifecycle()
-    val selectedSource by viewModel.selectedSource.collectAsStateWithLifecycle()
+    val selectedSource = timelineState.filter
     val snackbarHostState = remember { SnackbarHostState() }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     val clearInProgress = viewModel.clearingHistory
@@ -161,8 +161,6 @@ fun HistoryScreen(
                 HistoryEmpty(
                     modifier = Modifier.fillMaxSize().padding(innerPadding),
                     selectedSource = selectedSource,
-                    localCount = timelineState.localCount,
-                    onlineCount = timelineState.onlineCount,
                     onlineState = timelineState.onlineState,
                     onRetryOnline = viewModel::retryOnlineHistory,
                     onShowAll = { viewModel.selectSource(HistorySourceFilter.ALL) },
@@ -482,8 +480,6 @@ private fun HistorySessionRow(
 private fun HistoryEmpty(
     modifier: Modifier = Modifier,
     selectedSource: HistorySourceFilter,
-    localCount: Int,
-    onlineCount: Int,
     onlineState: OnlineHistoryLoadState,
     onRetryOnline: () -> Unit,
     onShowAll: () -> Unit,
@@ -493,11 +489,11 @@ private fun HistoryEmpty(
     val title =
         when {
             onlineFailed -> "在线历史暂时无法读取"
-            selectedSource == HistorySourceFilter.LOCAL && onlineCount > 0 -> "没有本地阅读历史"
-            selectedSource == HistorySourceFilter.ONLINE && localCount > 0 -> "没有在线阅读历史"
+            selectedSource == HistorySourceFilter.LOCAL -> "没有本地阅读历史"
+            selectedSource == HistorySourceFilter.ONLINE -> "没有在线阅读历史"
             else -> "还没有阅读历史"
         }
-    val filtered = selectedSource != HistorySourceFilter.ALL && (localCount > 0 || onlineCount > 0)
+    val filtered = selectedSource != HistorySourceFilter.ALL
     LibraryEmptyState(
         icon = R.drawable.ic_history,
         title = title,

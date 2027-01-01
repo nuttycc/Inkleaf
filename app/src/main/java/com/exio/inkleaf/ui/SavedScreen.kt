@@ -159,7 +159,7 @@ fun SavedScreen(
     var selectedTab by rememberSaveable { mutableIntStateOf(BOOKMARKS_TAB_INDEX) }
     val bookmarkList = rememberLazyListState()
     val favoritesGrid = rememberLazyGridState()
-    val localEmpty = if (selectedTab == BOOKMARKS_TAB_INDEX) bookmarks.isNullOrEmpty() else favorites.isNullOrEmpty()
+    val localItems = if (selectedTab == BOOKMARKS_TAB_INDEX) bookmarks else favorites
     val onlineFailure = if (selectedTab == BOOKMARKS_TAB_INDEX) "在线书签暂时无法读取" else "在线收藏暂时无法读取"
     var sourceChanged by remember { mutableStateOf<BookmarkResolution.SourceChanged?>(null) }
 
@@ -237,7 +237,7 @@ fun SavedScreen(
                         text = { Text("收藏") },
                     )
                 }
-                if (savedViewModel.onlineLoadFailed && !localEmpty) {
+                if (savedViewModel.onlineLoadFailed && !localItems.isNullOrEmpty()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -255,7 +255,7 @@ fun SavedScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
-        if (savedViewModel.onlineLoadFailed && localEmpty) {
+        if (savedViewModel.onlineLoadFailed && localItems?.isEmpty() == true) {
             LibraryEmptyState(
                 icon = if (selectedTab == BOOKMARKS_TAB_INDEX) R.drawable.ic_bookmark_border else R.drawable.ic_favorite_border,
                 title = onlineFailure,

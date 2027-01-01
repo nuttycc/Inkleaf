@@ -18,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -149,6 +150,7 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (error: Exception) {
                     BookmarkResolution.Unavailable(error.message ?: "无法打开这个书签")
                 }
+            ensureActive()
             onResolved(resolution)
         }
     }
