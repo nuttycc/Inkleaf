@@ -178,10 +178,9 @@ internal class SourceInstallCoordinator(
     }
 }
 
-// 安装包可能已写入，但整个设备的 WebView 都无法启动漫画源。换下载地址不会解决问题。
 private fun Throwable.sourceFailureReason(): String =
     if (this is PluginRuntimeUnavailableException) {
-        "WebView 不兼容，无法激活漫画源。请更新 Android System WebView，重启 Inkleaf 后重试。"
+        "无法启动漫画源运行环境，激活失败。请重启 Inkleaf 后重试。"
     } else {
         message?.takeIf(String::isNotBlank) ?: "未知错误"
     }

@@ -147,8 +147,7 @@ dependencies {
     implementation(libs.okhttp.dnsoverhttps)
     implementation(libs.timber)
 
-    // The plugin runtime is feature-gated at startup and fails closed when the WebView lacks it.
-    implementation(libs.androidx.javascriptengine)
+    // Loaded only by the isolated plugin service.
     implementation(libs.kitejs.quickjs)
 
     implementation(libs.coil.compose)
