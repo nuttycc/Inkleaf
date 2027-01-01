@@ -79,6 +79,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -130,24 +131,22 @@ fun AlbumEditorScreen(
         hostState = snackbarHostState,
         onConsumed = viewModel::consumeMessage,
     )
-    val canLeave = !state.isSaving && !state.isImporting
-    val canSave =
-        !state.isLoading &&
-            state.loadError == null &&
-            !state.isImporting &&
-            !state.isSaving &&
-            state.hasUnsavedChanges &&
-            state.title.isNotBlank() &&
-            state.pages.isNotEmpty()
+    if (state.phase == AlbumEditorPhase.Finished) {
+        // A save can finish after rotation or while an external preview covers this route.
+        LifecycleResumeEffect(viewModel) {
+            onBack()
+            onPauseOrDispose {}
+        }
+    }
     val discardAndBack = {
         if (state.hasUnsavedChanges) {
             showDiscardDialog = true
         } else {
-            viewModel.discard(onBack)
+            viewModel.discard()
         }
     }
     val handleBack = {
-        if (canLeave) discardAndBack() else viewModel.notifyBusy()
+        if (state.canLeave) discardAndBack() else viewModel.notifyBusy()
     }
     val removePageWithUndo: (AlbumPageDraft, Int) -> Unit = { page, index ->
         val previousCoverPageId = state.coverPageId
@@ -167,11 +166,10 @@ fun AlbumEditorScreen(
     }
     BackHandler(onBack = handleBack)
 
-    LaunchedEffect(comicId, state.isLoading, state.loadError, state.pages.isEmpty()) {
+    LaunchedEffect(comicId, state.phase, state.pages.isEmpty()) {
         if (
             comicId == null &&
-                !state.isLoading &&
-                state.loadError == null &&
+                state.canEditPages &&
                 state.pages.isEmpty() &&
                 !hasPromptedForInitialImport
         ) {
@@ -187,11 +185,11 @@ fun AlbumEditorScreen(
         contentWindowInsets = WindowInsets(0),
         topBar = {
             MediumFlexibleTopAppBar(
-                title = { Text(if (state.isPersisted) "编辑图册" else "创建图册") },
+                title = { Text(if (comicId != null) "编辑图册" else "创建图册") },
                 navigationIcon = {
                     IconButton(
                         onClick = discardAndBack,
-                        enabled = canLeave,
+                        enabled = state.canLeave,
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
@@ -206,10 +204,10 @@ fun AlbumEditorScreen(
                 },
                 actions = {
                     TextButton(
-                        onClick = { viewModel.save(onBack) },
-                        enabled = canSave,
+                        onClick = viewModel::save,
+                        enabled = state.canSave,
                     ) {
-                        if (state.isSaving) {
+                        if (state.phase == AlbumEditorPhase.Saving) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
@@ -233,7 +231,7 @@ fun AlbumEditorScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (!state.isLoading && state.loadError == null && state.pages.isNotEmpty()) {
+            if (state.pages.isNotEmpty()) {
                 Surface(tonalElevation = 3.dp) {
                     Box(
                         modifier =
@@ -244,7 +242,7 @@ fun AlbumEditorScreen(
                     ) {
                         Button(
                             onClick = { showAddSheet = true },
-                            enabled = !state.isImporting && !state.isSaving,
+                            enabled = state.canEditPages,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = null)
@@ -256,8 +254,8 @@ fun AlbumEditorScreen(
             }
         },
     ) { innerPadding ->
-        when {
-            state.isLoading ->
+        when (val phase = state.phase) {
+            AlbumEditorPhase.Loading ->
                 Box(
                     modifier = Modifier.fillMaxSize().padding(innerPadding),
                     contentAlignment = Alignment.Center,
@@ -265,7 +263,7 @@ fun AlbumEditorScreen(
                     CircularProgressIndicator()
                 }
 
-            state.loadError != null ->
+            is AlbumEditorPhase.LoadFailed ->
                 Box(
                     modifier = Modifier.fillMaxSize().padding(innerPadding).padding(32.dp),
                     contentAlignment = Alignment.Center,
@@ -276,7 +274,7 @@ fun AlbumEditorScreen(
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
-                            text = state.loadError.orEmpty(),
+                            text = phase.message,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
@@ -284,7 +282,7 @@ fun AlbumEditorScreen(
                         Button(onClick = viewModel::retryLoad) {
                             Text("重试")
                         }
-                        TextButton(onClick = onBack) {
+                        TextButton(onClick = viewModel::discard) {
                             Text("返回书架")
                         }
                     }
@@ -370,7 +368,7 @@ fun AlbumEditorScreen(
                 TextButton(
                     onClick = {
                         showDiscardDialog = false
-                        viewModel.discard(onBack)
+                        viewModel.discard()
                     }
                 ) {
                     Text("放弃修改")
@@ -418,11 +416,11 @@ private fun AlbumEditorContent(
             supporting = if (state.title.isBlank()) "请输入图册标题" else null,
             isError = state.title.isBlank(),
             singleLine = true,
-            enabled = !state.isSaving,
+            enabled = state.canEditTitle,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         )
 
-        if (state.isImporting) {
+        if (state.phase == AlbumEditorPhase.Importing) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
@@ -461,7 +459,7 @@ private fun AlbumEditorContent(
                     )
                     Button(
                         onClick = onAdd,
-                        enabled = !state.isImporting && !state.isSaving,
+                        enabled = state.canEditPages,
                     ) {
                         Text("添加图片")
                     }
@@ -486,7 +484,7 @@ private fun AlbumEditorContent(
                     items = state.pages,
                     key = { _, page -> page.id },
                 ) { index, page ->
-                    val pageActionsEnabled = !state.isSaving && !state.isImporting && !isReordering
+                    val pageActionsEnabled = state.canEditPages && !isReordering
                     ReorderableItem(
                         state = reorderableState,
                         key = page.id,
@@ -528,7 +526,7 @@ private fun AlbumEditorContent(
                             enabled = pageActionsEnabled,
                             modifier =
                                 Modifier.longPressDraggableHandle(
-                                    enabled = !state.isSaving && !state.isImporting,
+                                    enabled = state.canEditPages,
                                     onDragStarted = {
                                         isReordering = true
                                         hapticFeedback.performHapticFeedback(

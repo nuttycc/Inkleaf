@@ -300,11 +300,6 @@ class AlbumRepository(context: Context) {
         }
     }
 
-    fun discardSessionNow(sessionId: String) {
-        requireSessionId(sessionId)
-        sessionDirectory(sessionId).deleteRecursively()
-    }
-
     /** Removes abandoned staging data and reconciles restored/missing album files. */
     suspend fun cleanupOnColdStart() = albumFileMutex.withLock {
         withContext(Dispatchers.IO) {

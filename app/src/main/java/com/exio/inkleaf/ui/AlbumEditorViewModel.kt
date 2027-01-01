@@ -4,6 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.exio.inkleaf.InkleafApplication
+import com.exio.inkleaf.data.AlbumImportResult
 import com.exio.inkleaf.data.AlbumPageDraft
 import com.exio.inkleaf.data.AlbumRepository
 import com.exio.inkleaf.data.ShelfSettingsRepository
@@ -15,6 +17,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+sealed interface AlbumEditorPhase {
+    data object Loading : AlbumEditorPhase
+    data class LoadFailed(val message: String) : AlbumEditorPhase
+    data object Editing : AlbumEditorPhase
+    data object Importing : AlbumEditorPhase
+    data object Saving : AlbumEditorPhase
+    data object Discarding : AlbumEditorPhase
+    data object Finished : AlbumEditorPhase
+}
+
 data class AlbumEditorUiState(
     val title: String = "新建图册",
     val pages: List<AlbumPageDraft> = emptyList(),
@@ -22,14 +34,17 @@ data class AlbumEditorUiState(
     val initialTitle: String = "新建图册",
     val initialPageIds: List<String> = emptyList(),
     val initialCoverPageId: String? = null,
-    val isPersisted: Boolean = false,
-    val isLoading: Boolean = false,
-    val isImporting: Boolean = false,
-    val isSaving: Boolean = false,
-    val loadError: String? = null,
+    val phase: AlbumEditorPhase = AlbumEditorPhase.Editing,
     val failedNames: List<String> = emptyList(),
     val message: String? = null,
 ) {
+    val canEditPages: Boolean get() = phase == AlbumEditorPhase.Editing
+    val canEditTitle: Boolean get() = canEditPages || phase == AlbumEditorPhase.Importing
+    val canLeave: Boolean
+        get() = canEditPages || phase == AlbumEditorPhase.Loading || phase is AlbumEditorPhase.LoadFailed
+    val canSave: Boolean
+        get() = canEditPages && title.isNotBlank() && pages.isNotEmpty() && hasUnsavedChanges
+
     val hasUnsavedChanges: Boolean
         get() =
             title != initialTitle ||
@@ -39,26 +54,17 @@ data class AlbumEditorUiState(
 
 class AlbumEditorViewModel(
     app: Application,
-    comicId: Long?,
+    private val comicId: Long?,
 ) : AndroidViewModel(app) {
     private val repository = AlbumRepository(app)
     private val settingsRepo = ShelfSettingsRepository(app)
     private val sessionId = repository.newSessionId()
-    private var currentComicId: Long? = comicId
 
     val lastPickedFolder: StateFlow<String?> =
         settingsRepo.lastPickedFolder.stateIn(viewModelScope, SharingStarted.Lazily, null)
 
-    private val _state =
-        MutableStateFlow(
-            AlbumEditorUiState(
-                isLoading = comicId != null,
-                isPersisted = comicId != null,
-            )
-        )
+    private val _state = MutableStateFlow(AlbumEditorUiState())
     val state: StateFlow<AlbumEditorUiState> = _state.asStateFlow()
-
-    private var sessionFinalized = false
 
     init {
         if (comicId != null) {
@@ -67,41 +73,37 @@ class AlbumEditorViewModel(
     }
 
     fun retryLoad() {
-        currentComicId?.let(::loadAlbum)
+        if (_state.value.phase is AlbumEditorPhase.LoadFailed) comicId?.let(::loadAlbum)
     }
 
     fun updateTitle(value: String) {
+        if (!_state.value.canEditTitle) return
         _state.value = _state.value.copy(title = value)
     }
 
     fun importUris(uris: List<Uri>) {
-        if (uris.isEmpty() || _state.value.isImporting || _state.value.isSaving) return
-        viewModelScope.launch {
-            _state.value = _state.value.copy(isImporting = true)
-            runCatchingPreservingCancellation { repository.stageUris(sessionId, uris) }
-                .onSuccess(::appendImportResult)
-                .onFailure { error ->
-                    _state.value =
-                        _state.value.copy(
-                            isImporting = false,
-                            message = error.userMessage("导入图片失败"),
-                        )
-                }
-        }
+        if (uris.isEmpty()) return
+        importPages("导入图片失败") { repository.stageUris(sessionId, uris) }
     }
 
     fun importFolder(treeUri: Uri) {
-        if (_state.value.isImporting || _state.value.isSaving) return
-        _state.value = _state.value.copy(isImporting = true)
-        rememberLastPickedFolder(treeUri)
+        importPages("读取文件夹失败") {
+            rememberLastPickedFolder(treeUri)
+            repository.stageFolder(sessionId, treeUri)
+        }
+    }
+
+    private fun importPages(failure: String, stage: suspend () -> AlbumImportResult) {
+        if (!_state.value.canEditPages) return
+        _state.value = _state.value.copy(phase = AlbumEditorPhase.Importing)
         viewModelScope.launch {
-            runCatchingPreservingCancellation { repository.stageFolder(sessionId, treeUri) }
+            runCatchingPreservingCancellation { stage() }
                 .onSuccess(::appendImportResult)
                 .onFailure { error ->
                     _state.value =
                         _state.value.copy(
-                            isImporting = false,
-                            message = error.userMessage("读取文件夹失败"),
+                            phase = AlbumEditorPhase.Editing,
+                            message = error.userMessage(failure),
                         )
                 }
         }
@@ -112,7 +114,7 @@ class AlbumEditorViewModel(
     }
 
     fun movePage(movingPageId: String, targetPageId: String) {
-        if (movingPageId == targetPageId || _state.value.isSaving) return
+        if (movingPageId == targetPageId || !_state.value.canEditPages) return
         val pages = _state.value.pages.toMutableList()
         val fromIndex = pages.indexOfFirst { it.id == movingPageId }
         val targetIndex = pages.indexOfFirst { it.id == targetPageId }
@@ -124,7 +126,7 @@ class AlbumEditorViewModel(
     }
 
     fun removePage(pageId: String) {
-        if (_state.value.isSaving) return
+        if (!_state.value.canEditPages) return
         val oldState = _state.value
         val remainingPages = oldState.pages.filterNot { it.id == pageId }
         val coverPageId =
@@ -142,7 +144,9 @@ class AlbumEditorViewModel(
 
     fun restorePage(page: AlbumPageDraft, index: Int, previousCoverPageId: String?) {
         val current = _state.value
-        if (current.isSaving || current.pages.any { it.id == page.id }) return
+        // Undo can still arrive while another batch of images is being staged.
+        if (current.phase != AlbumEditorPhase.Importing && !current.canEditPages) return
+        if (current.pages.any { it.id == page.id }) return
         val pages =
             current.pages.toMutableList().apply {
                 add(index.coerceIn(0, size), page)
@@ -158,72 +162,57 @@ class AlbumEditorViewModel(
     }
 
     fun setCover(pageId: String) {
-        if (_state.value.pages.any { it.id == pageId }) {
+        if (_state.value.canEditPages && _state.value.pages.any { it.id == pageId }) {
             _state.value = _state.value.copy(coverPageId = pageId)
         }
     }
 
-    fun save(onSaved: () -> Unit) {
+    fun save() {
         val current = _state.value
-        if (current.isSaving || current.isImporting) return
-        if (current.title.isBlank()) {
-            _state.value = current.copy(message = "请输入图册标题")
-            return
-        }
-        if (current.pages.isEmpty()) {
-            _state.value = current.copy(message = "请先添加图片")
-            return
-        }
-
+        if (!current.canSave) return
+        _state.value = current.copy(phase = AlbumEditorPhase.Saving)
         viewModelScope.launch {
-            _state.value = _state.value.copy(isSaving = true)
             runCatchingPreservingCancellation {
-                    val savedId =
-                        repository.saveAlbum(
-                            comicId = currentComicId,
-                            title = current.title.trim(),
-                            orderedPages = current.pages,
-                            coverPageId = current.coverPageId,
-                        )
-                    savedId to repository.loadAlbum(savedId)
+                    repository.saveAlbum(
+                        comicId = comicId,
+                        title = current.title.trim(),
+                        orderedPages = current.pages,
+                        coverPageId = current.coverPageId,
+                    )
                 }
-                .onSuccess { (savedId, snapshot) ->
-                    currentComicId = savedId
-                    val savedCoverPageId =
-                        snapshot.comic.coverPageId ?: snapshot.pages.firstOrNull()?.id
-                    _state.value =
-                        _state.value.copy(
-                            title = snapshot.comic.title,
-                            pages = snapshot.pages,
-                            coverPageId = savedCoverPageId,
-                            initialTitle = snapshot.comic.title,
-                            initialPageIds = snapshot.pages.map { it.id },
-                            initialCoverPageId = savedCoverPageId,
-                            isPersisted = true,
-                            isSaving = false,
-                        )
-                    onSaved()
+                .onSuccess {
+                    // The commit is final. A second read cannot make this a retryable draft.
+                    _state.value = _state.value.copy(phase = AlbumEditorPhase.Finished)
                 }
                 .onFailure { error ->
                     _state.value =
                         _state.value.copy(
-                            isSaving = false,
+                            phase = AlbumEditorPhase.Editing,
                             message = error.userMessage("保存图册失败"),
                         )
                 }
         }
     }
 
-    fun discard(onDiscarded: () -> Unit) {
-        if (_state.value.isSaving) return
+    fun discard() {
+        if (!_state.value.canLeave) return
+        if (!_state.value.canEditPages) {
+            // Loading and load failure have no staged files to discard.
+            _state.value = _state.value.copy(phase = AlbumEditorPhase.Finished)
+            return
+        }
+        _state.value = _state.value.copy(phase = AlbumEditorPhase.Discarding)
         viewModelScope.launch {
             runCatchingPreservingCancellation { repository.discardSession(sessionId) }
                 .onSuccess {
-                    sessionFinalized = true
-                    onDiscarded()
+                    _state.value = _state.value.copy(phase = AlbumEditorPhase.Finished)
                 }
                 .onFailure { error ->
-                    _state.value = _state.value.copy(message = error.userMessage("清理临时图片失败，请重试"))
+                    _state.value =
+                        _state.value.copy(
+                            phase = AlbumEditorPhase.Editing,
+                            message = error.userMessage("清理临时图片失败，请重试"),
+                        )
                 }
         }
     }
@@ -235,9 +224,10 @@ class AlbumEditorViewModel(
     fun notifyBusy() {
         val current = _state.value
         val message =
-            when {
-                current.isSaving -> "正在保存图册，请稍候"
-                current.isImporting -> "正在导入图片，请稍候"
+            when (current.phase) {
+                AlbumEditorPhase.Saving -> "正在保存图册，请稍候"
+                AlbumEditorPhase.Importing -> "正在导入图片，请稍候"
+                AlbumEditorPhase.Discarding -> "正在清理临时图片，请稍候"
                 else -> return
             }
         _state.value = current.copy(message = message)
@@ -250,13 +240,13 @@ class AlbumEditorViewModel(
     private fun loadAlbum(comicId: Long) {
         _state.value =
             _state.value.copy(
-                isLoading = true,
-                loadError = null,
+                phase = AlbumEditorPhase.Loading,
                 message = null,
             )
         viewModelScope.launch {
             runCatchingPreservingCancellation { repository.loadAlbum(comicId) }
                 .onSuccess { snapshot ->
+                    if (_state.value.phase != AlbumEditorPhase.Loading) return@onSuccess
                     _state.value =
                         _state.value.copy(
                             title = snapshot.comic.title,
@@ -267,22 +257,20 @@ class AlbumEditorViewModel(
                             initialPageIds = snapshot.pages.map { it.id },
                             initialCoverPageId =
                                 snapshot.comic.coverPageId ?: snapshot.pages.firstOrNull()?.id,
-                            isPersisted = true,
-                            isLoading = false,
-                            loadError = null,
+                            phase = AlbumEditorPhase.Editing,
                         )
                 }
                 .onFailure { error ->
+                    if (_state.value.phase != AlbumEditorPhase.Loading) return@onFailure
                     _state.value =
                         _state.value.copy(
-                            isLoading = false,
-                            loadError = error.userMessage("无法打开图册"),
+                            phase = AlbumEditorPhase.LoadFailed(error.userMessage("无法打开图册")),
                         )
                 }
         }
     }
 
-    private fun appendImportResult(result: com.exio.inkleaf.data.AlbumImportResult) {
+    private fun appendImportResult(result: AlbumImportResult) {
         val current = _state.value
         val pages = current.pages + result.pages
         val coverPageId = current.coverPageId ?: pages.firstOrNull()?.id
@@ -290,7 +278,7 @@ class AlbumEditorViewModel(
             current.copy(
                 pages = pages,
                 coverPageId = coverPageId,
-                isImporting = false,
+                phase = AlbumEditorPhase.Editing,
                 failedNames = (current.failedNames + result.failedNames).distinct(),
                 message =
                     when {
@@ -305,8 +293,9 @@ class AlbumEditorViewModel(
     }
 
     override fun onCleared() {
-        if (!sessionFinalized) {
-            runCatching { repository.discardSessionNow(sessionId) }
+        // Wait for any in-flight file operation and clean up removed pages off the main thread.
+        getApplication<InkleafApplication>().applicationScope.launch {
+            runCatchingPreservingCancellation { repository.discardSession(sessionId) }
         }
     }
 }
