@@ -265,7 +265,6 @@ fun ReaderScreen(
         },
         onErrorAction =
             if (isPreview) null else { onDone -> viewModel.removeFromShelf(onDone) },
-        errorBackLabel = if (isPreview) "返回" else "返回书架",
         errorActionLabel = if (isPreview) null else "从书架移除",
         modifier = modifier,
     )
@@ -283,7 +282,6 @@ internal fun SharedReaderScreen(
     onErrorRetry: (() -> Unit)? = null,
     errorRetryLabel: String? = null,
     onErrorAction: ((() -> Unit) -> Unit)? = null,
-    errorBackLabel: String = "返回",
     errorActionLabel: String? = null,
 ) {
     var showControls by remember { mutableStateOf(false) }
@@ -332,7 +330,6 @@ internal fun SharedReaderScreen(
                     backgroundColor = stagePalette.background,
                     contentColor = stagePalette.content,
                     onBack = exitReader,
-                    backLabel = errorBackLabel,
                     onRetry = onErrorRetry,
                     retryLabel = errorRetryLabel,
                     onAction =

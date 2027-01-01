@@ -103,7 +103,7 @@ internal fun ReaderSettingsPanelContent(
             }
         }
 
-        ReaderSettingsSectionLabel("Stage 背景")
+        ReaderSettingsSectionLabel("阅读背景")
         ReaderStageBackground.entries.forEach { background ->
             InkleafChoiceListItem(
                 headline =
@@ -146,7 +146,7 @@ internal fun ReaderSettingsPanelContent(
             }
         }
 
-        ReaderSettingsSectionLabel("页码字体颜色")
+        ReaderSettingsSectionLabel("页码颜色")
         ReaderPageStatusColor.entries.forEach { color ->
             InkleafChoiceListItem(
                 headline =
@@ -159,7 +159,7 @@ internal fun ReaderSettingsPanelContent(
                 onClick = { onPageStatusColorChanged(color) },
                 supportingContent =
                     if (color == ReaderPageStatusColor.AUTO) {
-                        { Text("根据 Stage 背景自动保持对比度") }
+                        { Text("跟随阅读背景") }
                     } else {
                         null
                     },

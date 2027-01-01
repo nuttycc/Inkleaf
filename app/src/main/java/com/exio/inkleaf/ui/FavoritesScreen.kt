@@ -130,7 +130,7 @@ private fun EmptyFavorites(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "阅读时在菜单里选择「收藏当前页图片」。",
+            text = "阅读时轻点页面中央，选择「工具」→「收藏图片」。",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

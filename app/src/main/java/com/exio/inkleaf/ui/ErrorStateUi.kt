@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -88,7 +91,6 @@ internal fun ReaderErrorContent(
     backgroundColor: Color,
     contentColor: Color,
     onBack: () -> Unit,
-    backLabel: String,
     modifier: Modifier = Modifier,
     onRetry: (() -> Unit)? = null,
     retryLabel: String? = null,
@@ -96,7 +98,10 @@ internal fun ReaderErrorContent(
     actionLabel: String? = null,
 ) {
     Column(
-        modifier = modifier.padding(horizontal = 40.dp),
+        modifier =
+            modifier.wrapContentHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
     ) {
@@ -146,7 +151,7 @@ internal fun ReaderErrorContent(
             onClick = onBack,
             colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
         ) {
-            Text(backLabel)
+            Text("返回")
         }
         CopyErrorButton(error, contentColor)
     }

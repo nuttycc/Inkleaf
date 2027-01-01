@@ -88,7 +88,6 @@ fun OnlineReaderScreen(
         },
         onErrorRetry = viewModel::reload,
         errorRetryLabel = "重试",
-        errorBackLabel = "返回漫画",
         modifier = modifier,
     )
 }

@@ -710,7 +710,7 @@ private fun EmptyBookmarks(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "阅读时点顶栏书签图标，即可添加当前页书签。",
+            text = "阅读时轻点页面中央，选择「书签」→「标记当前页」。",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
