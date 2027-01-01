@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,7 +75,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -182,6 +183,9 @@ fun ShelfScreen(
     }
     var query by rememberSaveable(library) { mutableStateOf("") }
     var searching by rememberSaveable(library) { mutableStateOf(false) }
+    val shelfGrid = rememberLazyGridState()
+    val libraryGrid = rememberLazyGridState()
+    val grid = if (searching) rememberLazyGridState() else if (library) libraryGrid else shelfGrid
     var showLibraryOptions by remember { mutableStateOf(false) }
     var replaceId by rememberSaveable { mutableStateOf<Long?>(null) }
     var restoreCopy by rememberSaveable { mutableStateOf(false) }
@@ -343,54 +347,49 @@ fun ShelfScreen(
         modifier = modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0),
         topBar = {
-            // Top-level destinations use a single-row TopAppBar so title and actions stay
-            // on one baseline. Group filter is a pinned second row (same idea as Saved tabs).
             Column {
-                TopAppBar(
-                    title = { Text(if (library) "本地书库" else "书架", maxLines = 1) },
-                    navigationIcon = {
-                        if (library || searching)
-                            IconButton(onClick = ::back) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
-                            }
-                    },
-                    actions = {
-                        IconButton(onClick = { if (searching) back() else searching = true }) {
-                            Icon(Icons.Filled.Search, "搜索漫画")
-                        }
-                        // 添加是"必须但低频"的功能：顶栏小图标拿最低调的常驻位，
-                        // 空书架时的主推入口是空状态里的按钮（渐进式显著度）。
-                        // 点开走底部 sheet——与排版抽屉、目录管理同一套视觉语言
-                        IconButton(onClick = { showAddSheet = true }) {
-                            Icon(Icons.Filled.Add, contentDescription = "添加漫画")
-                        }
-                        // core 图标集没有 Tune，用自建的矢量资源（res/drawable/ic_tune.xml）
-                        IconButton(onClick = { showLayoutSheet = true }) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_tune),
-                                contentDescription = "书架排版",
-                            )
-                        }
-                        // 刷新已自动化：App 回到前台时由 ShelfViewModel 监听
-                        // 进程生命周期自动扫描（ProcessLifecycleOwner）
-                        // 目录管理已收进设置页（设置 → 漫画库目录）
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Filled.Settings, contentDescription = "设置")
-                        }
-                    },
-                    colors =
-                        TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            scrolledContainerColor = MaterialTheme.colorScheme.background,
-                        ),
-                )
-                if (searching)
-                    InkleafNameField(
-                        query,
-                        { query = it },
-                        "搜索标题",
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                if (searching) {
+                    ComicSearchTopBar(
+                        query = query,
+                        placeholder = if (library) "搜索本地书库" else "搜索书架",
+                        onQueryChange = {
+                            query = it
+                            grid.requestScrollToItem(0)
+                        },
+                        onExit = ::back,
                     )
+                } else {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                if (library) "本地书库" else "书架",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        navigationIcon = {
+                            if (library) {
+                                IconButton(onClick = ::back) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回书架")
+                                }
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = { searching = true }) {
+                                Icon(Icons.Filled.Search, "搜索漫画")
+                            }
+                            IconButton(onClick = { showAddSheet = true }) {
+                                Icon(Icons.Filled.Add, contentDescription = "添加漫画")
+                            }
+                            IconButton(onClick = { showLayoutSheet = true }) {
+                                Icon(painterResource(R.drawable.ic_tune), contentDescription = "书架排版")
+                            }
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(Icons.Filled.Settings, contentDescription = "设置")
+                            }
+                        },
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(end = 8.dp),
@@ -398,6 +397,7 @@ fun ShelfScreen(
                     ShelfFilterBar(
                         label =
                             when {
+                                !library && filter.isDefault -> "来源与分组"
                                 !library -> shelfFilterTitle(filter, groups)
                                 restoringFolder -> "正在加载文件夹…"
                                 else -> selectedFolder?.displayName ?: "全部文件夹"
@@ -407,13 +407,17 @@ fun ShelfScreen(
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    if (!library) TextButton(onClick = { library = true }) { Text("本地书库") }
-                    else if (folderId != null)
-                        TextButton(onClick = { viewModel.shelveFolder(folderId) }) {
-                            Text("整夹加入书架")
+                    if (!searching) {
+                        if (!library) {
+                            TextButton(onClick = { library = true }) { Text("本地书库") }
+                        } else if (folderId != null) {
+                            TextButton(onClick = { viewModel.shelveFolder(folderId) }) {
+                                Text("整夹加入书架")
+                            }
+                        } else if (section == ShelfSection.OWNED) {
+                            TextButton(onClick = { exportTree.launch(null) }) { Text("导出全部副本") }
                         }
-                    else if (section == ShelfSection.OWNED)
-                        TextButton(onClick = { exportTree.launch(null) }) { Text("导出全部副本") }
+                    }
                 }
                 if (!all.isNullOrEmpty() || hasProgress || section != ShelfSection.ALL) {
                     Row(
@@ -437,10 +441,13 @@ fun ShelfScreen(
                                         add(ShelfSection.UPDATES)
                                 }
                         options.forEach { name ->
-                            FilterChip(
+                            ShelfFilterChip(
+                                label = name.label,
                                 selected = section == name,
-                                onClick = { section = name },
-                                label = { Text(name.label) },
+                                onClick = {
+                                    section = name
+                                    grid.requestScrollToItem(0)
+                                },
                             )
                         }
                     }
@@ -485,14 +492,16 @@ fun ShelfScreen(
                             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                             contentAlignment = Alignment.Center,
                         ) {
-                            // Filtered list can be empty for two reasons: brand-new library, or
-                            // the active group filter matches nothing. Copy and CTAs differ.
-                            if (
-                                query.isNotBlank() ||
-                                    section != ShelfSection.ALL ||
-                                    folderId != null
-                            ) {
-                                Text("没有符合条件的漫画")
+                            if (query.isNotBlank()) {
+                                ShelfNoMatches("当前范围内没有匹配的漫画", "退出搜索", ::back)
+                            } else if (section != ShelfSection.ALL) {
+                                ShelfNoMatches("「${section.label}」中没有漫画", "查看全部") {
+                                    section = ShelfSection.ALL
+                                }
+                            } else if (folderId != null) {
+                                ShelfNoMatches("这个文件夹里还没有漫画", "查看全部文件夹") {
+                                    requestedFolderId = null
+                                }
                             } else if (library) {
                                 Button(onClick = { showAddSheet = true }) { Text("添加漫画") }
                             } else if (hasProgress) {
@@ -502,7 +511,7 @@ fun ShelfScreen(
                             } else
                                 ShelfEmptyState(
                                     filter = filter,
-                                    filterLabel = shelfFilterTitle(filter, groups),
+                                    onChangeFilter = { showGroupSheet = true },
                                     onAddContent = { showAddSheet = true },
                                     modifier = Modifier.padding(32.dp),
                                 )
@@ -510,6 +519,7 @@ fun ShelfScreen(
 
                     ShelfPhase.CONTENT ->
                         LazyVerticalGrid(
+                            state = grid,
                             // 固定列数或按最小宽度自适应，由排版设置驱动
                             columns =
                                 layout.columns.fixedCount?.let { GridCells.Fixed(it) }
@@ -1018,18 +1028,18 @@ private fun ShelfFilterSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                GroupFilterChip(
+                ShelfFilterChip(
                     label = "全部分组",
                     selected = selected.group == ShelfGroupFilter.All,
                     onClick = onAllGroups,
                 )
-                GroupFilterChip(
+                ShelfFilterChip(
                     label = "未分组",
                     selected = selected.group == ShelfGroupFilter.Ungrouped,
                     onClick = onUngroupedToggle,
                 )
                 groups.orEmpty().forEach { item ->
-                    GroupFilterChip(
+                    ShelfFilterChip(
                         label = item.group.name,
                         selected = (selected.group as? ShelfGroupFilter.Group)?.id == item.group.id,
                         onClick = { onGroupToggle(item.group.id) },
@@ -1156,7 +1166,7 @@ private fun GroupManagementRow(
 }
 
 @Composable
-private fun GroupFilterChip(
+private fun ShelfFilterChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1436,9 +1446,21 @@ private fun GroupNameDialog(
  * filtered-empty only explains how to switch filters — imports stay on the top bar.
  */
 @Composable
+private fun ShelfNoMatches(title: String, action: String, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier.padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        TextButton(onClick = onClick) { Text(action) }
+    }
+}
+
+@Composable
 private fun ShelfEmptyState(
     filter: ShelfFilter,
-    filterLabel: String,
+    onChangeFilter: () -> Unit,
     onAddContent: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1480,12 +1502,7 @@ private fun ShelfEmptyState(
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "点上方「$filterLabel」可切换筛选。",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
+            TextButton(onClick = onChangeFilter) { Text("调整筛选") }
         }
     }
 }
@@ -1496,10 +1513,8 @@ private fun ShelfFilterBar(label: String, onClick: () -> Unit, modifier: Modifie
     Row(
         modifier =
             modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
+                .heightIn(min = 48.dp)
                 .clickable(onClick = onClick)
-                .semantics { contentDescription = "筛选书架，$label" }
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1509,7 +1524,7 @@ private fun ShelfFilterBar(label: String, onClick: () -> Unit, modifier: Modifie
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f, fill = false),
         )
         Icon(
             Icons.Filled.ArrowDropDown,

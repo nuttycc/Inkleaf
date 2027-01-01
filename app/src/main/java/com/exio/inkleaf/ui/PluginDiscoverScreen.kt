@@ -32,8 +32,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Warning
@@ -61,8 +59,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -75,21 +71,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -384,8 +374,9 @@ fun PluginDiscoverScreen(
             // 滚多远都留在原地，换分类不必先滚回顶部
             Column {
                 if (mode == DiscoverViewModel.Mode.SEARCH) {
-                    DiscoverSearchTopBar(
+                    ComicSearchTopBar(
                         query = query,
+                        placeholder = "搜索漫画",
                         onQueryChange = viewModel::updateQuery,
                         onSearch = { viewModel.performSearch() },
                         onExit = { viewModel.exitSearch() },
@@ -393,6 +384,7 @@ fun PluginDiscoverScreen(
                 } else {
                     DiscoverBrowseTopBar(
                         sources = sources,
+                        hasPlugins = activeHealthyPlugins.isNotEmpty(),
                         currentPluginId = selectedFeed?.pluginId,
                         onSelectSource = { pluginId -> viewModel.selectSource(pluginId) },
                         onSearch = { viewModel.enterSearch() },
@@ -568,6 +560,7 @@ private const val COVER_ASPECT = 0.72f
 @Composable
 private fun DiscoverBrowseTopBar(
     sources: List<DiscoverViewModel.Feed>,
+    hasPlugins: Boolean,
     currentPluginId: String?,
     onSelectSource: (String) -> Unit,
     onSearch: () -> Unit,
@@ -594,6 +587,7 @@ private fun DiscoverBrowseTopBar(
                     ) {
                         Text(
                             text = currentName,
+                            modifier = Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.titleLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -630,18 +624,17 @@ private fun DiscoverBrowseTopBar(
             }
         },
         actions = {
-            if (sources.isNotEmpty()) TextButton(onClick = onOpenAccounts) { Text("账号") }
-            IconButton(onClick = onSearch) {
-                Icon(
-                    painter =
-                        painterResource(
-                            MaterialSymbolsOutlinedR.drawable.materialsymbols_ic_search_outlined
-                        ),
-                    contentDescription = "搜索漫画",
-                )
-            }
-            IconButton(onClick = onOpenLayout) {
-                Icon(painter = painterResource(R.drawable.ic_tune), contentDescription = "发现页排版")
+            if (hasPlugins) {
+                TextButton(onClick = onOpenAccounts) { Text("账号") }
+                IconButton(onClick = onSearch) {
+                    Icon(
+                        painterResource(MaterialSymbolsOutlinedR.drawable.materialsymbols_ic_search_outlined),
+                        contentDescription = "搜索漫画",
+                    )
+                }
+                IconButton(onClick = onOpenLayout) {
+                    Icon(painterResource(R.drawable.ic_tune), contentDescription = "发现页排版")
+                }
             }
             IconButton(onClick = onOpenSources) {
                 Icon(
@@ -651,78 +644,6 @@ private fun DiscoverBrowseTopBar(
                         ),
                     contentDescription = "漫画源管理",
                 )
-            }
-        },
-    )
-}
-
-/** 搜索态顶栏：标题位原地变成输入框，返回箭头退出搜索。 */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DiscoverSearchTopBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onSearch: () -> Unit,
-    onExit: () -> Unit,
-) {
-    val focusRequester = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
-
-    // 进入搜索即聚焦并弹键盘：点了搜索图标却还要再点一次输入框，是白费的一步。
-    // 先等一帧——顶栏刚从标题换成输入框，TextField 的焦点节点还没挂上布局树，
-    // 这一帧里直接 requestFocus 会撞上 "FocusRequester is not initialized"
-    LaunchedEffect(Unit) {
-        withFrameNanos {}
-        focusRequester.requestFocus()
-    }
-
-    TopAppBar(
-        navigationIcon = {
-            IconButton(onClick = onExit) {
-                Icon(
-                    painter =
-                        painterResource(
-                            MaterialSymbolsOutlinedR.drawable.materialsymbols_ic_arrow_back_outlined
-                        ),
-                    contentDescription = "退出搜索",
-                )
-            }
-        },
-        title = {
-            TextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text("搜索漫画...") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions =
-                    KeyboardActions(
-                        onSearch = {
-                            focusManager.clearFocus()
-                            onSearch()
-                        }
-                    ),
-                colors =
-                    TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-            )
-        },
-        actions = {
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
-                    Icon(
-                        painter =
-                            painterResource(
-                                MaterialSymbolsOutlinedR.drawable.materialsymbols_ic_close_outlined
-                            ),
-                        contentDescription = "清除搜索词",
-                    )
-                }
             }
         },
     )
@@ -1541,11 +1462,6 @@ private fun NoSources(onOpenSources: () -> Unit) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text("暂无可用的漫画源", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "请先添加并安装插件。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         Button(onClick = onOpenSources) { Text("管理漫画源") }
     }
 }
