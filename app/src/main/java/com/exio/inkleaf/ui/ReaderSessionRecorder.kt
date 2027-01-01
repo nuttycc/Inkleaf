@@ -10,7 +10,6 @@ import com.exio.inkleaf.data.ReadingSessionEvent
 import com.exio.inkleaf.data.ReadingSessionRepository
 import com.exio.inkleaf.data.ReadingSessionRules
 import com.exio.inkleaf.plugin.OnlineReadingSessionRecord
-import java.util.TimeZone
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -165,7 +164,6 @@ internal class OnlineReaderSessionRecorder(
     private val content: OnlineContentIdentity,
     private val title: () -> String,
     private val pageAt: () -> OnlinePageLocation?,
-    private val timeZoneId: () -> String = { TimeZone.getDefault().id },
     private val onRecord: (OnlineReadingSessionRecord) -> Unit,
 ) : ReaderSessionRecorder<OnlinePageLocation> {
     private var foreground = false
@@ -214,7 +212,7 @@ internal class OnlineReaderSessionRecorder(
                 startedAtMs = finished.startedAtMs,
                 endedAtMs = finished.endedAtMs,
                 activeReadingMillis = finished.activeReadingMillis,
-                timeZoneId = timeZoneId(),
+                timeZoneId = finished.timeZoneId,
                 start = finished.start,
                 end = finished.end,
             ) ?: return

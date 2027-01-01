@@ -2,12 +2,14 @@ package com.exio.inkleaf.ui
 
 import com.exio.inkleaf.data.OnlinePageLocation
 import com.exio.inkleaf.data.ReadingSessionRules
+import java.time.ZoneId
 import java.util.UUID
 
 /** The facts a finished online reading session contributes to history. */
 internal data class FinishedOnlineSession(
     val sessionId: String,
     val startedAtMs: Long,
+    val timeZoneId: String,
     val endedAtMs: Long,
     val activeReadingMillis: Long,
     val start: OnlinePageLocation,
@@ -27,9 +29,11 @@ internal class OnlineReadingSession(
     private val elapsedMs: () -> Long,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val newSessionId: () -> String = { UUID.randomUUID().toString() },
+    private val timeZoneId: () -> String = { ZoneId.systemDefault().id },
 ) {
     private var sessionId: String? = null
     private var startedAtMs: Long = 0L
+    private lateinit var startZoneId: String
     private var start: OnlinePageLocation? = null
     private var latest: OnlinePageLocation? = null
     private var activeReadingMillis: Long = 0L
@@ -48,6 +52,7 @@ internal class OnlineReadingSession(
         if (ended) return
         sessionId = newSessionId()
         startedAtMs = nowMs()
+        startZoneId = timeZoneId()
         start = initialLocation
         latest = initialLocation
         activeReadingMillis = 0L
@@ -95,6 +100,7 @@ internal class OnlineReadingSession(
         return FinishedOnlineSession(
             sessionId = id,
             startedAtMs = startedAtMs,
+            timeZoneId = startZoneId,
             endedAtMs = endedAtMs,
             activeReadingMillis = activeReadingMillis,
             start = start,
