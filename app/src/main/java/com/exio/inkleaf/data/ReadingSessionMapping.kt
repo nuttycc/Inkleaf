@@ -7,6 +7,22 @@ import com.exio.inkleaf.data.db.ReadingSessionEntity
  * of the DAO layer.
  */
 internal object ReadingSessionMapping {
+    /** Undo restores history at its displayed checkpoint without reclaiming the live reader slot. */
+    fun historySnapshot(row: ReadingSessionEntity): ReadingSessionEntity =
+        if (row.resumableSlot == null) row
+        else row.copy(
+            status = ReadingSessionStatus.COMPLETED.name,
+            resumableSlot = null,
+            endedAt = row.lastCheckpointAt,
+            endReason = ReadingSessionEndReason.UNKNOWN.name,
+            endPageIdentity = row.checkpointPageIdentity,
+            endGlobalPageIndex = row.checkpointGlobalPageIndex,
+            endChapterIndex = row.checkpointChapterIndex,
+            endPageIndex = row.checkpointPageIndex,
+            endChapterTitle = row.checkpointChapterTitle,
+            endSourceRevision = row.checkpointSourceRevision,
+        )
+
     fun toResumable(entity: ReadingSessionEntity): ResumableSession {
         require(entity.resumableSlot == ReadingSessionEntity.RESUMABLE_SLOT) {
             "Entity ${entity.id} is not in the resumable slot"

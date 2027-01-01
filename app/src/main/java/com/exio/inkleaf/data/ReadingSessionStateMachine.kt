@@ -67,7 +67,19 @@ class ReadingSessionStateMachine(
     var interactiveForeground: Boolean = false
         private set
 
-    /** Clears in-memory session facts (history clear / test setup). */
+    /** All session values are immutable. Publish this copy only once its writes commit. */
+    internal fun copyForDispatch(): ReadingSessionStateMachine =
+        ReadingSessionStateMachine(clock, idGenerator).also {
+            it.resumable = resumable
+            it.interactiveSegmentStartedAt = interactiveSegmentStartedAt
+            it.lastVisiblePosition = lastVisiblePosition
+            it.pendingComic = pendingComic
+            it.contentReady = contentReady
+            it.pageVisible = pageVisible
+            it.interactiveForeground = interactiveForeground
+        }
+
+    /** Clears in-memory session facts after deleting the resumable row. */
     fun reset() {
         resumable = null
         interactiveSegmentStartedAt = null
@@ -175,12 +187,8 @@ class ReadingSessionStateMachine(
     private fun onPageVisible(event: ReadingSessionEvent.PageVisible): List<ReadingSessionEffect> {
         lastVisiblePosition = event.position
         pageVisible = true
-        val current = resumable
-        if (current == null) {
-            return tryStart()
-        }
-        // ACTIVE/PAUSED: keep latest page in memory; durable write on checkpoint/pause/leave.
-        return emptyList()
+        // Visibility can be the last signal for a restored PAUSED session, too.
+        return if (resumable?.status == ReadingSessionStatus.ACTIVE) emptyList() else tryStart()
     }
 
     private fun onEnteredForeground(): List<ReadingSessionEffect> {
@@ -452,11 +460,8 @@ class ReadingSessionStateMachine(
             }
         val active = ReadingSessionRules.accumulateActiveReading(current.activeReadingMillis, delta)
         val permanent =
-            ReadingSessionRules.qualifiesAsPermanent(
-                activeReadingMillis = active,
-                startPosition = current.startPosition,
-                latestPosition = position,
-            )
+            current.isPermanent ||
+                ReadingSessionRules.qualifiesAsPermanent(active, current.startPosition, position)
         resumable = null
         interactiveSegmentStartedAt = null
 

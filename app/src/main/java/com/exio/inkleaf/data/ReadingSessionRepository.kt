@@ -6,9 +6,11 @@ import com.exio.inkleaf.data.db.AppDatabase
 import com.exio.inkleaf.data.db.HistoryRowProjection
 import com.exio.inkleaf.data.db.ReadingSessionEntity
 import java.util.UUID
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Sole write boundary for reading-session state transitions.
@@ -20,7 +22,7 @@ import kotlinx.coroutines.sync.withLock
  * One process-wide instance owns the in-memory machine. A [Mutex] serializes hydrate / dispatch /
  * clear so concurrent coroutines cannot race the machine.
  *
- * Spec: #15 repository transaction boundary, #18 Paging config.
+ * Spec: #15 repository transaction boundary.
  */
 class ReadingSessionRepository
 private constructor(
@@ -34,18 +36,22 @@ private constructor(
     private val mutex = Mutex()
 
     /** In-memory reducer; hydrated from DB on first use / process restore. */
-    private val machine = ReadingSessionStateMachine(clock, idGenerator)
+    private var machine = ReadingSessionStateMachine(clock, idGenerator)
     private var hydrated = false
 
     fun recentHistory(limit: Int = 250): Flow<List<HistoryRowProjection>> =
         dao.observeRecentHistory(limit)
 
     suspend fun deletePermanent(id: String): ReadingSessionEntity? = mutex.withLock {
-        db.withTransaction {
-            val existing = dao.getById(id) ?: return@withTransaction null
-            if (!existing.isPermanent) return@withTransaction null
-            dao.deleteById(id)
-            existing
+        withContext(NonCancellable) {
+            val deleted = db.withTransaction {
+                val existing = dao.getById(id) ?: return@withTransaction null
+                if (!existing.isPermanent) return@withTransaction null
+                dao.deleteById(id)
+                existing
+            }
+            if (deleted != null && machine.resumable?.id == id) machine.reset()
+            deleted?.let(ReadingSessionMapping::historySnapshot)
         }
     }
 
@@ -61,10 +67,9 @@ private constructor(
     }
 
     suspend fun clearHistory() = mutex.withLock {
-        db.withTransaction {
-            dao.clearHistory()
+        withContext(NonCancellable) {
+            db.withTransaction { dao.clearHistory() }
             machine.reset()
-            machine.onEvent(ReadingSessionEvent.ProcessRestored(null))
             hydrated = true
         }
     }
@@ -72,19 +77,25 @@ private constructor(
     /** Dispatch a domain event and persist resulting effects atomically. */
     suspend fun dispatch(event: ReadingSessionEvent): List<ReadingSessionEffect> = mutex.withLock {
         hydrateLocked()
-        db.withTransaction {
-            val effects = machine.onEvent(event)
-            applyEffects(effects)
-            effects
+        val next = machine.copyForDispatch()
+        val effects = next.onEvent(event)
+        if (effects.isNotEmpty()) {
+            withContext(NonCancellable) { db.withTransaction { applyEffects(effects) } }
         }
+        machine = next
+        effects
     }
 
     /** Caller must hold [mutex]. */
     private suspend fun hydrateLocked() {
         if (hydrated) return
-        db.withTransaction {
-            val existing = dao.getResumable()?.let(ReadingSessionMapping::toResumable)
-            applyEffects(machine.onEvent(ReadingSessionEvent.ProcessRestored(existing)))
+        withContext(NonCancellable) {
+            val next = ReadingSessionStateMachine(clock, idGenerator)
+            db.withTransaction {
+                val existing = dao.getResumable()?.let(ReadingSessionMapping::toResumable)
+                applyEffects(next.onEvent(ReadingSessionEvent.ProcessRestored(existing)))
+            }
+            machine = next
             hydrated = true
         }
     }
