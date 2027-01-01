@@ -145,8 +145,8 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
     }
 
     private fun perform(
+        appending: Boolean = false,
         block: suspend (PluginSessionState) -> Unit,
-        onFailure: (Exception) -> Unit = {},
     ) {
         val session = account ?: return
         if (busy || !session.signedIn) return
@@ -164,9 +164,15 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                     // A failed IO operation can still resume after the account collector cancels it.
                     ensureActive()
                     if (session != account) return@launch
-                    onFailure(e)
                     authRequired =
                         (e as? PluginRpcException)?.error?.code == PluginErrorCode.AUTH_REQUIRED
+                    pageError = appending && !authRequired
+                    if (authRequired) {
+                        folderReady = false
+                        comics = emptyList()
+                        selection = emptySet()
+                        cursor = null
+                    }
                     error =
                         if (authRequired) "网站登录已失效，请重新登录"
                         else if (e is IllegalStateException) e.message ?: "收藏夹已变更"
@@ -192,14 +198,20 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
 
     fun load(target: PluginFilterOption, append: Boolean = false) =
         perform(
+            appending = append,
             block = { session ->
+                val generation = app.pluginBrowseRepository.cacheGeneration(id)
+                if (append && generation != pageGeneration) return@perform
                 if (!append) {
+                    // Only keep a snapshot while refreshing the same, still-valid folder.
+                    if (folder.id != target.id || pageGeneration != generation) {
+                        comics = emptyList()
+                        selection = emptySet()
+                    }
                     folder = target
-                    pageGeneration = null
+                    pageGeneration = generation
                     folderReady = false
                     cursor = null
-                    comics = emptyList()
-                    selection = emptySet()
                     preferences = repository.preferences(id, session)
                     canChooseDefault =
                         app.pluginCatalog.describe(id).actions.any {
@@ -210,9 +222,6 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                         }
                 }
                 // The cursor and the response both belong to the generation that started the request.
-                val generation = app.pluginBrowseRepository.cacheGeneration(id)
-                if (append && generation != pageGeneration) return@perform
-                pageGeneration = generation
                 val page = repository.page(id, session, target.id, cursor)
                 currentCoroutineContext().ensureActive()
                 if (generation != app.pluginBrowseRepository.cacheGeneration(id)) return@perform
@@ -224,6 +233,8 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                     val current = folders.firstOrNull { it.id == target.id }
                     if (current == null) {
                         folder = allFavorites
+                        comics = emptyList()
+                        selection = emptySet()
                         error("收藏夹已失效，请刷新全部收藏或选择其他收藏夹")
                     }
                     folder = current
@@ -233,9 +244,9 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
                 }
                 check(cursor == null || page.nextCursor != cursor) { "网站没有返回下一页" }
                 cursor = page.nextCursor
-                comics = (comics + page.items).distinctBy { it.sourceId }
+                comics = (if (append) comics + page.items else page.items).distinctBy { it.sourceId }
+                if (!append) selection = selection.intersect(comics.map { it.sourceId }.toSet())
             },
-            onFailure = { pageError = append },
         )
 
     fun chooseDefault() = perform { session ->
@@ -301,7 +312,7 @@ internal fun WebsiteFavoritesScreen(
                 },
                 actions = {
                     if (session?.signedIn == true) {
-                        if (model.selection.isNotEmpty())
+                        if (model.folderReady && model.selection.isNotEmpty())
                             TextButton(onClick = { model.add(false) }, enabled = !model.busy) {
                                 Text("加入书架 (${model.selection.size})")
                             }
@@ -418,15 +429,12 @@ internal fun WebsiteFavoritesScreen(
                         trailingContent = { ForwardIcon() },
                     )
                 }
-            } else {
+            } else if (!model.pageError) {
                 model.error?.let { error ->
                     item {
                         InkleafActionListItem(
-                            if (model.pageError) "重试加载更多" else "刷新网站收藏",
-                            {
-                                if (model.pageError) model.load(model.folder, append = true)
-                                else model.load(model.folder)
-                            },
+                            "刷新网站收藏",
+                            { model.load(model.folder) },
                             supporting = error,
                             enabled = !model.busy,
                         )
@@ -435,7 +443,7 @@ internal fun WebsiteFavoritesScreen(
             }
             if (model.comics.isEmpty() && !model.busy && model.error == null)
                 item { InkleafInfoListItem("这个收藏夹还没有漫画") }
-            if (model.comics.isNotEmpty())
+            if (model.folderReady && model.comics.isNotEmpty())
                 item {
                     TextButton(
                         onClick = { confirmAll = true },
@@ -458,7 +466,7 @@ internal fun WebsiteFavoritesScreen(
                         else
                             Checkbox(
                                 checked = id in model.selection,
-                                enabled = !model.busy,
+                                enabled = model.folderReady && !model.busy,
                                 onCheckedChange = { checked ->
                                     model.selection =
                                         if (checked) model.selection + id else model.selection - id
@@ -467,7 +475,16 @@ internal fun WebsiteFavoritesScreen(
                     },
                 )
             }
-            if (model.hasMore)
+            if (model.pageError) {
+                item {
+                    InkleafActionListItem(
+                        "重试加载更多",
+                        { model.load(model.folder, append = true) },
+                        supporting = model.error,
+                        enabled = !model.busy,
+                    )
+                }
+            } else if (model.hasMore)
                 item {
                     Button(
                         onClick = { model.load(model.folder, append = true) },
@@ -479,7 +496,7 @@ internal fun WebsiteFavoritesScreen(
                 }
         }
     }
-    if (confirmAll)
+    if (confirmAll && model.folderReady && !model.busy)
         ConfirmDialog(
             "全部加入书架",
             "将读取「${model.folder.title}」的所有分页，跳过已有漫画。不会更改网站收藏。",
