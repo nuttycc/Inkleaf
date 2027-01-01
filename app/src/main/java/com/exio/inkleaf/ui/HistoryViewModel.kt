@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -193,6 +194,7 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                     onlineState = onlineState,
                 )
             }
+            .flowOn(Dispatchers.Default)
             .stateIn(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(5_000),
@@ -229,68 +231,15 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
         val job =
             viewModelScope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val comic =
-                        comicRepo.getComic(session.comicId)?.takeUnless {
-                            it.isMissing || it.isDraft
-                        }
-                    if (comic == null) {
-                        if (generation == resolveGeneration) {
-                            eventChannel.send(HistoryEvent.Message("漫画内容当前不可用"))
-                        }
-                        return@launch
-                    }
-                    val volume =
+                    val resolution =
                         try {
-                            comicRepo.openBook(comic)
+                            resolveSession(session.comicId, session)
                         } catch (error: CancellationException) {
                             throw error
                         } catch (_: Exception) {
-                            if (generation == resolveGeneration) {
-                                eventChannel.send(HistoryEvent.Message("漫画内容当前不可用"))
-                            }
-                            return@launch
+                            HistoryEvent.Message("漫画内容当前不可用")
                         }
-                    try {
-                        val resolution =
-                            ReadingPositionResolver.resolve(
-                                sourceType = session.sourceType,
-                                storedSourceRevision = session.endSourceRevision,
-                                storedGlobalPage = session.endGlobalPageIndex,
-                                pageIdentity = session.endPageIdentity,
-                                currentSourceRevision = volume.sourceRevision,
-                                currentPageCount = volume.totalPageCount,
-                                findPageByIdentity = volume::findPageByIdentity,
-                            )
-                        if (generation != resolveGeneration) return@launch
-                        when (resolution) {
-                            is ReadingPositionResolution.Ready -> {
-                                eventChannel.send(
-                                    HistoryEvent.NavigateToReader(comic.id, resolution.globalPage)
-                                )
-                            }
-                            is ReadingPositionResolution.SourceChanged -> {
-                                val loc =
-                                    volume.globalToChapterPage(resolution.approximateGlobalPage)
-                                val label =
-                                    formatEndLocation(
-                                        chapterTitle = volume.chapterTitle(loc.chapterIndex),
-                                        pageIndex = loc.pageIndex,
-                                    )
-                                eventChannel.send(
-                                    HistoryEvent.ConfirmSourceChanged(
-                                        comicId = comic.id,
-                                        approximatePage = resolution.approximateGlobalPage,
-                                        locationLabel = label,
-                                    )
-                                )
-                            }
-                            is ReadingPositionResolution.Unavailable -> {
-                                eventChannel.send(HistoryEvent.Message(resolution.message))
-                            }
-                        }
-                    } finally {
-                        volume.close()
-                    }
+                    if (generation == resolveGeneration) eventChannel.send(resolution)
                 } finally {
                     if (generation == resolveGeneration) {
                         resolvingSessionId = null
@@ -301,6 +250,41 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
         resolveJob = job
         job.start()
     }
+
+    // PDF layout resolution may open every chapter; close native handles on IO too.
+    private suspend fun resolveSession(comicId: Long, session: HistorySessionUi): HistoryEvent =
+        withContext(Dispatchers.IO) {
+            val comic = comicRepo.getComic(comicId)?.takeUnless { it.isMissing || it.isDraft }
+                ?: return@withContext HistoryEvent.Message("漫画内容当前不可用")
+            val volume = comicRepo.openBook(comic)
+            try {
+                val result = ReadingPositionResolver.resolve(
+                    sourceType = session.sourceType,
+                    storedSourceRevision = session.endSourceRevision,
+                    storedGlobalPage = session.endGlobalPageIndex,
+                    pageIdentity = session.endPageIdentity,
+                    currentSourceRevision = volume.sourceRevision,
+                    currentPageCount = volume.totalPageCount,
+                    findPageByIdentity = volume::findPageByIdentity,
+                )
+                when (result) {
+                    is ReadingPositionResolution.Ready ->
+                        HistoryEvent.NavigateToReader(comic.id, result.globalPage)
+                    is ReadingPositionResolution.SourceChanged -> {
+                        val page = result.approximateGlobalPage
+                        val loc = volume.globalToChapterPage(page)
+                        HistoryEvent.ConfirmSourceChanged(
+                            comicId = comic.id,
+                            approximatePage = page,
+                            locationLabel = formatEndLocation(volume.chapterTitle(loc.chapterIndex), loc.pageIndex),
+                        )
+                    }
+                    is ReadingPositionResolution.Unavailable -> HistoryEvent.Message(result.message)
+                }
+            } finally {
+                volume.close()
+            }
+        }
 
     fun deleteSession(sessionId: String) {
         if (clearingHistory) return
@@ -560,7 +544,7 @@ private fun formatEndLocation(chapterTitle: String, pageIndex: Int, bookTitle: S
 }
 
 private fun formatTimeRange(startedAt: Long, endedAt: Long, zoneId: String): String {
-    val zone = runCatching { ZoneId.of(zoneId) }.getOrDefault(ZoneId.systemDefault())
+    val zone = HistoryDateGrouping.sessionZone(zoneId)
     val start = Instant.ofEpochMilli(startedAt).atZone(zone).toLocalTime()
     val end = Instant.ofEpochMilli(endedAt).atZone(zone).toLocalTime()
     val fmt = DateTimeFormatter.ofPattern("HH:mm")

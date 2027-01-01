@@ -1,5 +1,6 @@
 package com.exio.inkleaf.data
 
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -14,15 +15,23 @@ import java.util.Locale
  * start. Crossing midnight does not split a session. Relative labels ("今天" / "昨天") use the device's
  * current date and refresh without rewriting stored rows.
  *
- * Spec: #13 timeline IA, #18 insertSeparators + stable date keys.
+ * Spec: #13 timeline IA, #18 stable date keys.
  */
 object HistoryDateGrouping {
+    /** A restored zone can be newer than this device's time zone database. */
+    internal fun sessionZone(id: String): ZoneId =
+        try {
+            ZoneId.of(id)
+        } catch (_: DateTimeException) {
+            ZoneId.systemDefault()
+        }
+
     /**
      * Local calendar date for a session start, using the session's own zone. Device travel later
      * must not move the grouping day.
      */
     fun sessionLocalDate(startedAtMillis: Long, sessionZoneId: String): LocalDate {
-        val zone = ZoneId.of(sessionZoneId)
+        val zone = sessionZone(sessionZoneId)
         return Instant.ofEpochMilli(startedAtMillis).atZone(zone).toLocalDate()
     }
 

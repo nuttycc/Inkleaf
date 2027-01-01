@@ -1,6 +1,6 @@
 package com.exio.inkleaf.data
 
-import java.time.Clock
+import java.time.ZoneId
 
 /**
  * Injectable time source for reading-session timing.
@@ -20,8 +20,8 @@ interface ReadingClock {
 }
 
 /** Production clock backed by the JVM system clock and default zone. */
-class SystemReadingClock(private val clock: Clock = Clock.systemDefaultZone()) : ReadingClock {
-    override fun nowMillis(): Long = clock.millis()
+class SystemReadingClock : ReadingClock {
+    override fun nowMillis(): Long = System.currentTimeMillis()
 
-    override fun zoneId(): String = clock.zone.id
+    override fun zoneId(): String = ZoneId.systemDefault().id
 }
