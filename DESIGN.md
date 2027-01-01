@@ -176,7 +176,8 @@ Highlight selected reader thumbnails with a fine outline and slight enlargement.
 - **Buttons:** reserve filled for the clearest next action. Use outlined or text for secondary
   actions. Keep Material pressed, focused and disabled states.
 - **Choices:** use filter chips for sources and filters, segmented controls for mutually exclusive
-  choices. Pair color with a selection mark. Present read-only status and tags as information.
+  choices. When labels and selection marks no longer fit, use single-choice rows. Pair color with
+  a selection mark. Present read-only status and tags as information.
 - **Fields:** use filled for names, outlined for exact values such as color codes and limits.
   Match the keyboard action to the task. Explain errors in text beside the field.
 
@@ -185,6 +186,8 @@ Highlight selected reader thumbnails with a fine outline and slight enlargement.
 Keep compact bottom navigation low with a pill indicator inside a larger touch area. Use
 transparent top bars. Move to a rail or drawer for expanded layouts. Honor system and predictive
 Back. Dismiss the active layer first. Use a neutral exit label when the caller varies.
+Keep the search results in view on return. Request keyboard focus when entering search.
+Let the theme preview own system bar icon contrast until the next destination takes over.
 
 ### Feedback and recovery
 
@@ -193,7 +196,13 @@ Back. Dismiss the active layer first. Use a neutral exit label when the caller v
 - **Working:** preserve usable content during refresh. Distinguish pagination from a full reload.
 - **Failed:** show which item failed, retain edits, offer a useful retry and report partial success.
 - **Changed:** offer undo for reversible removals. Before irreversible changes, identify the object,
-  scope and what survives. Make a global action explicit in a filtered view.
+  scope and what survives. Make a global action explicit in a filtered view. Scroll long dialog
+  text independently of its actions. Keep navigation responsive while undo is available.
+- **Saved:** distinguish a draft from the last successful write. If saving repeatedly fails on
+  Back, offer to keep editing or explicitly discard only the unsaved changes.
+- **Sources:** distinguish a package on disk from an active source. Open details from an installed
+  row and put installation, update and retry on explicit buttons. Keep pagination retry by the
+  last loaded item, and discard account-specific selections when the account changes.
 
 ### Reader Stage
 

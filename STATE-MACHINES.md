@@ -124,7 +124,7 @@
 
 | 形态 | 状态归属 / 搜索入口 | 事件、状态与约束 |
 | --- | --- | --- |
-| 隐 | `ThemeSettingsScreen.requestBack`、`persistTheme` | 基线 → 草稿预览 → 防抖保存；返回时串行写到最新草稿，失败留在编辑页。`planThemeApplication` 决定是否同步夜间模式、显式重建。 |
+| 隐 | `ThemeSettingsScreen.requestBack`、`persistTheme` | 基线 → 草稿预览 → 防抖保存；返回时串行写到最新草稿，失败可继续编辑，或明确放弃未保存修改并采用最近成功写入值。`planThemeApplication` 决定是否同步夜间模式、显式重建。 |
 | 隐 | `SettingsScreen`、`SettingsViewModel.storageOperation` | 选目标、确认迁移或合并 → 一个存储任务报告进度 → 成功/失败消息 → 消费。系统选择器取消时不开始任务。 |
 | 隐 | `LibraryBackup.capture/export/restore` | 捕获快照 → 写出；读入 → 校验、匹配副本和章节、合并记录及进度 → 发布并清理。检查部分恢复、待重新授权目录及未完成输出。 |
 | 隐 | `setCacheLimit`、`clearOnlineCache` | 修改预算 → 执行回收 → 重算；手动清除另有确认、防重和失败反馈。重算占用失败不能掩盖清理失败。 |
