@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.createBitmap
 import com.ahmer.pdfium.PdfiumCore
+import com.exio.inkleaf.closeQuietly
 import com.exio.inkleaf.data.PdfComicVolume.Companion.pdfiumLock
 import com.exio.inkleaf.data.db.ChapterEntity
 import java.util.concurrent.locks.ReentrantLock
@@ -388,7 +389,7 @@ class PdfComicVolume(
             OpenChapter(core = core, document = doc, pfd = pfd)
         } catch (e: Exception) {
             // 打开失败（损坏/加密/权限）：关掉 pfd，让调用方将章节标记为不可读。
-            runCatching { pfd.close() }
+            pfd.closeQuietly()
             null
         }
     }
@@ -402,8 +403,8 @@ class PdfComicVolume(
     }
 
     private fun closeOpenChapter(opened: OpenChapter) {
-        runCatching { opened.core.close() }
-        runCatching { opened.pfd.close() }
+        opened.core.closeQuietly()
+        opened.pfd.closeQuietly()
     }
 
     private suspend fun renderPageToPng(chapterIndex: Int, pageIndex: Int): ByteArray {

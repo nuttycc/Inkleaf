@@ -3,6 +3,7 @@ package com.exio.inkleaf.data
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.exio.inkleaf.closeQuietly
 import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
@@ -69,8 +70,8 @@ private constructor(
 
     /** 关闭 zip。副本文件保留在磁盘上供下次秒开（淘汰交给 ReaderCache） */
     fun close() {
-        runCatching { zipFile.close() }
-        runCatching { thumbZipFile.close() }
+        zipFile.closeQuietly()
+        thumbZipFile.closeQuietly()
         cachePin?.close()
     }
 
@@ -185,8 +186,8 @@ private constructor(
                     cachePin = cachePin,
                 )
             } catch (e: Throwable) {
-                runCatching { zipFile.close() }
-                runCatching { thumbZipFile?.close() }
+                zipFile.closeQuietly()
+                thumbZipFile?.closeQuietly()
                 throw e
             }
         }

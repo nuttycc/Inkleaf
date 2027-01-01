@@ -2,6 +2,7 @@ package com.exio.inkleaf.plugin
 
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import com.exio.inkleaf.closeQuietly
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -61,8 +62,8 @@ internal class PluginPipes(input: ParcelFileDescriptor, output: ParcelFileDescri
 
     override fun close() {
         outgoing.cancel()
-        runCatching { reader.close() }
-        runCatching { writer.close() }
+        reader.closeQuietly()
+        writer.closeQuietly()
     }
 
     companion object {

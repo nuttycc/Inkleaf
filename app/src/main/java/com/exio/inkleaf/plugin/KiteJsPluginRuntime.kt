@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import com.exio.inkleaf.diagnostics.runBestEffort
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -159,9 +160,9 @@ internal class KiteJsPluginRuntime(
         connected.completeExceptionally(terminated())
         client?.close()
         scope.cancel()
-        runCatching { service?.stop() }
+        runBestEffort("Stopping plugin service") { service?.stop() }
         pipes?.close()
-        if (bound) runCatching { context.unbindService(connection) }
+        if (bound) runBestEffort("Unbinding plugin service") { context.unbindService(connection) }
         host.close()
     }
 

@@ -120,7 +120,11 @@ class PluginRuntimeService : Service() {
                     else -> PluginErrorCode.RUNTIME_TERMINATED
                 }
                 val message = error.message?.take(4096) ?: "Plugin runtime terminated"
-                runCatching { connection.fail(PluginRpcError(code, message)) }
+                try {
+                    connection.fail(PluginRpcError(code, message))
+                } catch (_: Exception) {
+                    // A full or closed pipe cannot carry the terminal error. The host will see EOF.
+                }
             }
         } finally {
             exited.set(true)
