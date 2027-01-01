@@ -122,7 +122,8 @@ class AlbumRepository(context: Context) {
                 val pages = mutableListOf<AlbumPageDraft>()
                 val failures = mutableListOf<String>()
                 uris.forEach { uri ->
-                    val name = displayName(uri)
+                    currentCoroutineContext().ensureActive()
+                    val name = catchImportFailure { displayName(uri) } ?: "未命名图片"
                     val page = catchImportFailure { stageUri(sessionId, uri, name) }
                     if (page == null) failures += name else pages += page
                 }
@@ -141,6 +142,7 @@ class AlbumRepository(context: Context) {
                 val pages = mutableListOf<AlbumPageDraft>()
                 val failures = mutableListOf<String>()
                 documents.forEach { document ->
+                    currentCoroutineContext().ensureActive()
                     val name = document.name ?: "未命名图片"
                     val page = catchImportFailure {
                         stageUri(sessionId, document.uri, name, document.mimeType)
@@ -152,7 +154,7 @@ class AlbumRepository(context: Context) {
         }
     }
 
-    private class FolderImage(val uri: Uri, val name: String?, val mimeType: String)
+    private class FolderImage(val uri: Uri, val name: String?, val mimeType: String?)
 
     /** DocumentFile getters query the provider, including on every comparison during sorting. */
     private suspend fun folderImages(treeUri: Uri): List<FolderImage> {
@@ -175,7 +177,7 @@ class AlbumRepository(context: Context) {
                 currentCoroutineContext().ensureActive()
                 val id = it.getString(idColumn) ?: continue
                 val type = it.getString(typeColumn)
-                if (type.isNullOrEmpty() || type == Document.MIME_TYPE_DIR) continue
+                if (type == Document.MIME_TYPE_DIR) continue
                 val name = it.getString(nameColumn)
                 if (!isImageCandidate(name, type)) continue
                 val uri = DocumentsContract.buildDocumentUriUsingTree(root, id)
@@ -351,6 +353,11 @@ class AlbumRepository(context: Context) {
                 }
             }
 
+            val coversByAlbum =
+                File(appContext.filesDir, "covers")
+                    .listFiles()
+                    .orEmpty()
+                    .groupBy { it.name.substringBefore('-').toLongOrNull() }
             albums.forEach { comic ->
                 val pages = pagesByComicId[comic.id].orEmpty()
                 val referenced =
@@ -378,8 +385,7 @@ class AlbumRepository(context: Context) {
                 if (missing != comic.isMissing) comicDao.setMissing(listOf(comic.id), missing)
 
                 val referencedCover = comic.coverPath?.let(::File)?.absolutePath
-                File(appContext.filesDir, "covers")
-                    .listFiles()
+                coversByAlbum[comic.id]
                     .orEmpty()
                     .filter { it.isFile && it.name.startsWith("${comic.id}-") }
                     .filter { it.absolutePath != referencedCover }
@@ -410,9 +416,10 @@ class AlbumRepository(context: Context) {
         }
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, bounds)
-        } ?: throw IllegalArgumentException("无法读取：$displayName")
+        val source = resolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("无法读取：$displayName")
+        // Bounds-only decoding always returns null, even when the dimensions are valid.
+        source.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             throw IllegalArgumentException("不支持或已损坏的图片：$displayName")
         }

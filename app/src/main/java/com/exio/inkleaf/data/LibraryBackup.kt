@@ -322,6 +322,9 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                             if (comic != null && digest != null) {
                                 val key = "archive:${ReaderPageCacheKey.hex(digest.digest())}"
                                 require(
+                                    comic.archiveContentKey == null || comic.archiveContentKey == key
+                                ) { "备份中的独立副本与记录的内容不符" }
+                                require(
                                     !comic.fileKey.startsWith("archive:") || comic.fileKey == key
                                 )
                                 archiveKeys[comic.id] = key
@@ -547,6 +550,16 @@ internal class LibraryBackup(private val app: InkleafApplication) {
             if (additions.isNotEmpty()) {
                 pageDao.insertAll(additions)
                 dao.updatePageCount(existing.id, localPages.size + additions.size)
+            }
+            // A restored database may have the album rows but none of the image files. Only
+            // mark it readable once local-only pages are present as well.
+            if (
+                existing.isMissing &&
+                localPages.values.all {
+                    resolveAlbumPageFile(app.filesDir, it.relativePath).isFile
+                }
+            ) {
+                dao.setMissing(listOf(existing.id), false)
             }
             albumPositions[comic.fileKey] = positions
             if (comic.lastReadAt > existing.lastReadAt) {
