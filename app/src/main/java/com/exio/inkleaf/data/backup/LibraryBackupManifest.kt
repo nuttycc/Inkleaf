@@ -12,7 +12,6 @@ import com.exio.inkleaf.data.db.ComicGroupEntity
 import com.exio.inkleaf.data.db.FavoritePageEntity
 import com.exio.inkleaf.data.db.OnlineComicGroupEntity
 import com.exio.inkleaf.data.db.ReadingSessionEntity
-import com.exio.inkleaf.plugin.OnlineComicRecord
 import java.io.File
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -22,31 +21,24 @@ import kotlinx.serialization.json.Json
 internal class BackupContents(
     val version: Int,
     val groups: List<ComicGroupEntity>,
-    val comics: List<ComicEntity>,
-    val pages: List<AlbumPageEntity>,
+    val layout: BackupFileLayout,
     val bookmarks: List<BookmarkEntity>,
-    val favorites: List<FavoritePageEntity>,
     val history: List<ReadingSessionEntity>,
-    val online: List<OnlineComicRecord>,
     val onlineGroups: List<OnlineComicGroupEntity>,
     val archiveTimes: Map<Long, Long>,
     val chapters: List<PdfChapterSnapshot>,
 ) {
-    val archives = comics.filter { it.sourceType == BookSourceType.IMPORTED_ARCHIVE }
-
-    val fileCount = archives.size + pages.size + favorites.size + online.sumOf { it.pageFavorites.size }
-
     fun encodeManifest(): ByteArray {
         val manifest =
             LibrarySnapshot(
                 version = version,
                 groups = groups.map { GroupSnapshot(it.id, it.name, it.createdAt) },
-                comics = comics.map { it.snapshot() },
-                pages = pages.map { it.snapshot() },
+                comics = layout.comics.map { it.snapshot() },
+                pages = layout.pages.map { it.snapshot() },
                 bookmarks = bookmarks.map { it.snapshot() },
-                favorites = favorites.map { it.snapshot() },
+                favorites = layout.favorites.map { it.snapshot() },
                 history = history.map { ReadingSessionMapping.historySnapshot(it).snapshot() },
-                online = online.map { OnlineComicSnapshot.from(it) },
+                online = layout.online.map { OnlineComicSnapshot.from(it) },
                 onlineGroups =
                     onlineGroups.map { OnlineGroupSnapshot(it.pluginId, it.sourceId, it.groupId) },
                 archiveTimes = archiveTimes,
@@ -61,12 +53,15 @@ internal class BackupContents(
             return BackupContents(
                 version = data.version,
                 groups = data.groups.map { ComicGroupEntity(it.id, it.name, it.createdAt) },
-                comics = data.comics.map { it.toEntity() },
-                pages = data.pages.map { it.toEntity() },
+                layout =
+                    BackupFileLayout(
+                        comics = data.comics.map { it.toEntity() },
+                        pages = data.pages.map { it.toEntity() },
+                        favorites = data.favorites.map { it.toEntity() },
+                        online = data.online.map { it.toRecord() },
+                    ),
                 bookmarks = data.bookmarks.map { it.toEntity() },
-                favorites = data.favorites.map { it.toEntity() },
                 history = data.history.map { it.toEntity() },
-                online = data.online.map { it.toRecord() },
                 onlineGroups =
                     data.onlineGroups.map {
                         OnlineComicGroupEntity(it.pluginId, it.sourceId, it.groupId)
@@ -145,8 +140,10 @@ private class ComicSnapshot(
             pageCount = pageCount,
             lastReadChapterIndex = lastReadChapterIndex,
             lastReadPage = lastReadPage,
+            coverPath = null,
             addedAt = addedAt,
             lastReadAt = lastReadAt,
+            folderId = null,
             groupId = groupId,
             isMissing = isMissing,
             sourceType = sourceType.local,
@@ -155,6 +152,7 @@ private class ComicSnapshot(
             isDraft = isDraft,
             onShelf = onShelf,
             updatedAt = updatedAt,
+            archiveContentKey = null,
         )
 }
 
@@ -167,8 +165,10 @@ private fun ComicEntity.snapshot() =
         pageCount = pageCount,
         lastReadChapterIndex = lastReadChapterIndex,
         lastReadPage = lastReadPage,
+        coverPath = null,
         addedAt = addedAt,
         lastReadAt = lastReadAt,
+        folderId = null,
         groupId = groupId,
         isMissing = isMissing,
         sourceType = SnapshotSource.from(sourceType),
