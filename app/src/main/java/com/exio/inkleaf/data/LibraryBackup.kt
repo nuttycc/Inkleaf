@@ -5,18 +5,14 @@ import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import androidx.room.withTransaction
 import com.exio.inkleaf.InkleafApplication
+import com.exio.inkleaf.data.backup.BackupContents
+import com.exio.inkleaf.data.backup.PdfChapterSnapshot
 import com.exio.inkleaf.data.db.AlbumPageEntity
 import com.exio.inkleaf.data.db.AppDatabase
 import com.exio.inkleaf.data.db.BookSourceType
-import com.exio.inkleaf.data.db.BookmarkEntity
-import com.exio.inkleaf.data.db.ChapterEntity
 import com.exio.inkleaf.data.db.ComicEntity
-import com.exio.inkleaf.data.db.ComicGroupEntity
 import com.exio.inkleaf.data.db.FavoritePageEntity
-import com.exio.inkleaf.data.db.OnlineComicGroupEntity
 import com.exio.inkleaf.data.db.ReadingSessionEntity
-import com.exio.inkleaf.plugin.ComicDetail
-import com.exio.inkleaf.plugin.OnlineComicRecord
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -33,65 +29,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-
-@Serializable
-private data class PdfChapterSnapshot(
-    val comicId: Long,
-    val chapterIndex: Int,
-    val pageToken: String,
-    val title: String,
-    val relativePath: String,
-    val mimeType: String? = null,
-    val size: Long? = null,
-    val lastModified: Long? = null,
-    val pageCount: Int,
-    val isMissing: Boolean,
-    val isNew: Boolean,
-) {
-    fun pendingChapter(localId: Long): ChapterEntity {
-        val prefix = if (isMissing) RESTORED_MISSING_PDF_PREFIX else RESTORED_PDF_PREFIX
-        return ChapterEntity(
-            comicId = localId,
-            chapterIndex = chapterIndex,
-            uri = "inkleaf://restore/pdf/$localId/$pageToken",
-            fileKey = "$prefix$localId:$pageToken",
-            title = title,
-            relativePath = relativePath,
-            mimeType = mimeType,
-            size = size,
-            lastModified = lastModified,
-            pageCount = pageCount,
-            isMissing = true,
-            isNew = isNew,
-            pageToken = pageToken,
-        )
-    }
-}
-
-@Serializable
-private data class LibrarySnapshot(
-    val version: Int,
-    val groups: List<ComicGroupEntity>,
-    val comics: List<ComicEntity>,
-    val pages: List<AlbumPageEntity>,
-    val bookmarks: List<BookmarkEntity>,
-    val favorites: List<FavoritePageEntity>,
-    val history: List<ReadingSessionEntity>,
-    val online: List<OnlineComicRecord>,
-    val onlineGroups: List<OnlineComicGroupEntity>,
-    val archiveTimes: Map<Long, Long>,
-    /** PDF files are intentionally not payloads; this is the reconnectable chapter manifest. */
-    val chapters: List<PdfChapterSnapshot> = emptyList(),
-) {
-    val archives
-        get() = comics.filter { it.sourceType == BookSourceType.IMPORTED_ARCHIVE }
-
-    val fileCount
-        get() = archives.size + pages.size + favorites.size + online.sumOf { it.pageFavorites.size }
-}
 
 /**
  * A portable snapshot, not a database image: restore allocates all paths and local row IDs anew.
@@ -109,7 +46,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         val open: () -> InputStream,
     )
 
-    private suspend fun capture(): Pair<LibrarySnapshot, List<Payload>> {
+    private suspend fun capture(): Pair<ByteArray, List<Payload>> {
         val comics = db.comicDao().observeAll().first()
         val albumIds =
             comics
@@ -176,49 +113,20 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                     record.pageFavorites.map(online::resolvePageFavoriteSnapshot)
                 }
         val snapshot =
-            LibrarySnapshot(
+            BackupContents(
                 version = BACKUP_VERSION,
                 groups = db.comicGroupDao().observeGroupsWithCount().first().map { it.group },
-                comics = comics.map { it.copy(uri = "", coverPath = null, folderId = null) },
-                pages = pages.map { it.copy(relativePath = "") },
+                comics = comics,
+                pages = pages,
                 bookmarks = db.bookmarkDao().observeAll().first().map { it.bookmark },
-                favorites =
-                    favorites.map {
-                        it.copy(imagePath = File(it.imagePath).extension, thumbnailPath = null)
-                    },
-                history =
-                    db.readingSessionDao().permanentSessions().map(ReadingSessionMapping::historySnapshot),
-                // Never include plugin settings, HTTP headers, image URLs or opaque plugin state.
-                online =
-                    records.map { record ->
-                        OnlineComicRecord(
-                            key = record.key,
-                            detail =
-                                record.detail?.let {
-                                    ComicDetail(it.sourceId, it.title, it.subtitle)
-                                },
-                            position = record.position,
-                            references = record.references,
-                            lastSeenAtMs = record.lastSeenAtMs,
-                            pageBookmarks = record.pageBookmarks,
-                            pageFavorites =
-                                record.pageFavorites.map {
-                                    it.copy(
-                                        snapshot =
-                                            it.snapshot.copy(
-                                                relativePath =
-                                                    File(it.snapshot.relativePath).extension
-                                            )
-                                    )
-                                },
-                            readingSessions = record.readingSessions,
-                        )
-                    },
+                favorites = favorites,
+                history = db.readingSessionDao().permanentSessions(),
+                online = records,
                 onlineGroups = db.onlineComicGroupDao().getAll(),
                 archiveTimes = times,
                 chapters = chapters,
             )
-        return snapshot to
+        return snapshot.encodeManifest() to
             (copies + files.map { file -> Payload(file.length(), null) { file.inputStream() } })
     }
 
@@ -226,8 +134,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         withContext(Dispatchers.IO) {
             ComicRepository.syncMutex.withLock {
                 albumFileMutex.withLock {
-                    val (snapshot, files) = capture()
-                    val metadata = Json.encodeToString(snapshot).encodeToByteArray()
+                    val (metadata, files) = capture()
                     check(
                         metadata.size <= MAX_METADATA &&
                             files.size <= MAX_FILES &&
@@ -296,8 +203,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         require(zip.nextEntry?.name == MANIFEST)
                         val metadata = ByteArrayOutputStream()
                         copyBounded(zip, metadata, MAX_METADATA.toLong())
-                        val data =
-                            Json.decodeFromString<LibrarySnapshot>(metadata.toString("UTF-8"))
+                        val data = BackupContents.decodeManifest(metadata.toString("UTF-8"))
                         require(data.version in 1..BACKUP_VERSION && data.fileCount in 0..MAX_FILES)
                         require(data.comics.distinctBy { it.id }.size == data.comics.size)
                         require(data.comics.distinctBy { it.fileKey }.size == data.comics.size)
@@ -407,7 +313,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
 
     /** Resolve all files before the transaction, without borrowing another book's history. */
     private suspend fun resolveArchives(
-        snapshot: LibrarySnapshot,
+        snapshot: BackupContents,
         keys: Map<Long, String>,
     ): Map<Long, ArchiveTarget> {
         val incomingKeys = snapshot.comics.mapTo(mutableSetOf()) { it.fileKey }
@@ -465,7 +371,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
     }
 
     private suspend fun merge(
-        snapshot: LibrarySnapshot,
+        snapshot: BackupContents,
         files: List<File>,
         resolved: Map<Long, ArchiveTarget>,
     ): String {
