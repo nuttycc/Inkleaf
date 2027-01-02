@@ -6,7 +6,7 @@
 
 ## 2. 已完成改动清单
 
-基线为 `a159de8`；审查代码与既有文档改动共 18 个本地提交，均未推送。本轮相关提交按时间顺序如下；路径均相对于仓库根目录，括号内列出关键符号和改动要点。
+基线为 `a159de8`。首轮 18 个提交后，`92ca205` 整合交接文档。接续的五批代码改动见第 4 节。所有提交均在本地。
 
 ### 下载、更新与构建环境
 
@@ -54,11 +54,16 @@
 - 未执行 Gradle 编译、单元测试、仪器测试、其他测试文件、真机/模拟器交互、插件联网、发布或推送。因此没有编译通过证据，也没有设备行为通过证据。
 - 已遇到并恢复的工具问题：首次抓取 JShell 输出出现 `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xd2 in position 0: invalid continuation byte`，改抓原始字节并用 gb18030 解码；首次创建 PSI 环境出现 `java.lang.IllegalStateException: Extensions storage is not registered`，创建环境前设置 `FrontendConfigurationKeysKt.setExtensionsStorage(...)` 后通过；首次递归解析把仓库 `.tmp` 外部源码纳入，输出 `Kotlin files parsed: 1603, PSI errors: 134137`，该结果已废弃，严格按 Git 跟踪清单重跑为 222/0；PowerShell 直接处理 Bash 花括号路径失败，改用 `rg -g`。
 
-## 4. 未完成事项与下一步第一条指令
+## 4. 接续结果与设备验证清单
 
-1. 新会话第一条指令：先读本文件，执行 `git status --short --branch`，再静态复核暂停阅读历史的备份范围，重点查看 `ReadingSessionDao.completedSessions`、`LibraryBackup.capture`、`LibraryBackup.merge`、`ReadingSessionMapping`，确认进程中断后最近可见会话是否会从备份中缺失。
-2. 根据复核结果先向用户确认“可续会话按最后检查点导出为已结束记录”的策略及跨设备冲突规则；得到选择后再改数据库/备份逻辑，不能自行猜测产品语义。
-3. 对确认的改动按小批 Conventional Commits 提交；用 Git 跟踪清单重跑 PSI 解析、`git diff --check` 和 Markdown 引用检查。不要编译 Gradle、写或运行测试、推送或加入图标草稿。
+- `95e0c49` 让 [备份与恢复](app/src/main/java/com/exio/inkleaf/data/LibraryBackup.kt) 覆盖所有已达标的本地历史。可续会话按最后持久化检查点导出为已结束快照，临时记录除外。恢复遇到相同 ID 时保留本机可续会话和已有明确结束原因的记录。仅当书籍键、开始时间相同，原记录结束原因是 UNKNOWN，检查点和累计时长均未倒退，且有进展或补齐结束原因时更新快照。UNKNOWN 也可能来自撤销删除。
+- `308f578` 让[本地阅读状态机](app/src/main/java/com/exio/inkleaf/data/ReadingSessionStateMachine.kt) 以单调时钟累计前台时长。检查点和结束时间不早于上个检查点。跨进程续读仍使用墙钟，若回拨至检查点之前则按原规则结束旧会话。
+- `01ffec5` 让 ZIP、图册和 PDF 的相册导出与收藏直写输出流。原尺寸 PDF 位图预计超过最大堆四分之一时拒绝生成并提示，阅读器指定尺寸的渲染保持原逻辑。`9056dd3` 让 ZIP 补封面走流式缩略图解码，限制长图采样高度。
+- `b9df3d3` 修复导出 v3 却仅接受 v1 至 v2 的故障。读写共用版本常量，恢复接受 v1 至 v3。旧收藏按来源、原页码和添加时间去重，不与带页面身份的新收藏混用，图册重排不改写旧快照的页码。
+- [更新解析器](app/src/main/java/com/exio/inkleaf/update/AppUpdateManifest.kt) 与[发布工作流](.github/workflows/android-release.yml) 的 schema 2 字段一致。CI 写入摘要和长度，客户端允许省略，提供时严格校验。本地远程跟踪引用 `origin/release-manifest` 的 `9e89eae` 已有版本号 1000749，保留现有递增和读取失败即停的策略。未联网确认最新版本，空仓库仍须先准备基线清单。
+- 接续后按 Git 清单重跑 Kotlin PSI，222 个文件、0 个语法错误。`git diff --check a159de8` 通过。未编译、未运行测试、未发布或推送。ADB 无连接设备。
+
+设备可用后优先核对 v22 升级至 v23、旧收藏与同页新收藏共存、图册重排、v3 备份重复导入、进程中断后历史恢复、跨设备连续快照合并和调时。另测长图与大 PDF 导出时的峰值内存、取消清理和相册文件完整性。
 
 ## 5. 关键约束与已排雷结论
 
@@ -68,4 +73,3 @@
 - 使用中文回复，工具调用保持英文；优先 Bun。必须运行 Bash 时使用 `D:\Program Files\Git\bin\bash.exe`。遵循 Material 3 Expressive，不开子代理。
 - 本轮已经采用并提交的收藏策略是：新收藏保存稳定页面身份；旧收藏或无法解析身份的记录只保留快照，不按页码猜测；数据库 v23 和备份 v3 已完成迁移代码，但仍需设备实测。
 - 已排雷：只读尺寸解码会使 `BitmapFactory.decode...` 返回 null，图像导入代码已按尺寸字段处理；无摘要下载不能安全复用旧文件；取消异常必须继续传播；`android sdk list` 即使列出平台仍返回 1，脚本已保留容错；全仓库递归 PSI 会误扫 `.tmp` 外部源码，必须使用 `git ls-files` 清单。
-- 仍需用户决定或设备复核：暂停历史备份范围与冲突规则、本地墙钟回拨时长策略、ZIP 长图和整页导出的峰值内存、更新清单摘要/长度的兼容性、首次发布基线，以及收藏身份迁移的真实设备场景。
