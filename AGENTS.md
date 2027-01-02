@@ -26,11 +26,15 @@
 
 | 任务 | 入口与维护时机 |
 | --- | --- |
+| 代码审查、缺陷与性能 | [code-review](.agents/skills/code-review/SKILL.md)：确定版本和范围，从调用方追到结果，按需加载专项指引。 |
+| 架构分析、解耦与重构 | [architecture](.agents/skills/architecture/SKILL.md)：默认只读审计。规划和实施按用户要求分开。 |
 | 领域概念与中文命名 | [CONTEXT.md](CONTEXT.md)：新增概念或改变术语含义时更新。 |
 | 状态、取消、重试、进程恢复 | [STATE-MACHINES.md](STATE-MACHINES.md)：状态归属、事件顺序或恢复规则变化时更新对应行。 |
 | 产品取舍、视觉与交互 | [PRODUCT.md](PRODUCT.md) 定优先级，[DESIGN.md](DESIGN.md) 记可复用的设计规则与例外。 |
 | 页面入口、返回与能力差异 | [UI-MAP.md](UI-MAP.md)：路径或可用操作变化时更新。 |
-| 界面走查与复核 | 按 [UI-REVIEW.md](UI-REVIEW.md) 走查，在 [UI-ISSUES.md](UI-ISSUES.md) 查重和跟进。只读请求仅在对话中反馈。 |
+| 界面走查与复核 | 按 [ui-review](.agents/skills/ui-review/SKILL.md) 走查，在 [UI-ISSUES.md](UI-ISSUES.md) 查重和跟进。只读请求仅在对话中反馈。 |
+
+自维护技能按能力命名，避免使用应用名。上游版本、取舍与许可见 [UPSTREAM.md](.agents/skills/UPSTREAM.md)。
 
 ## 调研与验证
 
