@@ -12,16 +12,13 @@ data class AppUpdateEntry(
     val apkUrl: String,
     val releaseNotes: String? = null,
     val publishedAt: String? = null,
-    val sha256: String? = null,
+    val sha256: String,
     val sizeBytes: Long? = null,
 )
 
 /** Root document of the remote app update manifest. */
 @Serializable
-data class AppUpdateManifest(
-    val schemaVersion: Int,
-    val release: AppUpdateEntry? = null,
-)
+data class AppUpdateManifest(val schemaVersion: Int, val release: AppUpdateEntry? = null)
 
 /** Result of comparing the remote manifest against the running app. */
 sealed interface AppUpdateCheckResult {
@@ -58,7 +55,7 @@ object AppUpdateManifestParser {
         if (sizeBytes != null && sizeBytes <= 0L) {
             throw AppUpdateManifestException("更新清单中的安装包大小无效")
         }
-        if (sha256 != null && !sha256.matches(Regex("[0-9a-fA-F]{64}"))) {
+        if (!sha256.matches(Regex("[0-9a-fA-F]{64}"))) {
             throw AppUpdateManifestException("更新清单中的安装包校验值无效")
         }
     }
