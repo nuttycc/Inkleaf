@@ -172,9 +172,9 @@ class ReaderViewModel(
                                 )
                                 .also { it.begin() }
                     }
-                    observeFavorites(comic.fileKey)
                     val opened = openVolume(comic)
                     volume = opened
+                    observeFavorites(comic.fileKey, opened)
                     val persistedPage =
                         when {
                             comic.lastReadAt <= 0L -> null
@@ -217,7 +217,7 @@ class ReaderViewModel(
                             favorites = favoriteRepo,
                             comic = comic,
                             volume = opened,
-                            favoriteAt = { favoritePages[it] },
+                            favoriteAt = { favoritePages[it.anchorPage] },
                             bookmarkMutationMutex = bookmarkMutationMutex,
                         )
                     sessionRecorder?.pageVisible(positionSnapshot(opened, safeStartPage))
@@ -425,13 +425,24 @@ class ReaderViewModel(
         readerMessage = null
     }
 
-    private fun observeFavorites(sourceFileKey: String) {
+    private fun observeFavorites(sourceFileKey: String, opened: ComicVolume) {
         if (isPreview || observedFavoriteSource == sourceFileKey) return
         observedFavoriteSource = sourceFileKey
         viewModelScope.launch {
             favoriteRepo.observeForSource(sourceFileKey).collect { favorites ->
+                val resolved =
+                    withContext(Dispatchers.IO) {
+                        favorites.mapNotNull { favorite ->
+                            val page =
+                                favorite.pageIdentity
+                                    ?.takeIf(String::isNotBlank)
+                                    ?.let(opened::findPageByIdentity)
+                                    ?.takeIf { it in 0 until opened.totalPageCount }
+                            page?.let { it to favorite }
+                        }
+                    }
                 favoritePages.clear()
-                favorites.forEach { favoritePages[it.pageIndex] = it }
+                resolved.forEach { (page, favorite) -> favoritePages[page] = favorite }
             }
         }
     }

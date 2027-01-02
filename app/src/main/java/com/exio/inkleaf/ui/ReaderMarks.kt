@@ -110,7 +110,7 @@ internal class OfflineReaderMarks(
     private val favorites: FavoriteRepository,
     private val comic: ComicEntity,
     private val volume: ComicVolume,
-    private val favoriteAt: (Int) -> FavoritePageEntity?,
+    private val favoriteAt: (ReaderPageRef) -> FavoritePageEntity?,
     private val bookmarkMutationMutex: Mutex,
 ) : ReaderMarks {
     private val bookmarkGate = ReaderMarkGate()
@@ -139,13 +139,19 @@ internal class OfflineReaderMarks(
     override suspend fun toggleFavorite(page: ReaderPageRef): ReaderMarkOutcome {
         if (!favoriteGate.enter(page)) return ReaderMarkOutcome.Ignored
         return try {
-            val existing = favoriteAt(page.anchorPage)
+            val existing = favoriteAt(page)
             if (existing != null) {
                 favorites.remove(existing)
                 ReaderMarkOutcome.Removed(ReaderMarkKind.FAVORITE)
             } else {
                 val bytes = volume.loadPageBytes(page.anchorPage)
-                favorites.addSnapshot(comic, page.anchorPage, volume.totalPageCount, bytes)
+                favorites.addSnapshot(
+                    comic = comic,
+                    pageIndex = page.anchorPage,
+                    pageIdentity = volume.pageIdentity(page.anchorPage),
+                    pageCount = volume.totalPageCount,
+                    pageBytes = bytes,
+                )
                 ReaderMarkOutcome.Added(ReaderMarkKind.FAVORITE)
             }
         } catch (e: CancellationException) {

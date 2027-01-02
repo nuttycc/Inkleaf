@@ -29,7 +29,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     // v20 tracks unread additions by PDF file, independently of the book's last read time.
     // v21 preserves PDF bookmark and history identities when a series changes document providers.
     // v22 keeps the digest of converted archives separate from their original library identity.
-    version = 22,
+    // v23 stores stable page identities for local favorite snapshots.
+    version = 23,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -74,6 +75,7 @@ abstract class AppDatabase : RoomDatabase() {
                                 MIGRATION_19_20,
                                 MIGRATION_20_21,
                                 MIGRATION_21_22,
+                                MIGRATION_22_23,
                             )
                             .fallbackToDestructiveMigrationFrom(
                                 dropAllTables = true,
@@ -94,6 +96,22 @@ abstract class AppDatabase : RoomDatabase() {
                     )
                     db.execSQL(
                         "CREATE INDEX index_comics_archiveContentKey ON comics (archiveContentKey)"
+                    )
+                }
+            }
+
+        private val MIGRATION_22_23 =
+            object : Migration(22, 23) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL("ALTER TABLE favorite_pages ADD COLUMN pageIdentity TEXT")
+                    db.execSQL("DROP INDEX IF EXISTS index_favorite_pages_sourceFileKey_pageIndex")
+                    db.execSQL(
+                        "CREATE INDEX index_favorite_pages_sourceFileKey_pageIndex " +
+                            "ON favorite_pages (sourceFileKey, pageIndex)"
+                    )
+                    db.execSQL(
+                        "CREATE UNIQUE INDEX index_favorite_pages_sourceFileKey_pageIdentity " +
+                            "ON favorite_pages (sourceFileKey, pageIdentity)"
                     )
                 }
             }

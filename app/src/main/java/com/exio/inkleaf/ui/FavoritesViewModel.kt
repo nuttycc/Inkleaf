@@ -39,13 +39,18 @@ class FavoritesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openSource(favorite: FavoritePageEntity, onOpen: (Long, Int) -> Unit) {
+    fun openSource(favorite: FavoritePageEntity, onOpen: (Long, Int?, String?) -> Unit) {
         viewModelScope.launch {
+            val pageIdentity = favorite.pageIdentity?.takeIf(String::isNotBlank)
+            if (pageIdentity == null) {
+                message = "无法确认原书中的页面，收藏图片仍可查看"
+                return@launch
+            }
             val comic = repo.findSourceComic(favorite)
             if (comic == null) {
                 message = "原书已不在书架"
             } else {
-                onOpen(comic.id, favorite.pageIndex)
+                onOpen(comic.id, favorite.pageIndex, pageIdentity)
             }
         }
     }

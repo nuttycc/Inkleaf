@@ -19,6 +19,15 @@ interface FavoriteDao {
     )
     suspend fun getBySourcePage(sourceFileKey: String, pageIndex: Int): FavoritePageEntity?
 
+    @Query(
+        "SELECT * FROM favorite_pages " +
+            "WHERE sourceFileKey = :sourceFileKey AND pageIdentity = :pageIdentity LIMIT 1"
+    )
+    suspend fun getBySourcePageIdentity(
+        sourceFileKey: String,
+        pageIdentity: String,
+    ): FavoritePageEntity?
+
     @Insert suspend fun insert(favorite: FavoritePageEntity): Long
 
     @Query("DELETE FROM favorite_pages WHERE id = :id") suspend fun deleteById(id: Long)

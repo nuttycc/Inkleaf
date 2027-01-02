@@ -9,7 +9,8 @@ import androidx.room.PrimaryKey
     tableName = "favorite_pages",
     indices =
         [
-            Index(value = ["sourceFileKey", "pageIndex"], unique = true),
+            Index(value = ["sourceFileKey", "pageIndex"]),
+            Index(value = ["sourceFileKey", "pageIdentity"], unique = true),
             Index(value = ["sourceComicId"]),
         ],
 )
@@ -20,6 +21,8 @@ data class FavoritePageEntity(
     val sourceFileKey: String,
     val sourceTitle: String,
     val pageIndex: Int,
+    /** Stable source-specific page identity; null means this legacy snapshot cannot be remapped. */
+    val pageIdentity: String? = null,
     val pageCount: Int,
     val imagePath: String,
     val thumbnailPath: String?,

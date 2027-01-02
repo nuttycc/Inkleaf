@@ -47,7 +47,7 @@ import java.io.File
 fun FavoriteViewerScreen(
     favoriteId: Long,
     onBack: () -> Unit,
-    onOpenComicPage: (Long, Int) -> Unit,
+    onOpenComicPage: (Long, Int?, String?) -> Unit,
     onExitWithMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: FavoritesViewModel = viewModel(),

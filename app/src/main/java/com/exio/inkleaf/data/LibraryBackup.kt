@@ -177,7 +177,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 }
         val snapshot =
             LibrarySnapshot(
-                version = 2,
+                version = 3,
                 groups = db.comicGroupDao().observeGroupsWithCount().first().map { it.group },
                 comics = comics.map { it.copy(uri = "", coverPath = null, folderId = null) },
                 pages = pages.map { it.copy(relativePath = "") },
@@ -699,12 +699,14 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                     AlbumRepository.albumUri(id),
                                     AlbumRepository.albumFileKey(id),
                                 )
-                                db.albumPageDao()
-                                    .insertAll(
-                                        content.mapIndexed { index, (page, source) ->
-                                            restorePage(id, page, source, index)
-                                        }
-                                    )
+                                val restoredPages =
+                                    content.mapIndexed { index, (page, source) ->
+                                        restorePage(id, page, source, index)
+                                    }
+                                db.albumPageDao().insertAll(restoredPages)
+                                restoredPages.forEach { page ->
+                                    albumPagePositions[page.id] = page.position
+                                }
                             }
                             checkNotNull(dao.getById(id))
                         }
@@ -745,13 +747,26 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 }
                 snapshot.favorites.forEachIndexed { index, favorite ->
                     val comic = local[favorite.sourceFileKey]
+                    val pageIdentity = favorite.pageIdentity?.takeIf(String::isNotBlank)
                     val page =
-                        albumPositions[favorite.sourceFileKey]?.get(favorite.pageIndex)
-                            ?: favorite.pageIndex
+                        if (pageIdentity == null) {
+                            albumPositions[favorite.sourceFileKey]?.get(favorite.pageIndex)
+                                ?: favorite.pageIndex
+                        } else if (comic?.sourceType == BookSourceType.CREATED_ALBUM) {
+                            albumPagePositions[pageIdentity] ?: favorite.pageIndex
+                        } else {
+                            favorite.pageIndex
+                        }
                     require(page >= 0)
                     val key =
                         comic?.fileKey ?: unlinkedFavoriteKey(favorite) ?: return@forEachIndexed
-                    if (db.favoriteDao().getBySourcePage(key, page) == null) {
+                    val existing =
+                        if (pageIdentity == null) {
+                            db.favoriteDao().getBySourcePage(key, page)
+                        } else {
+                            db.favoriteDao().getBySourcePageIdentity(key, pageIdentity)
+                        }
+                    if (existing == null) {
                         require(extension.matches(favorite.imagePath))
                         val target =
                             File(
@@ -819,7 +834,13 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         val prefix = "restore:favorite:${favorite.addedAt}:"
         val original = favorite.sourceFileKey.removePrefix(prefix)
         if (!original.startsWith("album:")) return favorite.sourceFileKey
-        val previous = db.favoriteDao().getBySourcePage(original, favorite.pageIndex)
+        val pageIdentity = favorite.pageIdentity?.takeIf(String::isNotBlank)
+        val previous =
+            if (pageIdentity == null) {
+                db.favoriteDao().getBySourcePage(original, favorite.pageIndex)
+            } else {
+                db.favoriteDao().getBySourcePageIdentity(original, pageIdentity)
+            }
         if (
             previous != null &&
                 previous.addedAt == favorite.addedAt &&

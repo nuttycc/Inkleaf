@@ -32,11 +32,19 @@ class FavoriteRepository(context: Context) {
     suspend fun addSnapshot(
         comic: ComicEntity,
         pageIndex: Int,
+        pageIdentity: String?,
         pageCount: Int,
         pageBytes: ByteArray,
     ): FavoritePageEntity =
         withContext(Dispatchers.IO) {
-            favoriteDao.getBySourcePage(comic.fileKey, pageIndex)?.let {
+            val stablePageIdentity = pageIdentity?.takeIf(String::isNotBlank)
+            val existing =
+                if (stablePageIdentity != null) {
+                    favoriteDao.getBySourcePageIdentity(comic.fileKey, stablePageIdentity)
+                } else {
+                    favoriteDao.getBySourcePage(comic.fileKey, pageIndex)
+                }
+            existing?.let {
                 return@withContext it
             }
 
@@ -53,6 +61,7 @@ class FavoriteRepository(context: Context) {
                     sourceFileKey = comic.fileKey,
                     sourceTitle = comic.title,
                     pageIndex = pageIndex,
+                    pageIdentity = stablePageIdentity,
                     pageCount = pageCount,
                     imagePath = imageFile.absolutePath,
                     thumbnailPath = thumbnailFile?.absolutePath,

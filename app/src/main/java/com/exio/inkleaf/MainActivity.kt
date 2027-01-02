@@ -676,8 +676,14 @@ class MainActivity : AppCompatActivity() {
                             FavoriteViewerScreen(
                                 favoriteId = route.favoriteId,
                                 onBack = { outerNavController.popBackStack() },
-                                onOpenComicPage = { id, page ->
-                                    outerNavController.navigate(ReaderRoute(id, page))
+                                onOpenComicPage = { id, page, pageIdentity ->
+                                    outerNavController.navigate(
+                                        ReaderRoute(
+                                            comicId = id,
+                                            initialPage = page,
+                                            initialPageIdentity = pageIdentity,
+                                        )
+                                    )
                                 },
                                 onExitWithMessage = { message ->
                                     outerNavController.previousBackStackEntry
