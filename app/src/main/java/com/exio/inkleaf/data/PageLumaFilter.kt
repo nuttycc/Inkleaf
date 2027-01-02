@@ -11,17 +11,22 @@ import kotlinx.coroutines.ensureActive
 /** Read each pixel once. Retain unmodified overlap even when sharpening the output in place. */
 internal suspend fun Bitmap.forEachPageBand(
     filter: PageLumaFilter?,
+    firstRow: Int = 0,
+    endRow: Int = height,
+    workers: Int = 1,
     consume: (pixels: IntArray, top: Int, rows: Int) -> Unit,
 ) {
-    val band = minOf(height, 96, 196608 / width)
+    // Only unfiltered bands are independent. Split the existing scratch space across workers.
+    require(filter == null || (firstRow == 0 && endRow == height && workers == 1))
+    val band = minOf(endRow - firstRow, 96, (196608 / width / workers).coerceAtLeast(1))
     val margin = filter?.margin ?: 0
     val capacity = (band + 2 * margin) * width
     val input = IntArray(capacity)
     val output = if (filter != null) IntArray(band * width) else input
     val buffers = filter?.let { LumaBuffers(capacity, it.guided) }
-    for (top in 0 until height step band) {
+    for (top in firstRow until endRow step band) {
         currentCoroutineContext().ensureActive()
-        val rows = minOf(band, height - top)
+        val rows = minOf(band, endRow - top)
         val above = minOf(margin, top)
         val below = minOf(margin, height - top - rows)
         // The last margin rows of the previous band are still at the front of input.
