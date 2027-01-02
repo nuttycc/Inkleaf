@@ -40,7 +40,7 @@ class FavoriteRepository(context: Context) {
                 if (stablePageIdentity != null) {
                     favoriteDao.getBySourcePageIdentity(comic.fileKey, stablePageIdentity)
                 } else {
-                    favoriteDao.getBySourcePage(comic.fileKey, pageIndex)
+                    favoriteDao.legacySnapshot(comic.fileKey, pageIndex, addedAt = null)
                 }
             existing?.let {
                 return@withContext it

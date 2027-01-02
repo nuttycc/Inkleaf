@@ -177,7 +177,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                 }
         val snapshot =
             LibrarySnapshot(
-                version = 3,
+                version = BACKUP_VERSION,
                 groups = db.comicGroupDao().observeGroupsWithCount().first().map { it.group },
                 comics = comics.map { it.copy(uri = "", coverPath = null, folderId = null) },
                 pages = pages.map { it.copy(relativePath = "") },
@@ -186,7 +186,8 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                     favorites.map {
                         it.copy(imagePath = File(it.imagePath).extension, thumbnailPath = null)
                     },
-                history = db.readingSessionDao().permanentSessions().map(ReadingSessionMapping::historySnapshot),
+                history =
+                    db.readingSessionDao().permanentSessions().map(ReadingSessionMapping::historySnapshot),
                 // Never include plugin settings, HTTP headers, image URLs or opaque plugin state.
                 online =
                     records.map { record ->
@@ -297,7 +298,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         copyBounded(zip, metadata, MAX_METADATA.toLong())
                         val data =
                             Json.decodeFromString<LibrarySnapshot>(metadata.toString("UTF-8"))
-                        require(data.version in 1..2 && data.fileCount in 0..MAX_FILES)
+                        require(data.version in 1..BACKUP_VERSION && data.fileCount in 0..MAX_FILES)
                         require(data.comics.distinctBy { it.id }.size == data.comics.size)
                         require(data.comics.distinctBy { it.fileKey }.size == data.comics.size)
                         var left =
@@ -522,7 +523,6 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         val dao = db.comicDao()
         val local = mutableMapOf<String, ComicEntity>()
         val ids = mutableMapOf<Long, Long>()
-        val albumPositions = mutableMapOf<String, Map<Int, Int>>()
         val albumPagePositions = mutableMapOf<String, Int>()
 
         suspend fun mergeAlbum(
@@ -561,7 +561,6 @@ internal class LibraryBackup(private val app: InkleafApplication) {
             ) {
                 dao.setMissing(listOf(existing.id), false)
             }
-            albumPositions[comic.fileKey] = positions
             if (comic.lastReadAt > existing.lastReadAt) {
                 val page =
                     content.firstOrNull { it.first.id == comic.lastReadPageId }?.first
@@ -761,10 +760,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                     val comic = local[favorite.sourceFileKey]
                     val pageIdentity = favorite.pageIdentity?.takeIf(String::isNotBlank)
                     val page =
-                        if (pageIdentity == null) {
-                            albumPositions[favorite.sourceFileKey]?.get(favorite.pageIndex)
-                                ?: favorite.pageIndex
-                        } else if (comic?.sourceType == BookSourceType.CREATED_ALBUM) {
+                        if (pageIdentity != null && comic?.sourceType == BookSourceType.CREATED_ALBUM) {
                             albumPagePositions[pageIdentity] ?: favorite.pageIndex
                         } else {
                             favorite.pageIndex
@@ -774,7 +770,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                         comic?.fileKey ?: unlinkedFavoriteKey(favorite) ?: return@forEachIndexed
                     val existing =
                         if (pageIdentity == null) {
-                            db.favoriteDao().getBySourcePage(key, page)
+                            db.favoriteDao().legacySnapshot(key, page, favorite.addedAt)
                         } else {
                             db.favoriteDao().getBySourcePageIdentity(key, pageIdentity)
                         }
@@ -793,6 +789,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                                     sourceComicId = comic?.id ?: 0,
                                     sourceFileKey = key,
                                     pageIndex = page,
+                                    pageIdentity = pageIdentity,
                                     pageCount =
                                         if (comic?.sourceType == BookSourceType.CREATED_ALBUM)
                                             comic.pageCount
@@ -849,7 +846,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
         val pageIdentity = favorite.pageIdentity?.takeIf(String::isNotBlank)
         val previous =
             if (pageIdentity == null) {
-                db.favoriteDao().getBySourcePage(original, favorite.pageIndex)
+                db.favoriteDao().legacySnapshot(original, favorite.pageIndex, favorite.addedAt)
             } else {
                 db.favoriteDao().getBySourcePageIdentity(original, pageIdentity)
             }
@@ -933,6 +930,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
     }
 
     private companion object {
+        const val BACKUP_VERSION = 3
         const val MANIFEST = "inkleaf.json"
         const val MAX_METADATA = 32 * 1024 * 1024
         const val MAX_FILES = 100_000

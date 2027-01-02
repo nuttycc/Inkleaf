@@ -15,9 +15,14 @@ interface FavoriteDao {
 
     @Query(
         "SELECT * FROM favorite_pages " +
-            "WHERE sourceFileKey = :sourceFileKey AND pageIndex = :pageIndex LIMIT 1"
+            "WHERE sourceFileKey = :sourceFileKey AND pageIndex = :pageIndex " +
+            "AND pageIdentity IS NULL AND (:addedAt IS NULL OR addedAt = :addedAt) LIMIT 1"
     )
-    suspend fun getBySourcePage(sourceFileKey: String, pageIndex: Int): FavoritePageEntity?
+    suspend fun legacySnapshot(
+        sourceFileKey: String,
+        pageIndex: Int,
+        addedAt: Long?,
+    ): FavoritePageEntity?
 
     @Query(
         "SELECT * FROM favorite_pages " +
