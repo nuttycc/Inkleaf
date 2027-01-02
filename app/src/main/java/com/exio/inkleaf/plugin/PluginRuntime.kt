@@ -11,6 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -130,6 +132,17 @@ class PluginRuntimeManager(
             removeLocked(pluginId)
             describeCache?.clear(pluginId)
             store.uninstall(pluginId)
+        }
+    }
+
+    /** Let the current call finish with its old settings; the next one must start a new isolate. */
+    internal suspend fun commitSettings(pluginId: String, persist: suspend () -> Unit) {
+        permit(pluginId).withPermit {
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                persist()
+                reload(pluginId)
+            }
         }
     }
 

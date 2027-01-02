@@ -33,7 +33,14 @@ class SourceDetailViewModel(app: Application) : AndroidViewModel(app) {
                     pluginId: String,
                     values: Map<String, String>,
                     settingIds: Set<String>,
-                ) = app().pluginSettingsRepository.setValues(pluginId, values, settingIds)
+                ) {
+                    // A background session check with the previous settings can hold the permit.
+                    reconcileJob?.cancel()
+                    app().pluginManager.saveSettings(pluginId, values, settingIds)
+                    if (pluginId != this@SourceDetailViewModel.pluginId) {
+                        throw CancellationException("Source changed while saving settings")
+                    }
+                }
 
                 override suspend fun clear(pluginId: String) =
                     app().pluginSettingsRepository.clear(pluginId)

@@ -7,17 +7,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Persistence behind [SourceSettingsDraft]. */
 internal interface SourceSettingsStore {
+    /** Returns after the previous runtime and its derived content have been invalidated. */
     suspend fun setValues(pluginId: String, values: Map<String, String>, settingIds: Set<String>)
 
     suspend fun clear(pluginId: String)
 }
 
 /**
- * Owns the values shown by the source detail screen and the rule that an edit becomes durable before
- * an action runs. The revision pair keeps an edit made while a save is in flight from being marked
- * persisted, so the next flush persists it.
+ * Owns the values shown by the source detail screen and the rule that an edit becomes durable
+ * before an action runs. Only the revision that finished saving can be marked persisted.
  */
 internal class SourceSettingsDraft(private val store: SourceSettingsStore) {
     private val _values = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -49,21 +48,19 @@ internal class SourceSettingsDraft(private val store: SourceSettingsStore) {
 
     fun hasPending(): Boolean = settingsRevision.get() != persistedSettingsRevision.get()
 
-    /**
-     * Persists the pending snapshot under the save mutex. An edit that lands while the save is in
-     * flight leaves a newer revision behind, so the next flush persists it too.
-     */
+    /** Drain edits that arrive during a save before navigating away or running an action. */
     suspend fun flush(pluginId: String) {
         saveMutex.withLock {
-            val revision = settingsRevision.get()
-            if (revision == persistedSettingsRevision.get()) return@withLock
-            val values = _values.value
-            val settingIds =
-                checkNotNull(authoritativeSettingIds) {
-                    "Plugin setting descriptors are unavailable"
-                }
-            store.setValues(pluginId, values, settingIds)
-            persistedSettingsRevision.set(revision)
+            while (hasPending()) {
+                val revision = settingsRevision.get()
+                val values = _values.value
+                val settingIds =
+                    checkNotNull(authoritativeSettingIds) {
+                        "Plugin setting descriptors are unavailable"
+                    }
+                store.setValues(pluginId, values, settingIds)
+                persistedSettingsRevision.set(revision)
+            }
         }
     }
 

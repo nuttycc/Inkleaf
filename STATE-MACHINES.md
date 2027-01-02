@@ -119,7 +119,8 @@
 | 隐 | `PluginNetworkPolicy`、`DohFallbackDns` | 路由与域名校验 → 系统解析、后备解析或失败；请求取消和网络变化影响重试。各路径均保留地址访问约束。 |
 | 隐 | `PluginDescribeCache`、`PluginBrowseRepository` | 内存/磁盘命中 → 过期刷新、按键串行发布或清除。源代次和首屏修订号制约迟到写入。 |
 | 隐 | `SourceDetailViewModel.load/describe/launchOperation` | 载入源 → 读取设置与动作、观察账号 → 部分失败重试；切源取消旧任务。保存、动作、重置、恢复和卸载受忙碌状态约束。 |
-| 隐 | `SourceSettingsDraft`、`SourceDetailScreen` | 描述符确定可持久化项 → 编辑、保护值确认或取消 → 返回/执行动作前写入。修订号保证保存中产生的新编辑仍待写。 |
+| 隐 | `SourceSettingsDraft`、`SourceDetailScreen` | 描述符确定可持久化项 → 编辑、保护值确认或取消 → 返回或执行动作前保存。每次只确认已成功应用的修订，保存期间的新编辑接着写，失败保留草稿供重试。 |
+| 隐 | `PluginManager.saveSettings`、`PluginRuntimeManager.commitSettings` | 有待保存的设置时取消详情页的后台会话检查。等待同源调用结束 → 写入设置、回收旧实例、清除描述缓存 → 释放调用许可 → 清除浏览缓存、使详情和章节过期。 |
 | 混 | `SourceActionRunner`、`SourceSessionHint`、`PluginSessionStateRepository` | 登录/退出结果改变提示；要求认证使提示失效；会话检查按修订号对账。账号写入绑定当前身份，显示提示不能替代服务端鉴权。 |
 | 隐 | `SourceAccountsScreen`、`AccountSheet` | 读取各源 → 空、部分失败或账号列表 → 进入账号、登录、退出、修改联动偏好 → 返回刷新。切换账号时核对收藏夹和订阅归属。 |
 

@@ -6,6 +6,8 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -74,14 +76,28 @@ class PluginManager(
             if (result != null) markAvailable(pluginId)
         }
 
-    /**
-     * Drops everything derived from a source's current runtime after its behavior changed — its
-     * loaded runtime, its cached browse listings, and its cached metadata. Callers that mutate a
-     * source's settings or run an action route through here instead of reaching for the individual
-     * caches, so the invalidation rules live in one place.
-     */
+    /** A draft revision is applied only after both the settings write and invalidation succeed. */
+    internal suspend fun saveSettings(
+        pluginId: String,
+        values: Map<String, String>,
+        descriptorIds: Set<String>,
+    ) {
+        runtimeManager.commitSettings(pluginId) {
+            checkNotNull(settingsRepository).setValues(pluginId, values, descriptorIds)
+        }
+        // A browse refresh can hold its cache lock while waiting for the plugin permit.
+        // Release the permit first, then finish invalidation even if the screen goes away.
+        withContext(NonCancellable) { invalidateContent(pluginId) }
+        currentCoroutineContext().ensureActive()
+    }
+
+    /** Drops the runtime and cached content after an action or settings reset. */
     suspend fun invalidateDerivedData(pluginId: String) {
         runtimeManager.reload(pluginId)
+        invalidateContent(pluginId)
+    }
+
+    private suspend fun invalidateContent(pluginId: String) {
         browseRepository?.clear(pluginId)
         invalidateMetadata(pluginId)
     }
