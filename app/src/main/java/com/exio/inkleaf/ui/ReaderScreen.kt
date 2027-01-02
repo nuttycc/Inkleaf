@@ -274,12 +274,7 @@ fun ReaderScreen(
             isImporting = viewModel.isImporting,
             onPageChanged = { _, page -> viewModel.saveProgress(page) },
             onPageReady = if (isPreview) null else viewModel::onPageReady,
-            onPageDirectionChanged = settingsViewModel::setPageDirection,
-            onStageBackgroundChanged = settingsViewModel::setStageBackground,
-            onPageStatusPositionChanged = settingsViewModel::setPageStatusPosition,
-            onPageStatusColorChanged = settingsViewModel::setPageStatusColor,
-            onImagesChanged = settingsViewModel::updateImages,
-            onBookImageOverrideChanged = settingsViewModel::setBookImageOverride,
+            settings = settingsViewModel.actions,
             readerMessage = viewModel.readerMessage,
             onReaderMessageConsumed = viewModel::consumeReaderMessage,
         )
@@ -950,17 +945,13 @@ private fun ComicPager(
                             ReaderImageSettingsPanel(
                                 settings = settings,
                                 comparison = comparison,
-                                onChange = actions.onImagesChanged,
-                                onOverride = actions.onBookImageOverrideChanged,
+                                actions = actions.settings,
                                 onBack = { editingImages = false },
                             )
                         } else {
                             ReaderSettingsPanelContent(
                                 settings = settings,
-                                onPageDirectionChanged = actions.onPageDirectionChanged,
-                                onStageBackgroundChanged = actions.onStageBackgroundChanged,
-                                onPageStatusPositionChanged = actions.onPageStatusPositionChanged,
-                                onPageStatusColorChanged = actions.onPageStatusColorChanged,
+                                actions = actions.settings,
                                 onOpenImages = if (currentVolume.supportsImageProcessing) {
                                     { editingImages = true }
                                 } else null,

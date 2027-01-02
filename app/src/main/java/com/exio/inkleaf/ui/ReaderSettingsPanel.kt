@@ -84,10 +84,7 @@ internal fun readerPageStatusContainerColor(tone: ReaderPageStatusTone): Color =
 @Composable
 internal fun ReaderSettingsPanelContent(
     settings: ReaderSettings,
-    onPageDirectionChanged: (ReaderPageDirection) -> Unit,
-    onStageBackgroundChanged: (ReaderStageBackground) -> Unit,
-    onPageStatusPositionChanged: (ReaderPageStatusPosition) -> Unit,
-    onPageStatusColorChanged: (ReaderPageStatusColor) -> Unit,
+    actions: ReaderSettingsActions,
     onOpenImages: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
@@ -136,7 +133,7 @@ internal fun ReaderSettingsPanelContent(
             ReaderTextChoices(
                 choices = ReaderPageDirection.entries,
                 selected = settings.pageDirection,
-                onSelect = onPageDirectionChanged,
+                onSelect = actions.onPageDirectionChanged,
                 label = ::readerPageDirectionLabel,
             )
         }
@@ -151,7 +148,7 @@ internal fun ReaderSettingsPanelContent(
             ReaderColorChoices(
                 choices = ReaderStageBackground.entries,
                 selected = settings.stageBackground,
-                onSelect = onStageBackgroundChanged,
+                onSelect = actions.onStageBackgroundChanged,
                 color = ::readerStageBackgroundColor,
                 label = ::readerStageBackgroundLabel,
             )
@@ -171,7 +168,7 @@ internal fun ReaderSettingsPanelContent(
             ReaderTextChoices(
                 choices = orderedPositions,
                 selected = settings.pageStatusPosition,
-                onSelect = onPageStatusPositionChanged,
+                onSelect = actions.onPageStatusPositionChanged,
                 label = ::readerPageStatusPositionLabel,
             )
         }
@@ -186,7 +183,7 @@ internal fun ReaderSettingsPanelContent(
             ReaderColorChoices(
                 choices = ReaderPageStatusColor.entries,
                 selected = settings.pageStatusColor,
-                onSelect = onPageStatusColorChanged,
+                onSelect = actions.onPageStatusColorChanged,
                 color = {
                     when (it) {
                         ReaderPageStatusColor.AUTO -> null

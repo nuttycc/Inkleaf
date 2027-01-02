@@ -15,6 +15,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+internal class ReaderSettingsActions(
+    val onPageDirectionChanged: (ReaderPageDirection) -> Unit,
+    val onStageBackgroundChanged: (ReaderStageBackground) -> Unit,
+    val onPageStatusPositionChanged: (ReaderPageStatusPosition) -> Unit,
+    val onPageStatusColorChanged: (ReaderPageStatusColor) -> Unit,
+    val onImagesChanged: ((ReaderImageSettings) -> ReaderImageSettings) -> Unit,
+    val onBookImageOverrideChanged: (Boolean) -> Unit,
+)
+
 internal class ReaderSettingsViewModel(app: Application, private val book: String?) : AndroidViewModel(app) {
     private val repository = ReaderSettingsRepository(app)
 
@@ -26,27 +35,25 @@ internal class ReaderSettingsViewModel(app: Application, private val book: Strin
             null,
         )
 
-    fun updateImages(change: (ReaderImageSettings) -> ReaderImageSettings) {
-        viewModelScope.launch { repository.updateImages(book, change) }
-    }
-
-    fun setBookImageOverride(enabled: Boolean) {
-        if (book != null) viewModelScope.launch { repository.setBookImageOverride(book, enabled) }
-    }
-
-    fun setPageDirection(value: ReaderPageDirection) {
-        viewModelScope.launch { repository.setPageDirection(value) }
-    }
-
-    fun setStageBackground(value: ReaderStageBackground) {
-        viewModelScope.launch { repository.setStageBackground(value) }
-    }
-
-    fun setPageStatusPosition(value: ReaderPageStatusPosition) {
-        viewModelScope.launch { repository.setPageStatusPosition(value) }
-    }
-
-    fun setPageStatusColor(value: ReaderPageStatusColor) {
-        viewModelScope.launch { repository.setPageStatusColor(value) }
-    }
+    val actions =
+        ReaderSettingsActions(
+            onPageDirectionChanged = { value ->
+                viewModelScope.launch { repository.setPageDirection(value) }
+            },
+            onStageBackgroundChanged = { value ->
+                viewModelScope.launch { repository.setStageBackground(value) }
+            },
+            onPageStatusPositionChanged = { value ->
+                viewModelScope.launch { repository.setPageStatusPosition(value) }
+            },
+            onPageStatusColorChanged = { value ->
+                viewModelScope.launch { repository.setPageStatusColor(value) }
+            },
+            onImagesChanged = { change ->
+                viewModelScope.launch { repository.updateImages(book, change) }
+            },
+            onBookImageOverrideChanged = { enabled ->
+                if (book != null) viewModelScope.launch { repository.setBookImageOverride(book, enabled) }
+            },
+        )
 }

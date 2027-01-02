@@ -53,7 +53,6 @@ import com.exio.inkleaf.data.Descreen
 import com.exio.inkleaf.data.Downsampling
 import com.exio.inkleaf.data.ImagePreset
 import com.exio.inkleaf.data.PageProcessing
-import com.exio.inkleaf.data.ReaderImageSettings
 import com.exio.inkleaf.data.ReaderSettings
 import com.exio.inkleaf.data.Sharpening
 import com.exio.inkleaf.data.parameters
@@ -72,8 +71,7 @@ internal fun ImagePreset.label(): String = when (this) {
 internal fun ReaderImageSettingsPanel(
     settings: ReaderSettings,
     comparison: PageComparison?,
-    onChange: ((ReaderImageSettings) -> ReaderImageSettings) -> Unit,
-    onOverride: (Boolean) -> Unit,
+    actions: ReaderSettingsActions,
     onBack: () -> Unit,
 ) {
     val images = settings.images
@@ -100,7 +98,7 @@ internal fun ReaderImageSettingsPanel(
                 ProcessingMenu(
                     "应用范围", listOf(false, true), bookOnly,
                     label = { if (it) "仅本书" else "全局" },
-                    onSelect = onOverride,
+                    onSelect = actions.onBookImageOverrideChanged,
                 )
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -108,14 +106,14 @@ internal fun ReaderImageSettingsPanel(
                     val advanced = index == 1
                     SegmentedButton(
                         selected = images.advanced == advanced,
-                        onClick = { onChange { it.copy(advanced = advanced) } },
+                        onClick = { actions.onImagesChanged { it.copy(advanced = advanced) } },
                         shape = SegmentedButtonDefaults.itemShape(index, 2),
                     ) { Text(if (advanced) "高级" else "简化") }
                 }
             }
             if (images.advanced) {
                 AdvancedProcessing(images.custom) { change ->
-                    onChange { it.copy(custom = change(it.custom)) }
+                    actions.onImagesChanged { it.copy(custom = change(it.custom)) }
                 }
             } else {
                 Column(Modifier.selectableGroup()) {
@@ -123,7 +121,7 @@ internal fun ReaderImageSettingsPanel(
                         InkleafChoiceListItem(
                             headline = preset.label(),
                             selected = images.preset == preset,
-                            onClick = { onChange { it.copy(preset = preset) } },
+                            onClick = { actions.onImagesChanged { it.copy(preset = preset) } },
                         )
                     }
                 }
