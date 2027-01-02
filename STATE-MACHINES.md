@@ -131,8 +131,9 @@
 | 隐 | `SettingsScreen`、`SettingsViewModel.storageOperation` | 选目标、确认迁移或合并 → 一个存储任务报告进度 → 成功/失败消息 → 消费。系统选择器取消时不开始任务。 |
 | 隐 | [LibraryBackup](app/src/main/java/com/exio/inkleaf/data/LibraryBackup.kt) 的 `capture/export/restore` | 写出 v3，接受 v1～v3。读入 → 校验、匹配副本和章节、合并记录及进度 → 发布并清理。检查部分恢复、待重新授权目录及未完成输出。合并规则见下。 |
 | 隐 | `setCacheLimit`、`clearOnlineCache` | 修改预算 → 执行回收 → 重算；手动清除另有确认、防重和失败反馈。重算占用失败不能掩盖清理失败。 |
-| 显 | [AppUpdateState](app/src/main/java/com/exio/inkleaf/update/AppUpdate.kt) | 检查 → 最新 / 提供版本 → 复核清单 → 变更后重新确认 / 下载 → 待安装 ↔ 等待授权 → 交给安装器或失败。拒绝后由用户重试，关闭后忽略授权结果。 |
-| 隐 | `SettingsScreen` 的 `inlineUpdateVersion`、`AppUpdate.checkSilently`、`AppUpdateApkDownloader` | 进入设置时仅空闲状态可静默检查，结果只改行内提示。手动检查一旦开始，较早的静默结果失效。发布工作流在 schema 2 清单写入摘要和长度；客户端允许省略，提供时必须校验。仅摘要匹配才可复用缓存，临时文件校验后发布；系统接手不表示安装成功。 |
+| 显 | [AppUpdateState](app/src/main/java/com/exio/inkleaf/update/AppUpdate.kt) | 行内按钮或新版对话框 → 复核清单 → 变更后重新确认 / 下载 → 待安装 ↔ 等待授权 → 正在安装 ↔ 系统要求确认 → 完成 / 取消 / 失败。拒绝授权后由用户重试，关闭后忽略授权结果。仅在设置页恢复到前台后提交或打开确认界面。 |
+| 隐 | `SettingsScreen.inlineOffer`、`AppUpdate.checkSilently`、`AppUpdateApkDownloader` | 进入设置时仅空闲状态可静默检查。行内保留当次清单条目，手动检查或下载使较早的静默结果失效。发布工作流在 schema 2 清单写入摘要和长度；客户端要求 SHA-256，长度提供时必须匹配。临时文件校验后发布，复用和写入安装会话时重新校验。 |
+| 隐 | [AppUpdateInstaller](app/src/main/java/com/exio/inkleaf/update/AppUpdateInstaller.kt)、[AppUpdateReceiver](app/src/main/java/com/exio/inkleaf/update/AppUpdateReceiver.kt) | 核对包名、目标版本和版本递增。Android 12+ 正式版按会话 ID 接收结果，单次等候上限 3 分钟；失去原页面后不从后台弹确认，失败或取消时释放会话。进程中断后不自动重试，下一次安装前清理遗留会话。提交前在不备份目录记录目标；收到自身替换广播后消费一次，仅来源为自身、版本匹配、两分钟内且亮屏解锁时尝试重开。旧系统和调试版走原系统安装入口，交接不表示安装成功。 |
 | 隐 | `LocalDiagnostics`、`AppErrorReporter`、`DiagnosticsSheet` | 安装收集器 → 记录、脱敏、快照和历史轮换 → 选择报告、附图、复制或导出、确认删除。注意当前预览和所选历史报告的区别。 |
 | 隐 | `SnackbarMessageEffect`、`Feedback`、`ErrorStateUi` | 消息产生 → 显示、撤销/复制、超时或替换 → 消费。核对离开页面、重组和新消息到达时哪个操作仍有效。 |
 

@@ -48,10 +48,12 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.exio.inkleaf.BuildConfig
 import com.exio.inkleaf.data.CacheLimit
 import com.exio.inkleaf.data.ReaderCache
 import com.exio.inkleaf.data.ThemeSettings
 import com.exio.inkleaf.update.AppUpdateCheckResult
+import com.exio.inkleaf.update.AppUpdateEntry
 import com.exio.inkleaf.update.AppUpdateInstaller
 import com.exio.inkleaf.update.AppUpdateState
 
@@ -83,7 +85,8 @@ fun SettingsScreen(
     var showAboutSheet by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showFoldersSheet by rememberSaveable { mutableStateOf(false) }
-    var inlineUpdateVersion by rememberSaveable { mutableStateOf<String?>(null) }
+    var inlineOffer by remember(updateViewModel) { mutableStateOf<AppUpdateEntry?>(null) }
+    val updateAction = if (BuildConfig.DEBUG) "下载正式版" else "下载并更新"
     val lastPickedFolder by foldersViewModel.lastPickedFolder.collectAsStateWithLifecycle()
     val folders by foldersViewModel.folders.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -194,18 +197,23 @@ fun SettingsScreen(
             updateViewModel.onInstallPermissionResult()
         }
 
+    LifecycleResumeEffect(updateViewModel) {
+        updateViewModel.setResumed(true)
+        onPauseOrDispose { updateViewModel.setResumed(false) }
+    }
+
     LaunchedEffect(updateViewModel) {
         when (val result = updateViewModel.checkOnSettingsEntry()) {
-            is AppUpdateCheckResult.UpdateAvailable -> inlineUpdateVersion = result.entry.version
-            is AppUpdateCheckResult.UpToDate -> inlineUpdateVersion = null
+            is AppUpdateCheckResult.UpdateAvailable -> inlineOffer = result.entry
+            is AppUpdateCheckResult.UpToDate -> inlineOffer = null
             is AppUpdateCheckResult.Error, null -> Unit
         }
     }
 
     LaunchedEffect(updateState) {
         when (val state = updateState) {
-            is AppUpdateState.UpdateAvailable -> inlineUpdateVersion = state.entry.version
-            is AppUpdateState.UpToDate -> inlineUpdateVersion = null
+            is AppUpdateState.UpdateAvailable -> inlineOffer = state.entry
+            is AppUpdateState.UpToDate, is AppUpdateState.Error -> inlineOffer = null
             else -> {}
         }
     }
@@ -340,15 +348,25 @@ fun SettingsScreen(
                         is AppUpdateState.Downloading -> "正在下载更新…"
                         is AppUpdateState.ReadyToInstall -> "正在启动安装…"
                         is AppUpdateState.AwaitingInstallPermission -> "等待安装权限"
+                        AppUpdateState.Installing -> "正在安装…"
+                        is AppUpdateState.NeedsConfirmation -> "等待系统确认"
                         is AppUpdateState.UpdateAvailable -> "发现新版本"
-                        is AppUpdateState.Error -> "检查失败，点击重试"
+                        is AppUpdateState.Error -> "更新失败，点击重试"
                         is AppUpdateState.UpToDate -> "已是最新版本"
                         is AppUpdateState.Idle ->
-                            inlineUpdateVersion?.let { "发现新版本 $it" }
+                            inlineOffer?.let { "发现新版本 ${it.version}" }
                                 ?: "当前版本：$installedVersion"
                     },
-                enabled = updateState !is AppUpdateState.Checking,
+                enabled = updateState == AppUpdateState.Idle || updateState is AppUpdateState.Error,
                 onClick = { updateViewModel.checkForUpdate() },
+                trailingContent =
+                    inlineOffer?.takeIf { updateState == AppUpdateState.Idle }?.let { offer ->
+                        {
+                            TextButton(onClick = { updateViewModel.download(offer) }) {
+                                Text(updateAction)
+                            }
+                        }
+                    },
             )
             InkleafActionListItem(
                 headline = "关于 Inkleaf",
@@ -439,27 +457,42 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(top = 8.dp),
                             )
                         }
+                        Text(
+                            when {
+                                BuildConfig.DEBUG -> "将下载正式版，不会覆盖当前调试版。"
+                                Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> "下载完成后，请在系统安装界面确认更新。"
+                                else -> "下载后会尝试自动安装，系统可能需要你确认。若应用没有重启，请手动打开 Inkleaf。"
+                            },
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = updateViewModel::download) {
-                        Text("下载更新")
-                    }
+                    TextButton(onClick = { updateViewModel.download(state.entry) }) { Text(updateAction) }
                 },
                 dismissButton = {
                     TextButton(onClick = { updateViewModel.dismissState() }) { Text("取消") }
                 },
             )
         }
-        is AppUpdateState.Downloading -> {
+        is AppUpdateState.Downloading, AppUpdateState.Installing -> {
             AlertDialog(
                 onDismissRequest = {},
-                title = { Text("正在下载更新") },
+                title = { Text(if (state is AppUpdateState.Downloading) "正在下载更新" else "正在安装") },
                 text = {
-                    LinearProgressIndicator(
-                        progress = { state.progress },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (state is AppUpdateState.Downloading) {
+                        LinearProgressIndicator(
+                            progress = { state.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if (!BuildConfig.DEBUG && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                Text("若更新后应用没有重启，请手动打开 Inkleaf。", Modifier.padding(top = 12.dp))
+                            }
+                        }
+                    }
                 },
                 confirmButton = {},
             )
@@ -469,6 +502,13 @@ fun SettingsScreen(
                 updateViewModel.install(state) {
                     installPermissionLauncher.launch(AppUpdateInstaller.createPermissionIntent(context))
                 }
+                onPauseOrDispose {}
+            }
+        }
+
+        is AppUpdateState.NeedsConfirmation -> {
+            LifecycleResumeEffect(state) {
+                updateViewModel.confirm(state) { context.startActivity(it) }
                 onPauseOrDispose {}
             }
         }

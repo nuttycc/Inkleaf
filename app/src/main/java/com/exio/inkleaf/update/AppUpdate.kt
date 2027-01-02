@@ -1,5 +1,6 @@
 package com.exio.inkleaf.update
 
+import android.content.Intent
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -20,9 +21,14 @@ sealed interface AppUpdateState {
     data class Downloading(val progress: Float) : AppUpdateState
 
     /** Only the resumed settings screen may hand this download to the system. */
-    class ReadyToInstall(internal val apk: File) : AppUpdateState
+    class ReadyToInstall(internal val apk: File, internal val entry: AppUpdateEntry) :
+        AppUpdateState
 
-    class AwaitingInstallPermission(internal val apk: File) : AppUpdateState
+    class AwaitingInstallPermission(internal val ready: ReadyToInstall) : AppUpdateState
+
+    data object Installing : AppUpdateState
+
+    class NeedsConfirmation(internal val intent: Intent) : AppUpdateState
 
     data object UpToDate : AppUpdateState
 
@@ -33,14 +39,11 @@ sealed interface AppUpdateState {
 internal interface AppUpdatePlatform {
     suspend fun check(): AppUpdateCheckResult
 
-    suspend fun download(
-        entry: AppUpdateEntry,
-        onProgress: (ApkDownloadProgress) -> Unit,
-    ): File
+    suspend fun download(entry: AppUpdateEntry, onProgress: (ApkDownloadProgress) -> Unit): File
 
     fun hasInstallPermission(): Boolean
 
-    fun startInstall(apk: File)
+    suspend fun install(ready: AppUpdateState.ReadyToInstall, onConfirmation: (Intent) -> Unit)
 }
 
 /**
@@ -56,21 +59,24 @@ internal class AppUpdate(
 ) {
     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
-    private var manualCheckRevision = 0L
+    private var manualRevision = 0L
+    private var installation: Job? = null
 
-    /** A manual check may have finished and been dismissed while this request was in flight. */
+    /** An explicit check or download takes precedence over a pending settings-entry check. */
     suspend fun checkSilently(): AppUpdateCheckResult? {
         if (_state.value != AppUpdateState.Idle) return null
-        val revision = manualCheckRevision
-        return checkManifest().takeIf { revision == manualCheckRevision }
+        val revision = manualRevision
+        return checkManifest().takeIf { revision == manualRevision }
     }
 
     fun check(): Job? {
         when (_state.value) {
-            AppUpdateState.Idle, AppUpdateState.UpToDate, is AppUpdateState.Error -> Unit
+            AppUpdateState.Idle,
+            AppUpdateState.UpToDate,
+            is AppUpdateState.Error -> Unit
             else -> return null
         }
-        manualCheckRevision++
+        manualRevision++
         _state.value = AppUpdateState.Checking
         return scope.launch {
             _state.value =
@@ -83,8 +89,13 @@ internal class AppUpdate(
         }
     }
 
-    fun download(): Job? {
-        val offer = _state.value as? AppUpdateState.UpdateAvailable ?: return null
+    fun download(offer: AppUpdateEntry): Job? {
+        when (val current = _state.value) {
+            AppUpdateState.Idle -> Unit // Inline offer from the settings-entry check.
+            is AppUpdateState.UpdateAvailable -> if (current.entry != offer) return null
+            else -> return null
+        }
+        manualRevision++
         _state.value = AppUpdateState.Downloading(0f)
         return scope.launch {
             val result = checkManifest()
@@ -93,7 +104,7 @@ internal class AppUpdate(
                 _state.value = AppUpdateState.Error(message)
                 return@launch
             }
-            if (result.entry != offer.entry) {
+            if (result.entry != offer) {
                 _state.value = AppUpdateState.UpdateAvailable(result.entry)
                 return@launch
             }
@@ -103,19 +114,20 @@ internal class AppUpdate(
                     platform.download(result.entry) { progress ->
                         val fraction =
                             if (progress.totalBytes != null && progress.totalBytes > 0) {
-                                (progress.downloadedBytes.toFloat() / progress.totalBytes)
-                                    .coerceIn(0f, 1f)
+                                (progress.downloadedBytes.toFloat() / progress.totalBytes).coerceIn(
+                                    0f,
+                                    1f,
+                                )
                             } else {
                                 0f
                             }
                         _state.value = AppUpdateState.Downloading(fraction)
                     }
-                _state.value = AppUpdateState.ReadyToInstall(apk)
+                _state.value = AppUpdateState.ReadyToInstall(apk, result.entry)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _state.value =
-                    AppUpdateState.Error("下载失败: ${error.message ?: "未知错误"}")
+                _state.value = AppUpdateState.Error("下载失败: ${error.message ?: "未知错误"}")
             }
         }
     }
@@ -123,15 +135,39 @@ internal class AppUpdate(
     fun install(ready: AppUpdateState.ReadyToInstall, requestPermission: () -> Unit) {
         if (_state.value !== ready) return
         try {
-            if (platform.hasInstallPermission()) {
-                platform.startInstall(ready.apk)
-                _state.value = AppUpdateState.Idle
-            } else {
-                _state.value = AppUpdateState.AwaitingInstallPermission(ready.apk)
+            if (!platform.hasInstallPermission()) {
+                _state.value = AppUpdateState.AwaitingInstallPermission(ready)
                 requestPermission()
+                return
             }
         } catch (_: Exception) {
             _state.value = AppUpdateState.Error("无法启动安装，请检查安装权限后重试")
+            return
+        }
+        _state.value = AppUpdateState.Installing
+        installation =
+            scope.launch {
+                try {
+                    platform.install(ready) { _state.value = AppUpdateState.NeedsConfirmation(it) }
+                    _state.value = AppUpdateState.Idle
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: AppInstallException) {
+                    _state.value = AppUpdateState.Error(error.message ?: "无法安装更新")
+                } catch (_: Exception) {
+                    _state.value = AppUpdateState.Error("无法安装更新，请检查安装权限和剩余空间后重试")
+                }
+            }
+    }
+
+    fun confirm(state: AppUpdateState.NeedsConfirmation, launch: (Intent) -> Unit) {
+        if (_state.value !== state) return
+        _state.value = AppUpdateState.Installing
+        try {
+            launch(state.intent)
+        } catch (_: Exception) {
+            installation?.cancel()
+            _state.value = AppUpdateState.Error("无法打开系统安装确认，请重试")
         }
     }
 
@@ -147,7 +183,7 @@ internal class AppUpdate(
 
     fun retryInstall() {
         val waiting = _state.value as? AppUpdateState.AwaitingInstallPermission ?: return
-        _state.value = AppUpdateState.ReadyToInstall(waiting.apk)
+        _state.value = waiting.ready
     }
 
     fun dismissState() {
@@ -173,5 +209,4 @@ internal class AppUpdate(
         } catch (_: Exception) {
             AppUpdateCheckResult.Error("无法检查更新，请稍后重试")
         }
-
 }

@@ -1,6 +1,7 @@
 package com.exio.inkleaf.ui
 
 import android.app.Application
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.exio.inkleaf.InkleafApplication
@@ -14,10 +15,12 @@ import com.exio.inkleaf.update.AppUpdateInstaller
 import com.exio.inkleaf.update.AppUpdatePlatform
 import com.exio.inkleaf.update.AppUpdateState
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 class AppUpdateViewModel(app: Application) : AndroidViewModel(app) {
     private val application = app as InkleafApplication
+    private val resumed = MutableStateFlow(false)
 
     private val platform =
         object : AppUpdatePlatform {
@@ -34,9 +37,10 @@ class AppUpdateViewModel(app: Application) : AndroidViewModel(app) {
             override fun hasInstallPermission(): Boolean =
                 AppUpdateInstaller.hasInstallPermission(app)
 
-            override fun startInstall(apk: File) {
-                app.startActivity(AppUpdateInstaller.createInstallIntent(app, apk))
-            }
+            override suspend fun install(
+                ready: AppUpdateState.ReadyToInstall,
+                onConfirmation: (Intent) -> Unit,
+            ) = AppUpdateInstaller.install(app, ready, resumed, onConfirmation)
         }
 
     private val update = AppUpdate(scope = viewModelScope, platform = platform)
@@ -47,12 +51,20 @@ class AppUpdateViewModel(app: Application) : AndroidViewModel(app) {
         update.check()
     }
 
-    fun download() {
-        update.download()
+    fun download(offer: AppUpdateEntry) {
+        update.download(offer)
     }
 
     fun install(ready: AppUpdateState.ReadyToInstall, requestPermission: () -> Unit) {
         update.install(ready, requestPermission)
+    }
+
+    fun setResumed(value: Boolean) {
+        resumed.value = value
+    }
+
+    fun confirm(state: AppUpdateState.NeedsConfirmation, launch: (Intent) -> Unit) {
+        update.confirm(state, launch)
     }
 
     fun onInstallPermissionResult() {
