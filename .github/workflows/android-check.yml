@@ -70,7 +70,7 @@ jobs:
           run_gradle=false
           while IFS= read -r path; do
             case "$path" in
-              *.md|docs/*|design/*|.agents/*|.claude/*|.docs/*|.entire/*|.gemini/*|.impeccable/*|.superpowers/*|.trae/*|.workbuddy/*)
+              *.md|docs/*|design/*|skills-lock.json|.agents/*|.claude/*|.docs/*|.entire/*|.gemini/*|.impeccable/*|.superpowers/*|.trae/*|.workbuddy/*)
                 ;;
               *)
                 run_gradle=true
