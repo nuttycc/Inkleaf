@@ -71,13 +71,13 @@
 | 隐 | `readerTaps`、`readerPanZoom`、`ReaderZoomState` | 按下 → 边缘抬起翻页 / 中央单击或双击 / 多指缩放和平移 / 取消。放大与多指手势影响下一次单指动作，阅读方向只影响翻页。 |
 | 混 | `ReaderPanel`、`readerBottomControlsMode`、`SharedReaderScreen` | 隐藏 ↔ 控件 → 章、书签、工具或设置。换页/隐藏清面板，系统返回优先关面板，顶栏返回退出阅读；边界控件与当前卷页工具互斥。 |
 | 隐 | `ReaderScreen` 的 `draggingValue`、`hasCentered` | 实际页 → 滑杆预览 → 松手跳页；胶片居中和点击定位跟随章节窗口。预览值不能直接记成已读位置。 |
-| 隐 | `ReaderProgressWriteQueue` | 无待写 → 合并最新页 → 定时写 / 强制排空 → 关闭拒绝新提交。最终写入等待旧任务结束；不要让旧卷回调覆盖新位置。 |
-| 显 | `ReadingSessionStateMachine.onEvent`、`ReadingSessionRules` | 本地打开、可读、可见及交互前台共同决定开始。活动 ↔ 暂停 → 恢复或结算；检查点、切书、离开和进程恢复由同一套规则处理。 |
+| 隐 | `ReaderProgressWriteQueue` | 合并最新页 → 定时写 / 强制排空 → 关闭后拒绝新提交。最终写入等待旧任务结束，旧卷回调不能覆盖新位置。连续写入失败只提示一次，成功后重置；取消继续向上传播。 |
+| 显 | `ReadingSessionStateMachine.onEvent`、`ReadingSessionRules` | 本地打开、可读、可见及交互前台共同决定开始。活动 ↔ 暂停 → 恢复或在切书、离开时结算。单调时钟累计前台时长，检查点和结束时间不倒退。跨进程续读用系统时间判断中断窗口；时间回拨到检查点之前时，旧会话在检查点结算。 |
 | 混 | `OfflineReaderSessionRecorder`、`ReadingSessionRepository.dispatch/hydrateLocked` | 首次就绪只报告一次；前台启停检查点。仓库首次处理事件前从 Room 恢复可续会话或结算，后续事件串行写入。终止事件须先于下一次打开入队。 |
 | 隐 | `OnlineReaderSessionRecorder`、`OnlineReadingSession`、`finishSession` | 首个可读位置 → 前台计时 ↔ 暂停/换章 → 显式退出或清除时结束一次。墙钟记录时间，单调时钟累计有效时长；`OnlineReadingSessions.record` 决定是否写历史。 |
 | 混 | `ReaderMarks`、`PageIdentity`、`ReaderMarkGate` | 页引用 → 同一标记的在途保护 → 添加/移除/失败 → 解锁和反馈。本地、在线分别适配存储，比较需考虑来源版本，不能只比页码。 |
 | 隐 | `ReaderBookmarksSheet`、`ReaderViewModel.resolveBookmarkPage`、`onlineBookmarkItems`、`resolveOnlineBookmarkJump` | 本书书签 → 精确定位 / 内容改变待确认 / 不可用；移除后可撤销。跨章目标随本次点击传入。 |
-| 隐 | `saveCurrentPageToGallery`、`setCurrentPageAsCover`、`GalleryExport` | 取当前卷与页 → 防重、读图、写入/失败 → 释放。申请卷失败不能锁死下一次导出；在线章没有本地封面设置。 |
+| 隐 | `saveCurrentPageToGallery`、`setCurrentPageAsCover`、`GalleryExport` | 取当前卷与页 → 防重、读图、写入/失败 → 释放。申请卷失败不能锁死下一次导出；在线章没有本地封面设置。ZIP、图册和 PDF 的相册导出与收藏直写输出流；原尺寸 PDF 位图预计超过最大堆的四分之一时拒绝生成，指定尺寸的阅读渲染不受此限制。 |
 
 ## 历史、已保存、发现与在线详情
 
@@ -87,7 +87,7 @@
 | 隐 | `continueReading`、`cancelPendingResolve`、`HistoryScreen` | 点记录 → 定位中 → 打开 / 等待近似位置确认 / 失效；换目标取消旧定位。删除可撤销，清空需确认并分别报告本地和在线结果。 |
 | 混 | `SavedViewModel`、`SavedScreen` | 书签/收藏切换；缩略图按需加载或回退。隐藏已移除项 → 仓库对账 / 撤销；在线记录刷新独立于本地流。 |
 | 混 | `SavedViewModel.resolve`、`BookmarkRepository.resolve`、`BookmarkResolution` | 已保存页点本地书签 → 异步定位 → 直达 / 确认近似页 / 不可用提示。留意连续点选和离页后的回调。在线书签与在线收藏按 `canOpenReader` 分流。 |
-| 隐 | `FavoriteViewerScreen`、`FavoritesViewModel` | 初始图片定位 → 翻页、原书跳转、分享或导出 → 确认取消收藏 / 目标消失 → 退出并回传一次消息。 |
+| 隐 | `FavoriteViewerScreen`、`FavoritesViewModel.openSource` | 初始图片定位 → 翻页、原书跳转、分享或导出 → 确认取消收藏 / 目标消失 → 退出并回传一次消息。Room v23 起本地收藏按来源和 `pageIdentity` 定位。旧收藏或无法解析身份的记录保留快照，不按页码猜测原页。 |
 | 隐 | `DiscoverViewModel.refreshSources/loadFeeds` | 安装集 → 可用源及版本签名 → 并发读分类 → 选择/恢复内容流。安装集和内容流各有请求代次，部分源失败不抹掉可用源。 |
 | 隐 | `moveFeed`、`onCategoryDragFinished` | 记住分类顺序 → 拖动中调整 → 结束时写回并对齐首项。首次读取旧顺序与用户编辑存在先后关系。 |
 | 混 | [BrowseSessions](app/src/main/java/com/exio/inkleaf/ui/BrowseSessions.kt)、`BrowseLoad` | 选目标 → 恢复会话、缓存首屏、刷新或追加。只接受当前目标和代次；过期游标重新取首屏。失败记住重试首屏还是下一页。 |
@@ -109,7 +109,7 @@
 | 混 | `SourceListScreen`、`SourceLifecycleRows`、`PluginUpdatePlanner` | 已安装集合与目录按 ID 对照，安装状态未知时不显示可安装行。区分同版摘要冲突、不兼容、未激活及更新回退。已在盘的兼容新版只给单项重试；其他严格较新、可更新项才进入批量候选。 |
 | 混 | `SourceInstallCoordinator`、`SourceUpdateReportStore` | 列表共享操作占用 → 单项或串行更新 → 重新读取安装状态 → 释放占用并通知发现与账号。运行环境不可用时停止，区分失败与未尝试。私有目录保存一份未解决记录，按仓库、源、原活动版本匹配，有目录条目时再核对目标版本及摘要。单项成功清除对应记录，重启不自动执行。 |
 | 隐 | `ImportSourceScreens`、`SourceInstallCoordinator` | 文件或 HTTPS 链接 → 表单内单操作占用 → 复制或下载 → 原地显示结果。离开表单结束其协程作用域；回到管理页重新读取已安装列表。 |
-| 混 | `PluginPackageStore.installLocked`、`PluginPackageValidator` | 校验 → 解包暂存 → 发布版本并写状态 / 拒绝或回滚 → 清理旧版本。同版本冲突、重复安装和降级分开处理。 |
+| 混 | `PluginPackageDownloader`、`PluginPackageStore.installLocked`、`PluginPackageValidator` | 仅有预期摘要时允许复用或续传。校验包 → 有目录项时核对 ID 和版本 → 解包暂存 → 发布版本并写状态 / 拒绝或回滚 → 清理旧版本。同版本冲突、重复安装和降级分开处理。 |
 | 混 | `PluginManager`、`PluginHealth` | 激活/停用、运行异常、存储损坏、恢复与卸载。检查已安装版本、活动版本、健康度；派生缓存和在线内容可用性也要同步。 |
 | 混 | `PluginRuntimeManager.acquire`、`withRuntime` | 每个书源一次只执行 1 个顶层 RPC，排队时取消只移除等待者。最多 3 个活跃实例；满员时淘汰最久未用的空闲实例，全部忙碌则等待释放或超时。预留后在锁外启动和预热。 |
 | 隐 | `KiteJsPluginRuntime`、`PluginPipes` | 按连接绑定独立隔离进程 → Binder 交接管道 → 发送引导代码和脚本 → 等待 `ready`。断连或死亡时只回收该连接，后续调用新建实例，不重放原请求。 |
@@ -129,12 +129,26 @@
 | --- | --- | --- |
 | 隐 | `ThemeSettingsScreen.requestBack`、`persistTheme` | 基线 → 草稿预览 → 防抖保存；返回时串行写到最新草稿，失败可继续编辑，或明确放弃未保存修改并采用最近成功写入值。`planThemeApplication` 决定是否同步夜间模式、显式重建。 |
 | 隐 | `SettingsScreen`、`SettingsViewModel.storageOperation` | 选目标、确认迁移或合并 → 一个存储任务报告进度 → 成功/失败消息 → 消费。系统选择器取消时不开始任务。 |
-| 隐 | `LibraryBackup.capture/export/restore` | 捕获快照 → 写出；读入 → 校验、匹配副本和章节、合并记录及进度 → 发布并清理。检查部分恢复、待重新授权目录及未完成输出。 |
+| 隐 | [LibraryBackup](app/src/main/java/com/exio/inkleaf/data/LibraryBackup.kt) 的 `capture/export/restore` | 写出 v3，接受 v1～v3。读入 → 校验、匹配副本和章节、合并记录及进度 → 发布并清理。检查部分恢复、待重新授权目录及未完成输出。合并规则见下。 |
 | 隐 | `setCacheLimit`、`clearOnlineCache` | 修改预算 → 执行回收 → 重算；手动清除另有确认、防重和失败反馈。重算占用失败不能掩盖清理失败。 |
 | 显 | [AppUpdateState](app/src/main/java/com/exio/inkleaf/update/AppUpdate.kt) | 检查 → 最新 / 提供版本 → 复核清单 → 变更后重新确认 / 下载 → 待安装 ↔ 等待授权 → 交给安装器或失败。拒绝后由用户重试，关闭后忽略授权结果。 |
-| 隐 | `SettingsScreen` 的 `inlineUpdateVersion`、`AppUpdate.checkSilently`、`AppUpdateApkDownloader` | 进入设置时仅空闲状态可静默检查，结果只改行内提示。手动检查一旦开始，较早的静默结果失效。下载复用合格缓存，临时文件校验后发布；系统接手不表示安装成功。 |
+| 隐 | `SettingsScreen` 的 `inlineUpdateVersion`、`AppUpdate.checkSilently`、`AppUpdateApkDownloader` | 进入设置时仅空闲状态可静默检查，结果只改行内提示。手动检查一旦开始，较早的静默结果失效。发布工作流在 schema 2 清单写入摘要和长度；客户端允许省略，提供时必须校验。仅摘要匹配才可复用缓存，临时文件校验后发布；系统接手不表示安装成功。 |
 | 隐 | `LocalDiagnostics`、`AppErrorReporter`、`DiagnosticsSheet` | 安装收集器 → 记录、脱敏、快照和历史轮换 → 选择报告、附图、复制或导出、确认删除。注意当前预览和所选历史报告的区别。 |
 | 隐 | `SnackbarMessageEffect`、`Feedback`、`ErrorStateUi` | 消息产生 → 显示、撤销/复制、超时或替换 → 消费。核对离开页面、重组和新消息到达时哪个操作仍有效。 |
+
+[发布工作流](.github/workflows/android-release.yml)依据 `release-manifest` 分支的清单和已发布版本递增 `versionCode`。首次发布前需准备基线清单，读取失败时停止发布。
+
+### 本地历史与收藏的备份合并规则
+
+- 只导出已达标的历史。可续会话按最后持久化的检查点导出为已结束快照，恢复后不占用本机的可续会话槽。撤销删除也可能产生结束原因 `UNKNOWN` 的快照。
+- 同一会话 ID 下，保留本机可续会话和已有明确结束原因的记录。只有本机快照为 `UNKNOWN`、书籍键与开始时间一致、检查点和累计时长均未倒退，且至少一项推进或补齐结束原因，才用导入记录更新。
+- 新收藏按来源和页面身份去重，图册重排后按身份重新定位。无身份的旧收藏按来源、原页码和添加时间去重，保留原页码，可与同页新收藏共存。
+
+### 待实机验证（`b9df3d3`）
+
+- [ ] 从 Room v22 升至 v23，保留旧收藏并在同页新增收藏。重排图册后检查两份快照和跳转目标，重复导入 v3 备份应无重复记录。
+- [ ] 中断进程后恢复阅读，再分别前调、回拨系统时间。核对前台时长、结算时间和跨设备连续导入新旧检查点的结果。
+- [ ] 收藏长图和大 PDF 页面并导出到相册。观察峰值内存，检查超限提示、取消后的临时文件清理和成功导出的图片完整性。
 
 ## 插件脚本和调试入口
 

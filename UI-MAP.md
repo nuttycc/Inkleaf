@@ -99,7 +99,7 @@
 | 本地阅读（`ReaderRoute`） | 从书架、书库、历史、书签、收藏原书或导入进入；可标记、收藏图片、存相册、设封面。 | 返回或从书架移除；普通退出结束阅读会话并回到来处。 |
 | 临时预览（`ComicPreviewRoute`） | 复用本地阅读；顶栏保存到书架，确认后保存独立副本。可存相册，不能写书签、收藏或设封面。 | 打开失败可返回；保存成功后返回不会再经过预览。 |
 | 在线阅读（`OnlineReaderRoute` · [OnlineReaderScreen](app/src/main/java/com/exio/inkleaf/ui/OnlineReaderScreen.kt)） | 从详情、书架续读、历史、在线书签或在线收藏进入。可标记、收藏图片、存相册；无设封面。 | 打开失败可重试或返回；章节边界另有状态。退出结束会话。 |
-| 收藏图片（`FavoriteViewerRoute` · [FavoriteViewerScreen](app/src/main/java/com/exio/inkleaf/ui/FavoriteViewerScreen.kt)） | 黑底左右翻看本地收藏。顶栏计数、跳回原书、分享、导出到相册、取消收藏；底部原书名和页码。 | 跳回原书会压入本地阅读。取消收藏需确认；移除成功或目标图片不存在时退出并回传消息。 |
+| 收藏图片（`FavoriteViewerRoute` · [FavoriteViewerScreen](app/src/main/java/com/exio/inkleaf/ui/FavoriteViewerScreen.kt)） | 黑底左右翻看本地收藏。顶栏计数、跳回原书、分享、导出到相册、取消收藏；底部原书名和页码。 | 跳回原书会压入本地阅读。旧收藏缺少页面身份时留在查看器并提示，快照仍可查看。取消收藏需确认；移除成功或目标图片不存在时退出并回传消息。 |
 
 **阅读器内部**：打开中 → 内容或整本错误。整本出错可返回来处，本地按在架状态提供移除，在线可重试。单页加载或解码失败留在原位，仍可呼出控件、翻页，按错误类型提供重试或复制详情。在线跨章时，边界页区分加载中、可继续翻页、失败重试、已到头；边界状态取代常规底部工具。
 
