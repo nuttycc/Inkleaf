@@ -1633,24 +1633,28 @@ class ComicRepository(context: Context) {
                 }
                 // PDF 章节目录的封面在首次导入或首次打开时通过 PdfComicVolume 生成
                 if (db.chapterDao().countByComicId(comic.id) > 0) continue
-                val bytes =
-                    runCatching { readFirstImageBytes(comic.uri.toUri()) }.getOrNull() ?: continue
-                val cover = Covers.createCoverFile(appContext, comic.id, bytes) ?: continue
+                val cover = try {
+                    firstImageCover(comic) ?: continue
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    continue
+                } catch (_: OutOfMemoryError) {
+                    continue
+                }
                 applyGeneratedCover(comic, cover)
             }
         }
 
-    /**
-     * 顺序读 zip 流，返回第一个图片条目的字节。 注意 zip 条目顺序未必等于页码顺序，取到的可能不是第 1 页—— 作为封面缩略图够用；首次打开时 backfillMetadata
-     * 不会覆盖已有封面。
-     */
-    private fun readFirstImageBytes(uri: Uri): ByteArray? {
-        appContext.contentResolver.openInputStream(uri)?.use { input ->
+    /** 按 ZIP 条目顺序取首张图片，直接解码为封面。 */
+    private suspend fun firstImageCover(comic: ComicEntity): File? {
+        appContext.contentResolver.openInputStream(comic.uri.toUri())?.use { input ->
             ZipInputStream(input).use { zip ->
                 var entry = zip.nextEntry
                 while (entry != null) {
+                    currentCoroutineContext().ensureActive()
                     if (!entry.isDirectory && ComicBook.isImageEntry(entry.name)) {
-                        return zip.readBytes()
+                        return Covers.createCoverFile(appContext, comic.id, zip)
                     }
                     entry = zip.nextEntry
                 }

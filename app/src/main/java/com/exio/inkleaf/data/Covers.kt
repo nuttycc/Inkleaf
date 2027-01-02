@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.asAndroidBitmap
 import java.io.File
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -29,20 +30,16 @@ object Covers {
         return saveCoverBitmap(context, comicId, bitmap)
     }
 
-    /** 把一页漫画的原始字节缩小保存为封面 JPEG，返回封面文件；失败返回 null （封面只是锦上添花，任何失败都不应影响阅读功能）。 */
-    suspend fun createCoverFile(context: Context, comicId: Long, pageBytes: ByteArray): File? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                    val bitmap = decodeSampled(pageBytes, TARGET_WIDTH) ?: return@runCatching null
-                    saveCoverBitmap(context, comicId, bitmap)
-                }
-                .getOrNull()
-        }
+    internal suspend fun createCoverFile(context: Context, comicId: Long, input: InputStream): File {
+        val bitmap = decodePageStream(context, input, thumbnailRenderRequest(TARGET_WIDTH))
+        return saveCoverBitmap(context, comicId, bitmap.asAndroidBitmap())
+    }
 
     suspend fun createCoverFile(context: Context, comicId: Long, imageFile: File): File? =
         withContext(Dispatchers.IO) {
             runCatching {
-                    val bitmap = decodeSampled(imageFile, TARGET_WIDTH) ?: return@runCatching null
+                    val bitmap = decodeSampled(imageFile, TARGET_WIDTH, maxHeight = TARGET_WIDTH * 4)
+                        ?: return@runCatching null
                     saveCoverBitmap(context, comicId, bitmap)
                 }
                 .getOrNull()
@@ -65,21 +62,7 @@ object Covers {
     ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0) return null
-
-        var sampleSize = 1
-        while (
-            bounds.outWidth / (sampleSize * 2) >= targetWidth ||
-                (maxHeight != null && bounds.outHeight / (sampleSize * 2) > maxHeight)
-        ) {
-            sampleSize *= 2
-        }
-
-        val opts =
-            BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                config?.let { inPreferredConfig = it }
-            }
+        val opts = bounds.sampleOptions(targetWidth, maxHeight, config) ?: return null
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
@@ -91,22 +74,26 @@ object Covers {
     ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0) return null
+        val opts = bounds.sampleOptions(targetWidth, maxHeight, config) ?: return null
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
 
+    private fun BitmapFactory.Options.sampleOptions(
+        targetWidth: Int,
+        maxHeight: Int?,
+        config: Bitmap.Config?,
+    ): BitmapFactory.Options? {
+        if (outWidth <= 0 || outHeight <= 0 || targetWidth <= 0) return null
         var sampleSize = 1
-        while (
-            bounds.outWidth / (sampleSize * 2) >= targetWidth ||
-                (maxHeight != null && bounds.outHeight / (sampleSize * 2) > maxHeight)
-        ) {
+        while (outWidth / sampleSize / 2 >= targetWidth ||
+            (maxHeight != null && outHeight.toLong() > maxHeight.toLong() * sampleSize)) {
+            if (sampleSize > Int.MAX_VALUE / 2) return null
             sampleSize *= 2
         }
-
-        val opts =
-            BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                config?.let { inPreferredConfig = it }
-            }
-        return BitmapFactory.decodeFile(file.absolutePath, opts)
+        return BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            config?.let { inPreferredConfig = it }
+        }
     }
 
     private fun saveCoverBitmap(context: Context, comicId: Long, bitmap: Bitmap): File {
