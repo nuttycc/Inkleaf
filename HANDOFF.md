@@ -24,6 +24,7 @@
 | `5dc5b6b` | `data/AlbumRepository.kt` 的 `stagingBase`、`stagingRoot`、`cleanupOnColdStart` 隔离当前进程暂存目录；`data/AlbumExporter.kt` 的 `cleanupOnColdStart` 复用图册互斥锁。 |
 | `cc90d89` | `ui/OnlineReadingSession.kt` 的 `begin`、`finish`、`FinishedOnlineSession` 在开始时保存时区；`ui/ReaderSessionRecorder.kt` 的 `OnlineReaderSessionRecorder.end` 使用开始时区。 |
 | `98e0bce` | `ui/ReaderProgressWriteQueue.kt` 的 `writeLatest` 捕获独立 worker 的普通写入异常，保留取消，`onWriteFailure` 连续失败只通知一次；`ui/ReaderViewModel.kt`、`ui/OnlineReaderViewModel.kt` 的 `progressWriteQueue` 显示进度保存失败。已复核取消、后台排空和退出时最终写入。 |
+| `fcf76af` | `data/db/FavoritePageEntity.kt`、`AppDatabase.kt`、`FavoriteDao.kt` 新增可空稳定页面身份及 v22→v23 迁移；本地收藏、收藏查看器和备份恢复按身份定位，新收藏跟随重排页面，旧收藏保留快照且不猜测跳转。 |
 | **文档** | 根目录 `REVIEW.md` 列出高优先级问题、产品取舍、维护和设备复核清单；本文件已按本次接续结果更新。此前图片处理交接可从 `git show cc90d89:HANDOFF.md` 查阅。 |
 
 ## 3. 已运行验证与真实结果
@@ -34,12 +35,12 @@
 - `& 'D:\Program Files\Git\bin\bash.exe' -n .scripts/setup-android-env.sh` 通过。独立读取 `read_project_config`，输出 `COMPILE_SDK="37.2"`、`BUILD_TOOLS_VERSION="37.0.0"`、`PLATFORM_PACKAGE="platforms/android-37.2"`。`android sdk list 'platforms/android-37*'` 列出 37.0 和 37.2，**仍返回 `Exit code: 1`**；脚本保留容错。机器仅见已装 Build-Tools 36.0.0、36.1.0，37.0.0 在可用列表，未执行安装。
 - `android docs search 'BitmapFactory.Options inJustDecodeBounds'`、`android docs fetch kb://android/topic/performance/graphics/load-bitmap` 及本机 Android 36.1 `BitmapFactory.java` 第 123 行确认只读尺寸返回 null。核对了 Maven 的 OkHttp Android 5.5.1、Okio JVM 3.18.1 源码。
 - 已恢复的工具错误：首次 Python 捕获 JShell 输出出现 `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xd2 in position 0: invalid continuation byte`，改抓原始字节并用 gb18030 解码；首次建 PSI 环境 `java.lang.IllegalStateException：Extensions storage is not registered`，创建环境前调用 `org.jetbrains.kotlin.cli.FrontendConfigurationKeysKt.setExtensionsStorage(cfg,new org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar.ExtensionStorage());` 后成功。PowerShell 不支持 Bash 花括号路径，改用 `rg -g`。没有已知的编译报错，也没有编译成功的证据；未执行测试、设备交互、发布或插件联网。
-- 最终接续验证：按 `git ls-files` 解析 222 个 Kotlin/Gradle Kotlin 文件，PSI 错误数为 0；`REVIEW.md` 的 23 个内部链接及 `#L` 行号片段均可用；`git diff --check a159de8` 无输出。进度修复已提交为 `98e0bce`，文档提交待本次收尾完成；仍未执行 Gradle 编译、测试或设备操作。
+- 最终接续验证：按 `git ls-files` 解析 222 个 Kotlin/Gradle Kotlin 文件，PSI 错误数为 0；`REVIEW.md` 的内部链接及 `#L` 行号片段均可用；`git diff --check a159de8` 无输出。进度修复为 `98e0bce`，收藏身份修复为 `fcf76af`；文档提交待本次收尾完成。仍未执行 Gradle 编译、测试或设备操作。
 
 ## 4. 本次接续已完成
 
 1. 已复核 `ReaderProgressWriteQueue` 的两个调用方、取消语义、失败通知、后台排空和退出时最终写入。
-2. 已按 Git 跟踪清单重解析最终源码，核对 `REVIEW.md` 链接并运行 `git diff --check a159de8`；进度修复已按 Conventional Commits 提交，文档将在收尾时单独提交，未加入图标 HTML。
+2. 已按 Git 跟踪清单重解析最终源码，核对 `REVIEW.md` 链接并运行 `git diff --check a159de8`；进度修复和收藏身份修复已按 Conventional Commits 提交，文档将在收尾时单独提交，未加入图标 HTML。
 3. 剩余产品取舍、设备复核和静态审查边界均记录在根目录 [`REVIEW.md`](REVIEW.md)，本次接续无需再次扫描全项目。
 
 ## 5. 关键约束与已排雷结论
