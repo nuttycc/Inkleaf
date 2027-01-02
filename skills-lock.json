@@ -7,31 +7,10 @@
       "source": "addyosmani/agent-skills",
       "sourceType": "github"
     },
-    "grilling": {
-      "commit": "665a2d04a818b88e57e5f535f958794134857c25",
-      "computedHash": "d5a97de4772ce8bd340be2870235fe94a0c97ec19cfb33f1d9459d59a9dbbd40",
-      "skillPath": "skills/productivity/grilling/SKILL.md",
-      "source": "mattpocock/skills",
-      "sourceType": "github"
-    },
     "improve-codebase-architecture": {
       "commit": "665a2d04a818b88e57e5f535f958794134857c25",
       "computedHash": "ba3c687d1f7e318ce14494332edac52d2ee8acc79ed5026b2772ee2fbc4212d3",
       "skillPath": "skills/engineering/improve-codebase-architecture/SKILL.md",
-      "source": "mattpocock/skills",
-      "sourceType": "github"
-    },
-    "wait-what": {
-      "commit": "665a2d04a818b88e57e5f535f958794134857c25",
-      "computedHash": "70c9bf9f5a84b6849760f9492f569d5aa12307a0310323fde5f583144730c26c",
-      "skillPath": "skills/productivity/wait-what/SKILL.md",
-      "source": "mattpocock/skills",
-      "sourceType": "github"
-    },
-    "wizard": {
-      "commit": "665a2d04a818b88e57e5f535f958794134857c25",
-      "computedHash": "08ebb4c1058bfc03cf75cce43c11291868d73c2b2371eaebed219d8ce45acd57",
-      "skillPath": "skills/engineering/wizard/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
     }
