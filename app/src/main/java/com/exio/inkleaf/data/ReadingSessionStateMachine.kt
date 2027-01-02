@@ -35,7 +35,7 @@ class ReadingSessionStateMachine(
         private set
 
     /**
-     * Wall-clock start of the current interactive foreground segment. Null while paused, completed,
+     * Monotonic start of the current interactive foreground segment. Null while paused, completed,
      * or before the session has started timing.
      */
     var interactiveSegmentStartedAt: Long? = null
@@ -207,7 +207,7 @@ class ReadingSessionStateMachine(
         }
         if (current.status == ReadingSessionStatus.ACTIVE) {
             if (interactiveSegmentStartedAt == null) {
-                interactiveSegmentStartedAt = clock.nowMillis()
+                interactiveSegmentStartedAt = clock.elapsedMillis()
             }
             return emptyList()
         }
@@ -356,7 +356,7 @@ class ReadingSessionStateMachine(
                     checkpointPosition = position,
                 )
             resumable = updated
-            interactiveSegmentStartedAt = now
+            interactiveSegmentStartedAt = clock.elapsedMillis()
             return listOf(ReadingSessionEffect.UpsertResumable(updated))
         }
         return startNew(comic, position, now)
@@ -382,7 +382,7 @@ class ReadingSessionStateMachine(
                 isPermanent = false,
             )
         resumable = session
-        interactiveSegmentStartedAt = now
+        interactiveSegmentStartedAt = clock.elapsedMillis()
         lastVisiblePosition = position
         return listOf(ReadingSessionEffect.UpsertResumable(session))
     }
@@ -391,11 +391,11 @@ class ReadingSessionStateMachine(
         current: ResumableSession,
         accumulateSegment: Boolean,
     ): List<ReadingSessionEffect> {
-        val now = clock.nowMillis()
+        val now = maxOf(clock.nowMillis(), current.lastCheckpointAt)
         val position = lastVisiblePosition ?: current.checkpointPosition
         val delta =
             if (accumulateSegment) {
-                ReadingSessionRules.segmentDurationMillis(interactiveSegmentStartedAt, now)
+                ReadingSessionRules.segmentDurationMillis(interactiveSegmentStartedAt, clock.elapsedMillis())
             } else {
                 0L
             }
@@ -420,8 +420,9 @@ class ReadingSessionStateMachine(
         current: ResumableSession,
         position: ReadingPositionSnapshot,
     ): List<ReadingSessionEffect> {
-        val now = clock.nowMillis()
-        val delta = ReadingSessionRules.segmentDurationMillis(interactiveSegmentStartedAt, now)
+        val now = maxOf(clock.nowMillis(), current.lastCheckpointAt)
+        val elapsed = clock.elapsedMillis()
+        val delta = ReadingSessionRules.segmentDurationMillis(interactiveSegmentStartedAt, elapsed)
         val active = ReadingSessionRules.accumulateActiveReading(current.activeReadingMillis, delta)
         val permanent =
             current.isPermanent ||
@@ -434,7 +435,7 @@ class ReadingSessionStateMachine(
                 isPermanent = permanent,
             )
         resumable = updated
-        interactiveSegmentStartedAt = now
+        interactiveSegmentStartedAt = elapsed
         return listOf(ReadingSessionEffect.UpsertResumable(updated))
     }
 
@@ -453,7 +454,7 @@ class ReadingSessionStateMachine(
             if (settlementInstant.includeActiveSegment) {
                 ReadingSessionRules.segmentDurationMillis(
                     interactiveSegmentStartedAt,
-                    settlementInstant.endedAt,
+                    clock.elapsedMillis(),
                 )
             } else {
                 0L
@@ -496,7 +497,7 @@ class ReadingSessionStateMachine(
 
     /**
      * Paused / recovered sessions end at their stored checkpoint time. Actively timing sessions end
-     * at [now] and fold in the open segment.
+     * at [now] (clamped on clock rollback) and fold in the open segment.
      */
     private fun settlementInstantFor(
         current: ResumableSession,
@@ -504,10 +505,11 @@ class ReadingSessionStateMachine(
         wasActivelyTiming: Boolean,
     ): SettlementInstant {
         return if (wasActivelyTiming) {
+            val end = maxOf(now, current.lastCheckpointAt)
             SettlementInstant(
-                endedAt = now,
+                endedAt = end,
                 includeActiveSegment = true,
-                lastCheckpointAt = now,
+                lastCheckpointAt = end,
             )
         } else {
             SettlementInstant(

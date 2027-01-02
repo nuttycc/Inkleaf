@@ -1,5 +1,6 @@
 package com.exio.inkleaf.data
 
+import android.os.SystemClock
 import java.time.ZoneId
 
 /**
@@ -15,6 +16,9 @@ interface ReadingClock {
     /** Wall-clock epoch millis used for absolute session timestamps. */
     fun nowMillis(): Long
 
+    /** Monotonic time for in-process segments only. Never persist this value. */
+    fun elapsedMillis(): Long
+
     /** IANA zone id (e.g. "Asia/Shanghai") for newly started sessions. */
     fun zoneId(): String
 }
@@ -22,6 +26,8 @@ interface ReadingClock {
 /** Production clock backed by the JVM system clock and default zone. */
 class SystemReadingClock : ReadingClock {
     override fun nowMillis(): Long = System.currentTimeMillis()
+
+    override fun elapsedMillis(): Long = SystemClock.elapsedRealtime()
 
     override fun zoneId(): String = ZoneId.systemDefault().id
 }
