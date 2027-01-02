@@ -186,7 +186,7 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                     favorites.map {
                         it.copy(imagePath = File(it.imagePath).extension, thumbnailPath = null)
                     },
-                history = db.readingSessionDao().completedSessions(),
+                history = db.readingSessionDao().permanentSessions().map(ReadingSessionMapping::historySnapshot),
                 // Never include plugin settings, HTTP headers, image URLs or opaque plugin state.
                 online =
                     records.map { record ->
@@ -733,16 +733,28 @@ internal class LibraryBackup(private val app: InkleafApplication) {
                             )
                         )
                 }
+                val sessions = db.readingSessionDao()
                 snapshot.history.forEach { row ->
                     ReadingSessionMapping.toCompleted(row)
-                    if (db.readingSessionDao().getById(row.id) == null) {
-                        // Deleted albums leave history behind. Their row IDs are device-local.
-                        val key =
-                            local[row.comicFileKey]?.fileKey
-                                ?: if (row.comicFileKey.startsWith("album:"))
-                                    "restore:session:${row.id}"
-                                else row.comicFileKey
-                        db.readingSessionDao().insert(row.copy(comicFileKey = key))
+                    // Deleted albums leave history behind. Their row IDs are device-local.
+                    val key = local[row.comicFileKey]?.fileKey
+                        ?: if (row.comicFileKey.startsWith("album:")) "restore:session:${row.id}"
+                        else row.comicFileKey
+                    val existing = sessions.getById(row.id)
+                    if (existing == null) {
+                        sessions.insert(row.copy(comicFileKey = key))
+                    } else if (
+                        // Only advance a checkpoint snapshot, never a live or finalized session.
+                        existing.resumableSlot == null && existing.comicFileKey == key &&
+                            existing.startedAt == row.startedAt &&
+                            existing.endReason == ReadingSessionEndReason.UNKNOWN.name &&
+                            row.activeReadingMillis >= existing.activeReadingMillis &&
+                            row.lastCheckpointAt >= existing.lastCheckpointAt &&
+                            (row.lastCheckpointAt > existing.lastCheckpointAt ||
+                                row.activeReadingMillis > existing.activeReadingMillis ||
+                                row.endReason != existing.endReason)
+                    ) {
+                        sessions.update(row.copy(comicFileKey = key))
                     }
                 }
                 snapshot.favorites.forEachIndexed { index, favorite ->

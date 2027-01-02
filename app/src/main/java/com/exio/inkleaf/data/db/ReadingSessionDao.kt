@@ -14,8 +14,8 @@ import androidx.room.Update
  */
 @Dao
 interface ReadingSessionDao {
-    @Query("SELECT * FROM reading_sessions WHERE isPermanent = 1 AND status = 'COMPLETED'")
-    suspend fun completedSessions(): List<ReadingSessionEntity>
+    @Query("SELECT * FROM reading_sessions WHERE isPermanent = 1")
+    suspend fun permanentSessions(): List<ReadingSessionEntity>
 
     @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insert(session: ReadingSessionEntity)
 

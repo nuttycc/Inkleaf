@@ -7,7 +7,7 @@ import com.exio.inkleaf.data.db.ReadingSessionEntity
  * of the DAO layer.
  */
 internal object ReadingSessionMapping {
-    /** Undo restores history at its displayed checkpoint without reclaiming the live reader slot. */
+    /** Undo and backup use the displayed checkpoint without reclaiming the live reader slot. */
     fun historySnapshot(row: ReadingSessionEntity): ReadingSessionEntity =
         if (row.resumableSlot == null) row
         else row.copy(
