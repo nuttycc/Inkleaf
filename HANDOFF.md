@@ -29,7 +29,7 @@
 
 ## 3. 已运行验证与真实结果
 
-- `git log --oneline a159de8..HEAD` 共 13 次提交；`git diff --shortstat a159de8..HEAD` 为 `43 files changed, 388 insertions(+), 454 deletions(-)`。`git diff --check a159de8` 在进度队列补丁前无输出。交接前 `git status --short --branch` 为 `main...origin/main [ahead 15]`，另有上面三份 Kotlin 修改、未跟踪 `REVIEW.md` 和既有图标 HTML；覆盖此文件后还应有 `HANDOFF.md`。
+- `git log --oneline a159de8..HEAD` 共 17 次提交；`git diff --shortstat a159de8..HEAD` 为 `53 files changed, 592 insertions(+), 505 deletions(-)`。`git diff --check a159de8` 无输出。当前分支相对 `origin/main` 超前 19 个提交，工作区只保留既有未跟踪图标 HTML。
 - 在 PowerShell 用 Python 内联调用 `jshell --class-path ... -`，从 Gradle 缓存加载 `kotlin-compiler-embeddable:2.5.0`、stdlib、coroutines、reflect、annotations，`KotlinCoreEnvironment.createForProduction` + `KtPsiFactory.createFile` + `PsiTreeUtil.findChildrenOfType(..., PsiErrorElement.class)`，输出 `Kotlin files parsed: 222`，包括 219 个 `.kt` 与三个 `.gradle.kts`，无语法错误。**此结果在最后三个文件修改之前**，不含类型解析、资源链接或编译。
 - `bun -e` 用 `Bun.Transpiler({loader:"js"}).transformSync` 静态解析六个 `plugin-sources/*/src/main.js`（按 `plugin.build.json` 拼接 shared/runtime.js），均通过。PowerShell `System.Management.Automation.Language.Parser.ParseFile` 检查 `.scripts` 的六份 PowerShell 文件，错误数全为 0。Python `xml.etree.ElementTree`、`json`、`tomllib` 解析 27 份 XML、16 份非工具 JSON 和版本目录，成功。扫描了已跟踪文本、符号引用、资源与 Markdown 链接，并重点阅读部分调用链，未逐行审完所有源码。
 - `& 'D:\Program Files\Git\bin\bash.exe' -n .scripts/setup-android-env.sh` 通过。独立读取 `read_project_config`，输出 `COMPILE_SDK="37.2"`、`BUILD_TOOLS_VERSION="37.0.0"`、`PLATFORM_PACKAGE="platforms/android-37.2"`。`android sdk list 'platforms/android-37*'` 列出 37.0 和 37.2，**仍返回 `Exit code: 1`**；脚本保留容错。机器仅见已装 Build-Tools 36.0.0、36.1.0，37.0.0 在可用列表，未执行安装。
