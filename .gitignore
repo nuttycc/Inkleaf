@@ -27,5 +27,8 @@ local.properties
 .qoder/
 .trae/
 .workbuddy/
-AGENTS.md
 CLAUDE.md
+
+# Share the root instructions; keep local overrides in subdirectories private.
+AGENTS.md
+!/AGENTS.md
