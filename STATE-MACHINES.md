@@ -54,7 +54,7 @@
 | --- | --- | --- |
 | 混 | `ReaderViewModel.openVolume`、`ReaderUiState`、`onPageReady` | 本地 ZIP、PDF、图册和预览 → 打开中 → 内容/整本失败。卷可用、元数据齐全、页面可读和已开始记时是不同条件。 |
 | 隐 | `SharedReaderScreen` 的 `exitReader`、`ReaderViewModel.endReadingSession/onCleared` | 显式退出恢复系统栏、结束会话并返回。本地打开失败可移出书架后返回，预览仅返回，在线可重试。本地 ViewModel 意外清除时暂停会话；等读取任务退出再关卷、清预览缓存。 |
-| 隐 | `ComicBook.openCached`、`ReaderCache.openPinnedBook` | 查缓存 → 复用或复制重建 → 正文及缩略图使用 → 释放占用。正在打开和仍被阅读的书受保护。 |
+| 隐 | `ComicBook.openCached`、`DocumentComicArchive`、`ReaderCache.openPinnedBook` | 查已有工作副本 → 未命中时，完整可定位的原文件和预览直接读 ZIP 目录及目标页，顺序流、文件片段和需核对整本摘要的副本仍复制。预览保存从同一打开的来源读取。正文、缩略图和保存结束后再关卷、释放占用。 |
 | 隐 | `PdfComicVolume` 的 `chapterLayout`、`openDocumentLocked` | 未知页数 → 按需探测 → 发布章节布局 → 重新定位；打开文档、复用、淘汰、关闭。不可读章节和全局页变化要核对章节内页。 |
 | 混 | `OnlineReaderViewModel.loadActiveChapter`、`ReaderProgressRestorePolicy` | 首次打开优先使用入口记录的原位置。取实际页列表 → 定位或等待确认 → 试读目标页 → 就绪。取消首次定位时返回，不开始会话或写入候选页。在线路由在进度写入成功后才允许重建时跟随持久化进度。 |
 | 显 | [AdjacentLoad](app/src/main/java/com/exio/inkleaf/ui/OnlineReaderViewModel.kt)、`ReaderTransitionStatus` | 每个方向独立：无目标为边界；有目标可预取 → 加载中 → 就绪/失败。预取就绪与停在分隔页后展开是两个条件；跨章后反向保留的旧章已展开。 |

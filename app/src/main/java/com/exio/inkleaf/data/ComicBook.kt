@@ -8,6 +8,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
@@ -30,14 +31,12 @@ class ComicOpenException(
  */
 class ComicBook
 private constructor(
-    private val zipFile: ZipFile,
-    private val thumbZipFile: ZipFile,
+    private val archive: ComicArchive,
     private val pageEntries: List<ZipEntry>,
     val sourceRevision: String,
     private val cachePin: Closeable?,
 ) {
-    internal val archiveFile: File
-        get() = File(zipFile.name)
+    internal suspend fun contentKey(copyTo: OutputStream?) = archive.contentKey(copyTo)
 
     val pageCount: Int
         get() = pageEntries.size
@@ -51,41 +50,27 @@ private constructor(
     /** Keep the entry stream on IO and close it before dispatching the result to the caller. */
     internal suspend fun <T> readPage(index: Int, read: suspend (InputStream) -> T): T =
         withContext(Dispatchers.IO) {
-            zipFile.getInputStream(pageEntries[index]).use { read(it) }
+            archive.read(pageEntries[index], thumbnail = false).use { read(it) }
         }
 
     /** 读取第 index 页的原始图片字节（导出、封面等使用） */
     suspend fun loadPageBytes(index: Int): ByteArray = readPage(index) { it.readBytes() }
 
-    /**
-     * 缩略图专用读取通道（胶片导航条用）。
-     *
-     * 为什么单独开一个 ZipFile 实例：ZipFile 的内部锁是实例级的， 胶片条滑动会排队大量读取，若与正文大图共用一个实例，
-     * 两边会在同一把锁上互相阻塞（翻页等缩略图、缩略图等翻页）。 两个实例指向同一文件，锁互不相干，IO 自然分流。
-     */
     internal suspend fun <T> readThumbnailPage(index: Int, read: suspend (InputStream) -> T): T =
         withContext(Dispatchers.IO) {
-            thumbZipFile.getInputStream(pageEntries[index]).use { read(it) }
+            archive.read(pageEntries[index], thumbnail = true).use { read(it) }
         }
 
     /** 关闭 zip。副本文件保留在磁盘上供下次秒开（淘汰交给 ReaderCache） */
     fun close() {
-        zipFile.closeQuietly()
-        thumbZipFile.closeQuietly()
+        archive.closeQuietly()
         cachePin?.close()
     }
 
     companion object {
         private val IMAGE_EXT = Regex(".*\\.(jpe?g|png|webp|gif)$", RegexOption.IGNORE_CASE)
 
-        /**
-         * 打开一本漫画。
-         *
-         * 为什么需要本地副本？SAF 给的流不支持 seek（跳跃读取），而翻页 需要随机访问任意一页。ZipFile 读取 zip 末尾的目录区后可以 O(1)
-         * 定位任意条目，但它只接受真实文件路径。
-         *
-         * 副本按书持久化，校验键包含来源、大小和修改时间。命中时直接复用，失配则作废旧副本和缩略图后重新复制。
-         */
+        /** 原文件和预览优先按需读取；顺序流及需要核验完整摘要的副本仍使用工作文件。 */
         suspend fun open(
             context: Context,
             uri: Uri,
@@ -102,7 +87,7 @@ private constructor(
             try {
                 return withContext(Dispatchers.IO) { open().also { opened = it } }
             } catch (e: CancellationException) {
-                // Dispatch back to the caller can be cancelled after both ZIPs have opened.
+                // Dispatch back to the caller can be cancelled after the archive has opened.
                 opened?.close()
                 throw e
             }
@@ -116,7 +101,7 @@ private constructor(
             pin: Closeable,
         ): ComicBook {
             try {
-                // 查不到元数据（个别 provider）时 size=0，视为不可校验，每次重新复制。
+                // Keep the original source-revision inputs for existing history and bookmarks.
                 val doc = DocumentFile.fromSingleUri(context, uri)
                 val sourceSize = doc?.length() ?: 0L
                 val sourceMtime = doc?.lastModified() ?: 0L
@@ -128,23 +113,36 @@ private constructor(
                         sourceMtime,
                         expectedContentKey ?: "uri:$uri",
                     )
-                val reused = comicId > 0 && sourceSize > 0 && cacheFile.exists()
-                if (!reused) {
+                if (comicId > 0 && sourceSize > 0 && cacheFile.exists()) {
+                    cacheFile.setLastModified(System.currentTimeMillis())
+                    val cached = try {
+                        ZipFile(cacheFile)
+                    } catch (_: ZipException) {
+                        null // Rebuild a damaged copy once, from the current source.
+                    }
+                    if (cached != null) {
+                        return createFromZip(FileComicArchive(cached), sourceSize, sourceMtime, pin)
+                    }
                     ReaderCache.wipeBook(context, comicId)
-                    copyToCache(context, uri, cacheFile, expectedContentKey)
                 }
 
-                cacheFile.setLastModified(System.currentTimeMillis())
-                val zipFile =
-                    try {
-                        ZipFile(cacheFile)
-                    } catch (e: ZipException) {
-                        if (!reused) throw e
-                        ReaderCache.wipeBook(context, comicId)
-                        copyToCache(context, uri, cacheFile, expectedContentKey)
-                        ZipFile(cacheFile)
+                val asset = context.contentResolver.openAssetFileDescriptor(uri, "r")
+                    ?: throw ComicOpenException("无法读取所选文件")
+                var transferred = false
+                try {
+                    if (expectedContentKey == null) {
+                        val direct = DocumentComicArchive.openIfSeekable(asset)
+                        if (direct != null) {
+                            transferred = true
+                            return createFromZip(direct, sourceSize, sourceMtime, pin)
+                        }
                     }
-                return createFromZip(zipFile, sourceSize, sourceMtime, pin)
+                    ReaderCache.wipeBook(context, comicId)
+                    asset.createInputStream().use { copyToCache(context, it, cacheFile, expectedContentKey) }
+                } finally {
+                    if (!transferred) asset.closeQuietly()
+                }
+                return createFromZip(FileComicArchive(ZipFile(cacheFile)), sourceSize, sourceMtime, pin)
             } catch (e: Throwable) {
                 if (e !is CancellationException) ReaderCache.wipeBook(context, comicId)
                 throw asComicOpenException(e)
@@ -154,40 +152,34 @@ private constructor(
         suspend fun openOwned(file: File): ComicBook = openOnIo {
             try {
                 if (!file.isFile) throw FileNotFoundException(file.absolutePath)
-                createFromZip(ZipFile(file), file.length(), file.lastModified())
+                createFromZip(FileComicArchive(ZipFile(file)), file.length(), file.lastModified())
             } catch (e: Throwable) {
                 throw asComicOpenException(e)
             }
         }
 
         private fun createFromZip(
-            zipFile: ZipFile,
+            archive: ComicArchive,
             sourceSize: Long,
             sourceMtime: Long,
             cachePin: Closeable? = null,
         ): ComicBook {
-            var thumbZipFile: ZipFile? = null
             try {
                 val pages =
-                    zipFile
+                    archive
                         .entries()
-                        .asSequence()
                         .filter { !it.isDirectory && isImageEntry(it.name) }
                         .sortedWith { a, b -> ChapterSort.compareNatural(a.name, b.name) }
                         .toList()
                 if (pages.isEmpty()) throw ComicOpenException("压缩包里没有找到图片")
-                val thumbnailZip = ZipFile(zipFile.name)
-                thumbZipFile = thumbnailZip
                 return ComicBook(
-                    zipFile = zipFile,
-                    thumbZipFile = thumbnailZip,
+                    archive = archive,
                     pageEntries = pages,
                     sourceRevision = calculateSourceRevision(sourceSize, sourceMtime, pages),
                     cachePin = cachePin,
                 )
             } catch (e: Throwable) {
-                zipFile.closeQuietly()
-                thumbZipFile?.closeQuietly()
+                archive.closeQuietly()
                 throw e
             }
         }
@@ -206,7 +198,7 @@ private constructor(
         /** 复制到"同目录 .tmp 再原子改名"：进程在复制中途被杀也不会留下 一个貌似完整、实则截断的副本被下次误复用 */
         private suspend fun copyToCache(
             context: Context,
-            uri: Uri,
+            input: InputStream,
             dest: File,
             expectedContentKey: String?,
         ) {
@@ -214,22 +206,17 @@ private constructor(
             // Concurrent opens must never publish a different writer's partial copy.
             val tmp = File(dest.parentFile, "${dest.name}.${UUID.randomUUID()}.tmp")
             try {
-                val source =
-                    context.contentResolver.openInputStream(uri)
-                        ?: throw ComicOpenException("无法读取所选文件")
-                source.use { input ->
-                    tmp.outputStream().use { output ->
-                        if (expectedContentKey != null) {
-                            if (archiveKey(input, output) != expectedContentKey)
-                                throw ComicOpenException("副本内容已变化，已保留原阅读记录")
-                        } else {
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                            }
+                tmp.outputStream().use { output ->
+                    if (expectedContentKey != null) {
+                        if (archiveKey(input, output) != expectedContentKey)
+                            throw ComicOpenException("副本内容已变化，已保留原阅读记录")
+                    } else {
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
                         }
                     }
                 }

@@ -520,7 +520,7 @@ class ReaderViewModel(
         volume = null
         applicationScope.launch {
             // ViewModel cancellation doesn't wait for a blocking decode or thumbnail read. Keep
-            // both ZIP handles and the disk-cache pin alive until their IO blocks have unwound.
+            // the archive and its cache pin alive until their IO blocks have unwound.
             readerJob.join()
             closingVolume?.close()
             if (isPreview) ReaderCache.wipeBook(getApplication(), comicId)

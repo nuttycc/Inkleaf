@@ -160,6 +160,7 @@ dependencies {
     }
 
     implementation(libs.coil.compose)
+    implementation(libs.commons.compress)
     implementation(libs.androidx.room.runtime)
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.navigation.compose)

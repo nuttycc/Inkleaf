@@ -107,7 +107,7 @@ object ReaderCache {
 
     fun booksDir(context: Context): File = File(context.cacheDir, BOOKS_DIR).apply { mkdirs() }
 
-    /** Serialize cache rebuilds per book. A successful open keeps the pin until both ZIPs close. */
+    /** Serialize cache rebuilds per book. A successful open keeps the pin until the archive closes. */
     internal suspend fun openPinnedBook(
         context: Context,
         comicId: Long,

@@ -2,6 +2,7 @@ package com.exio.inkleaf.data
 
 import android.content.Context
 import androidx.compose.ui.graphics.ImageBitmap
+import java.io.OutputStream
 
 /**
  * 把现有的 zip/cbz 单文件漫画包装成 [ComicVolume]。
@@ -15,8 +16,7 @@ class ZipComicVolume(
 ) : ComicVolume {
     private val appContext = context.applicationContext
 
-    internal val archiveFile
-        get() = book.archiveFile
+    internal suspend fun contentKey(copyTo: OutputStream? = null) = book.contentKey(copyTo)
 
     override val totalPageCount: Int
         get() = book.pageCount

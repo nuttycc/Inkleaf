@@ -507,7 +507,7 @@ class ComicRepository(context: Context) {
         importArchive(previewComic(uri), replaceId, preview = null)
 
     internal suspend fun importPreview(comic: ComicEntity, volume: ComicVolume): AddComicOutcome =
-        importArchive(comic, replaceId = null, preview = (volume as? ZipComicVolume)?.archiveFile)
+        importArchive(comic, replaceId = null, preview = volume as? ZipComicVolume)
 
     /** An unavailable destination must not prevent recovery from an exported CBZ. */
     internal suspend fun restoreCopy(id: Long, uri: Uri) =
@@ -550,7 +550,7 @@ class ComicRepository(context: Context) {
     private suspend fun importArchive(
         source: ComicEntity,
         replaceId: Long?,
-        preview: File?,
+        preview: ZipComicVolume?,
     ): AddComicOutcome =
         withContext(Dispatchers.IO) {
             syncMutex.withLock {
@@ -655,13 +655,15 @@ class ComicRepository(context: Context) {
         }
     }
 
-    private suspend fun copyImportedComic(uri: Uri, staged: File, preview: File?): String =
+    private suspend fun copyImportedComic(uri: Uri, staged: File, preview: ZipComicVolume?): String =
         try {
-            val input =
-                preview?.takeIf { it.isFile }?.inputStream()
-                    ?: appContext.contentResolver.openInputStream(uri)
+            if (preview != null) {
+                staged.outputStream().use { preview.contentKey(it) }
+            } else {
+                val input = appContext.contentResolver.openInputStream(uri)
                     ?: throw ComicOpenException("无法读取所选文件")
-            input.use { source -> staged.outputStream().use { archiveKey(source, it) } }
+                input.use { source -> staged.outputStream().use { archiveKey(source, it) } }
+            }
         } catch (error: SecurityException) {
             throw ComicOpenException("没有权限读取该文件，无法导入", error)
         } catch (error: FileNotFoundException) {
@@ -705,7 +707,7 @@ class ComicRepository(context: Context) {
             // Use the opened bytes once for pre-v22 converted links. Eviction can race this read.
             val key =
                 try {
-                    archiveKey(volume.archiveFile)
+                    volume.contentKey()
                 } catch (_: IOException) {
                     null
                 }

@@ -78,12 +78,15 @@ object ComicIdentity {
 /** Owned files can outlive the original inode or the provider's temporary sharing URI. */
 internal suspend fun archiveKey(file: File): String = file.inputStream().use { archiveKey(it) }
 
-internal suspend fun archiveKey(input: InputStream, copyTo: OutputStream? = null): String {
+internal suspend fun archiveKey(input: InputStream, copyTo: OutputStream? = null): String =
+    archiveKey(copyTo) { buffer -> input.read(buffer) }
+
+internal suspend inline fun archiveKey(copyTo: OutputStream?, read: (ByteArray) -> Int): String {
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(64 * 1024)
     while (true) {
         currentCoroutineContext().ensureActive()
-        val n = input.read(buffer)
+        val n = read(buffer)
         if (n < 0) break
         digest.update(buffer, 0, n)
         copyTo?.write(buffer, 0, n)
