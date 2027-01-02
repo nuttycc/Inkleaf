@@ -144,13 +144,10 @@ internal class OfflineReaderMarks(
                 favorites.remove(existing)
                 ReaderMarkOutcome.Removed(ReaderMarkKind.FAVORITE)
             } else {
-                val bytes = volume.loadPageBytes(page.anchorPage)
                 favorites.addSnapshot(
                     comic = comic,
                     pageIndex = page.anchorPage,
-                    pageIdentity = volume.pageIdentity(page.anchorPage),
-                    pageCount = volume.totalPageCount,
-                    pageBytes = bytes,
+                    volume = volume,
                 )
                 ReaderMarkOutcome.Added(ReaderMarkKind.FAVORITE)
             }

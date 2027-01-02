@@ -8,6 +8,7 @@ import android.provider.MediaStore
 import java.io.IOException
 import java.io.OutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** 把图片字节写入系统相册 Pictures/Inkleaf，返回最终 Uri。minSdk 29 的 scoped storage 下无需权限。 */
@@ -44,6 +45,7 @@ internal suspend fun saveImageToGallery(
                 writeImage(output)
                 (output as? java.io.FileOutputStream)?.fd?.sync()
             } ?: throw IOException("无法写入相册文件")
+            coroutineContext.ensureActive()
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             if (resolver.update(uri, values, null, null) != 1) throw IOException("无法发布相册图片")

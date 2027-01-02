@@ -213,9 +213,24 @@ class PdfComicVolume(
     }
 
     override suspend fun loadPageBytes(globalPage: Int): ByteArray =
+        exportPage(globalPage) { _, write ->
+            java.io.ByteArrayOutputStream().also(write).toByteArray()
+        }
+
+    override suspend fun <T> exportPage(globalPage: Int, sink: PageImageSink<T>): T =
         withContext(Dispatchers.IO) {
             val (chapter, page) = globalToChapterPage(globalPage)
-            renderPageToPng(chapter, page)
+            val bitmap = renderPageBitmap(chapter, page, request = null)
+                ?: throw ComicOpenException("无法打开章节 PDF: ${chapters[chapter].title}")
+            try {
+                sink("png") { output ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                        throw ComicOpenException("无法将 PDF 页面保存为图片")
+                    }
+                }
+            } finally {
+                bitmap.recycle()
+            }
         }
 
     /**
@@ -407,23 +422,8 @@ class PdfComicVolume(
         opened.pfd.closeQuietly()
     }
 
-    private suspend fun renderPageToPng(chapterIndex: Int, pageIndex: Int): ByteArray {
-        val bitmap =
-            renderPageBitmap(chapterIndex, pageIndex, request = null)
-                ?: throw ComicOpenException("无法打开章节 PDF: ${chapters[chapterIndex].title}")
-        val stream = java.io.ByteArrayOutputStream()
-        try {
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
-                throw ComicOpenException("无法将 PDF 页面保存为图片")
-            }
-        } finally {
-            bitmap.recycle()
-        }
-        return stream.toByteArray()
-    }
-
     /**
-     * 渲染一页到 [Bitmap]，不压缩。供 [loadPageBitmap] 直接使用（无往返）， 也供 [renderPageToPng] 复用渲染逻辑。返回 null 表示章节打不开。
+     * 渲染一页到 [Bitmap]，供 [loadPageBitmap] 和 [exportPage] 使用。返回 null 表示章节打不开。
      *
      * 必须在 [pdfiumLock] 下调用：这个依赖版本的 PdfiumCore.close() 未完全使用其 内部全局锁，因此所有 volume 的 open/render/close
      * 都必须由应用进程级锁串行化。
@@ -460,19 +460,24 @@ class PdfComicVolume(
                 request = request,
             )
 
-        val bitmap = createBitmap(size.width, size.height)
-        bitmap.eraseColor(android.graphics.Color.WHITE)
-
-        core.renderPageBitmap(
-            pageIndex,
-            bitmap,
-            0,
-            0,
-            size.width,
-            size.height,
-            true,
-        )
-        return bitmap
+        // Preserve export resolution. Reject oversized pages before allocating an ARGB bitmap.
+        if (request == null && size.width.toLong() * size.height > Runtime.getRuntime().maxMemory() / 16) {
+            throw ComicOpenException("PDF 页面过大，无法生成原尺寸图片")
+        }
+        val bitmap = try {
+            createBitmap(size.width, size.height)
+        } catch (error: OutOfMemoryError) {
+            if (request != null) throw error
+            throw ComicOpenException("内存不足，无法生成原尺寸图片", error)
+        }
+        try {
+            bitmap.eraseColor(android.graphics.Color.WHITE)
+            core.renderPageBitmap(pageIndex, bitmap, 0, 0, size.width, size.height, true)
+            return bitmap
+        } catch (error: Throwable) {
+            bitmap.recycle()
+            throw error
+        }
     }
 
     private companion object {

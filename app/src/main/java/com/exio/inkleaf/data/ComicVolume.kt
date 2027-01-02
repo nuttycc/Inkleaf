@@ -1,6 +1,32 @@
 package com.exio.inkleaf.data
 
 import androidx.compose.ui.graphics.ImageBitmap
+import java.io.InputStream
+import java.io.OutputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+/** Invoke the writer once before returning. The volume owns its input and the caller owns the output. */
+typealias PageImageSink<T> = suspend (extension: String, write: (OutputStream) -> Unit) -> T
+
+internal suspend fun <T> InputStream.exportImage(sink: PageImageSink<T>): T {
+    val context = currentCoroutineContext()
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var count = 0
+    while (count < 12) {
+        val read = read(buffer, count, buffer.size - count)
+        if (read <= 0) break
+        count += read
+    }
+    if (count == 0) throw ComicOpenException("图片内容为空")
+    return sink(imageExtension(buffer.copyOf(minOf(count, 12)))) { output ->
+        while (count > 0) {
+            context.ensureActive()
+            output.write(buffer, 0, count)
+            count = read(buffer)
+        }
+    }
+}
 
 /** Physical-pixel bounds for formats, such as PDF, that can render at a requested resolution. */
 data class PageRenderRequest(
@@ -95,6 +121,11 @@ interface ComicVolume {
 
     /** 读取第 [globalPage] 页的原始图片字节（zip/cbz 是压缩图片数据，PDF 是渲染后的 PNG） */
     suspend fun loadPageBytes(globalPage: Int): ByteArray
+
+    suspend fun <T> exportPage(globalPage: Int, sink: PageImageSink<T>): T {
+        val bytes = loadPageBytes(globalPage)
+        return sink(imageExtension(bytes)) { it.write(bytes) }
+    }
 
     /**
      * Invalidates a retryable source cache entry after the decoder rejects its bytes.

@@ -54,6 +54,11 @@ class AlbumComicVolume(
             pageFile(globalPage).readBytes()
         }
 
+    override suspend fun <T> exportPage(globalPage: Int, sink: PageImageSink<T>): T =
+        withContext(Dispatchers.IO) {
+            pageFile(globalPage).inputStream().use { it.exportImage(sink) }
+        }
+
     override val supportsTargetedPageBitmap: Boolean = true
     override val supportsImageProcessing: Boolean = true
 

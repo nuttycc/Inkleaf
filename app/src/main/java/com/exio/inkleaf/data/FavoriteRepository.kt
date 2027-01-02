@@ -32,12 +32,10 @@ class FavoriteRepository(context: Context) {
     suspend fun addSnapshot(
         comic: ComicEntity,
         pageIndex: Int,
-        pageIdentity: String?,
-        pageCount: Int,
-        pageBytes: ByteArray,
+        volume: ComicVolume,
     ): FavoritePageEntity =
         withContext(Dispatchers.IO) {
-            val stablePageIdentity = pageIdentity?.takeIf(String::isNotBlank)
+            val stablePageIdentity = volume.pageIdentity(pageIndex)?.takeIf(String::isNotBlank)
             val existing =
                 if (stablePageIdentity != null) {
                     favoriteDao.getBySourcePageIdentity(comic.fileKey, stablePageIdentity)
@@ -50,11 +48,11 @@ class FavoriteRepository(context: Context) {
 
             // A delayed removal of an old snapshot must never delete a new one of the same page.
             val key = UUID.randomUUID().toString()
-            val extension = imageExtension(pageBytes)
-            val imageFile = File(pagesDir(), "$key.$extension")
-            atomicWrite(imageFile, "收藏图片写入失败") { it.write(pageBytes) }
+            val imageFile = volume.exportPage(pageIndex) { extension, write ->
+                File(pagesDir(), "$key.$extension").also { atomicWrite(it, "收藏图片写入失败", write) }
+            }
 
-            val thumbnailFile = createThumbnail(key, pageBytes)
+            val thumbnailFile = createThumbnail(key, imageFile)
             val favorite =
                 FavoritePageEntity(
                     sourceComicId = comic.id,
@@ -62,7 +60,7 @@ class FavoriteRepository(context: Context) {
                     sourceTitle = comic.title,
                     pageIndex = pageIndex,
                     pageIdentity = stablePageIdentity,
-                    pageCount = pageCount,
+                    pageCount = volume.totalPageCount,
                     imagePath = imageFile.absolutePath,
                     thumbnailPath = thumbnailFile?.absolutePath,
                     addedAt = System.currentTimeMillis(),
@@ -124,10 +122,11 @@ class FavoriteRepository(context: Context) {
     private fun thumbsDir(): File =
         File(File(appContext.filesDir, FAVORITES_DIR), THUMBS_DIR).apply { mkdirs() }
 
-    private fun createThumbnail(key: String, pageBytes: ByteArray): File? =
+    private fun createThumbnail(key: String, imageFile: File): File? =
         runCatching {
                 val bitmap =
-                    Covers.decodeSampled(pageBytes, THUMB_TARGET_WIDTH) ?: return@runCatching null
+                    Covers.decodeSampled(imageFile, THUMB_TARGET_WIDTH, maxHeight = THUMB_TARGET_WIDTH * 4)
+                        ?: return@runCatching null
                 try {
                     val file = File(thumbsDir(), "$key.jpg")
                     atomicWrite(file, "缩略图写入失败") { out ->

@@ -32,7 +32,7 @@ import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.FavoritePageEntity
 import com.exio.inkleaf.data.galleryDisplayName
 import com.exio.inkleaf.data.lastReadPdfChapter
-import com.exio.inkleaf.data.saveImageBytesToGallery
+import com.exio.inkleaf.data.saveImageToGallery
 import com.exio.inkleaf.diagnostics.runBestEffort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -404,12 +404,10 @@ class ReaderViewModel(
         galleryExportInFlight = true
         viewModelScope.launch {
             try {
-                val bytes = opened.loadPageBytes(page)
-                saveImageBytesToGallery(
-                    getApplication(),
-                    bytes,
-                    galleryDisplayName(source.title, page),
-                )
+                val name = galleryDisplayName(source.title, page)
+                opened.exportPage(page) { extension, write ->
+                    saveImageToGallery(getApplication(), extension, name, write)
+                }
                 readerMessage = "已保存到相册"
             } catch (e: CancellationException) {
                 throw e
