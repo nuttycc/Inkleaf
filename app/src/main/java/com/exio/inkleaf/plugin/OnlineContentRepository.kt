@@ -12,6 +12,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -322,16 +324,17 @@ class OnlineContentRepository(
         }
     }
 
-    /** Atomically publishes snapshot metadata after the durable snapshot file exists. */
-    fun recordPageFavoriteSnapshot(
+    /** Publish only if the page is still absent. A competing favorite keeps its original file. */
+    internal suspend fun recordPageFavoriteSnapshot(
         location: OnlinePageLocation,
         snapshotFile: File,
         mimeType: String,
         width: Int,
         height: Int,
-        chapterTitleSnapshot: String? = null,
-    ): OnlinePageFavorite =
-        synchronized(lock) {
+        chapterTitleSnapshot: String,
+    ): Boolean {
+        val context = currentCoroutineContext()
+        return synchronized(lock) {
             val relativePath = requireStoredSnapshot(snapshotFile, location.identity)
             val now = clockMs()
             val favorite =
@@ -349,62 +352,55 @@ class OnlineContentRepository(
                         ),
                     addedAtMs = now,
                 )
-            var previousSnapshotPath: String? = null
-            val published =
-                update(key(location.identity.chapter.content)) { current ->
-                        val previous =
-                            current.pageFavorites.firstOrNull {
-                                it.location.identity == location.identity
-                            }
-                        previousSnapshotPath = previous?.snapshot?.relativePath
-                        require(previousSnapshotPath != relativePath) {
-                            "Page favorite replacement requires a newly allocated snapshot file"
-                        }
-                        val stored =
-                            if (previous == null) favorite
-                            else favorite.copy(addedAtMs = previous.addedAtMs)
-                        current.copy(
-                            pageFavorites =
-                                (current.pageFavorites.filterNot {
-                                        it.location.identity == location.identity
-                                    } + stored)
-                                    .sortedByDescending { it.addedAtMs }
-                        )
-                    }
-                    .pageFavorites
-                    .first { it.location.identity == location.identity }
-            previousSnapshotPath
-                ?.takeIf { it != published.snapshot.relativePath }
-                ?.let(::deleteObsoleteSnapshot)
-            published
+            var added = false
+            update(key(location.identity.chapter.content)) { current ->
+                context.ensureActive()
+                if (current.pageFavorites.any { it.location.identity == location.identity }) {
+                    return@update current
+                }
+                added = true
+                current.copy(
+                    pageFavorites =
+                        (current.pageFavorites + favorite).sortedByDescending { it.addedAtMs }
+                )
+            }
+            added
         }
+    }
 
     fun resolvePageFavoriteSnapshot(favorite: OnlinePageFavorite): File =
         resolveStoredSnapshot(favorite.snapshot.relativePath)
 
     fun removePageFavorite(identity: OnlinePageIdentity): Boolean =
+        removePageFavorite(identity) { true }
+
+    /** A queued reader tap can remove only the specific snapshot visible at the time of the tap. */
+    internal suspend fun removePageFavorite(expected: OnlinePageFavorite): Boolean {
+        val context = currentCoroutineContext()
+        return removePageFavorite(expected.location.identity) { current ->
+            context.ensureActive()
+            current == expected
+        }
+    }
+
+    private fun removePageFavorite(
+        identity: OnlinePageIdentity,
+        matches: (OnlinePageFavorite) -> Boolean,
+    ): Boolean =
         synchronized(lock) {
-            val contentKey = key(identity.chapter.content)
-            val state = read()
-            val current = state.records.firstOrNull { it.key == contentKey } ?: return false
-            val removed =
-                current.pageFavorites.firstOrNull { it.location.identity == identity }
-                    ?: return false
-            val updated =
-                current.copy(
-                    pageFavorites =
-                        current.pageFavorites.filterNot { it.location.identity == identity }
-                )
-            val records = state.records.filterNot { it.key == contentKey } + updated
-            write(
-                OnlineContentState(
-                    records.sortedWith(compareBy({ it.key.pluginId }, { it.key.sourceId }))
-                )
-            )
-            // Metadata is removed first. A crash can leave an orphan file, but never a broken
-            // favorite.
-            deleteObsoleteSnapshot(removed.snapshot.relativePath)
-            true
+            var removedPath: String? = null
+            val changed =
+                removeUserRecord(key(identity.chapter.content)) { current ->
+                    val removed =
+                        current.pageFavorites.firstOrNull {
+                            it.location.identity == identity && matches(it)
+                        } ?: return@removeUserRecord current to false
+                    removedPath = removed.snapshot.relativePath
+                    current.copy(pageFavorites = current.pageFavorites - removed) to true
+                }
+            // A failed metadata write must leave the visible snapshot intact.
+            if (changed) removedPath?.let(::deleteObsoleteSnapshot)
+            changed
         }
 
     fun recordReadingSession(session: OnlineReadingSessionRecord): OnlineReadingSessionRecord =

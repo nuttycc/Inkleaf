@@ -127,7 +127,7 @@ class ReaderViewModel(
 
     private var volume: ComicVolume? = null
     private var comic: ComicEntity? = null
-    private var readerMarks: ReaderMarks? = null
+    private var readerMarks: ReaderMarks<ReaderPageRef>? = null
     private var observedFavoriteSource: String? = null
 
     /** True after LeaveReader was dispatched; prevents double-complete on dispose. */

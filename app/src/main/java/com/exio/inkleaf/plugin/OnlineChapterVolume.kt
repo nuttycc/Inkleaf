@@ -7,10 +7,13 @@ import com.exio.inkleaf.data.ChapterProgress
 import com.exio.inkleaf.data.ComicOpenException
 import com.exio.inkleaf.data.ComicVolume
 import com.exio.inkleaf.data.Covers
+import com.exio.inkleaf.data.OnlineChapterIdentity
+import com.exio.inkleaf.data.OnlineContentIdentity
 import com.exio.inkleaf.data.OnlinePageCache
 import com.exio.inkleaf.data.OnlinePageCacheIdentity
 import com.exio.inkleaf.data.OnlinePageCacheKey
 import com.exio.inkleaf.data.OnlinePageLoadPriority
+import com.exio.inkleaf.data.OnlinePageLocation
 import java.io.IOException
 import java.security.MessageDigest
 import java.time.Duration
@@ -38,12 +41,12 @@ import okhttp3.Response
 import okhttp3.ResponseBody
 import okio.Buffer
 
-/** Adapts one plugin chapter to the host reader's source-neutral volume contract. */
 internal data class OnlineChapterRefresh(
     val pages: List<PageDescriptor>,
     val cacheIdentity: OnlinePageCacheIdentity,
 )
 
+/** Adapts one plugin chapter to the host reader's source-neutral volume contract. */
 internal class OnlineChapterVolume(
     private val chapterId: String,
     private val title: String,
@@ -133,6 +136,36 @@ internal class OnlineChapterVolume(
     override fun pageIdentity(globalPage: Int): String {
         return pageIdentities[requirePage(globalPage)]
     }
+
+    /** Pin the descriptor and cache key together, before a mark can queue behind another write. */
+    inner class MarkPage(content: OnlineContentIdentity, pageIndex: Int) {
+        private val target = targetFor(requirePage(pageIndex))
+        val volume = this@OnlineChapterVolume
+        val location = target.descriptor.locationFor(content, pageIndex)
+        val chapterTitle = title
+
+        suspend fun loadBytes(): ByteArray =
+            loadPage(
+                location.pageIndex,
+                OnlinePageLoadPriority.FOREGROUND,
+                allowDescriptorRefresh = true,
+                pinnedTarget = target,
+            )
+    }
+
+    fun locationFor(content: OnlineContentIdentity, pageIndex: Int): OnlinePageLocation =
+        pages[pageIndex].locationFor(content, pageIndex)
+
+    private fun PageDescriptor.locationFor(
+        content: OnlineContentIdentity,
+        pageIndex: Int,
+    ): OnlinePageLocation =
+        OnlinePageLocation.create(
+            chapter = OnlineChapterIdentity(content, chapterId),
+            pageId = pageId,
+            pageIndex = pageIndex,
+            chapterRevision = sourceRevision,
+        )
 
     override suspend fun loadPageBytes(globalPage: Int): ByteArray {
         return loadPage(
@@ -224,10 +257,11 @@ internal class OnlineChapterVolume(
         globalPage: Int,
         priority: OnlinePageLoadPriority,
         allowDescriptorRefresh: Boolean,
+        pinnedTarget: PageTarget? = null,
     ): ByteArray {
         check(!closed.get()) { "Online volume is closed" }
         val page = requirePage(globalPage)
-        val target = targetFor(page)
+        val target = pinnedTarget ?: targetFor(page)
         return try {
             cache.getOrLoad(target.key, priority) {
                 PageImageTransforms.apply(download(target.descriptor, priority), chapterId, target.descriptor)
@@ -238,7 +272,13 @@ internal class OnlineChapterVolume(
                     error.code in DESCRIPTOR_REFRESH_CODES &&
                     refreshTarget(target, page, priority)
             ) {
-                loadPage(page, priority, allowDescriptorRefresh = false)
+                // Retry expired URLs, but a queued favorite must never cross access scopes or
+                // plugin versions. Pass the checked target through so a second refresh can't race it.
+                val retry = targetFor(page)
+                if (pinnedTarget != null && retry.key != target.key) {
+                    throw ComicOpenException("页面内容已更新，请重新收藏")
+                }
+                loadPage(page, priority, allowDescriptorRefresh = false, pinnedTarget = retry)
             } else {
                 throw error.toComicOpenException()
             }

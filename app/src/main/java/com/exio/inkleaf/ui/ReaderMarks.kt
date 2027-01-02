@@ -1,24 +1,17 @@
 package com.exio.inkleaf.ui
 
-import android.graphics.BitmapFactory
 import com.exio.inkleaf.data.BookmarkRepository
 import com.exio.inkleaf.data.BookmarkToggleResult
-import com.exio.inkleaf.data.ComicOpenException
 import com.exio.inkleaf.data.ComicVolume
 import com.exio.inkleaf.data.FavoriteRepository
 import com.exio.inkleaf.data.OnlinePageIdentity
-import com.exio.inkleaf.data.OnlinePageLocation
 import com.exio.inkleaf.data.db.ComicEntity
 import com.exio.inkleaf.data.db.FavoritePageEntity
+import com.exio.inkleaf.plugin.OnlineChapterVolume
 import com.exio.inkleaf.plugin.OnlineContentRepository
 import com.exio.inkleaf.plugin.OnlinePageBookmark
 import com.exio.inkleaf.plugin.OnlinePageFavorite
-import java.io.File
-import java.io.FileOutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.util.UUID
+import com.exio.inkleaf.plugin.addPageFavorite
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -81,10 +74,10 @@ internal fun ReaderMarkOutcome.message(): String? =
  * Each reader supplies an adapter — Room bookmarks and favorite snapshots offline, plugin records
  * online — while the actions, their ordering and their wording live here.
  */
-internal interface ReaderMarks {
-    suspend fun toggleBookmark(page: ReaderPageRef): ReaderMarkOutcome
+internal interface ReaderMarks<in Page> {
+    suspend fun toggleBookmark(page: Page): ReaderMarkOutcome
 
-    suspend fun toggleFavorite(page: ReaderPageRef): ReaderMarkOutcome
+    suspend fun toggleFavorite(page: Page): ReaderMarkOutcome
 }
 
 /** Drops a repeated tap on the page that is already being written. */
@@ -112,7 +105,7 @@ internal class OfflineReaderMarks(
     private val volume: ComicVolume,
     private val favoriteAt: (ReaderPageRef) -> FavoritePageEntity?,
     private val bookmarkMutationMutex: Mutex,
-) : ReaderMarks {
+) : ReaderMarks<ReaderPageRef> {
     private val bookmarkGate = ReaderMarkGate()
     private val favoriteGate = ReaderMarkGate()
 
@@ -161,50 +154,56 @@ internal class OfflineReaderMarks(
     }
 }
 
-/**
- * Online adapter: the plugin record store.
- *
- * "Is this page already marked" is answered from the record projections the reader already keeps,
- * so a mark and the page badge never read two different snapshots. [chapterTitleAt] is read at
- * write time because the snapshot text belongs to the chapter that owned the page then.
- * [bookmarkMutationMutex] is shared with the bookmark sheet's remove/restore.
- */
+/** The page and favorite shown when the reader tapped, before any mutex or dispatcher handoff. */
+internal class OnlineReaderMarkTarget(
+    val source: OnlineChapterVolume.MarkPage,
+    val favorite: OnlinePageFavorite?,
+) {
+    val ref =
+        ReaderPageRef(
+            namespace =
+                PageIdentity.chapterNamespace(
+                    source.location.identity.chapter.chapterId,
+                    source.volume.sourceRevision,
+                ),
+            pageIdentity = PageIdentity.pageIdentity(source.volume, source.location.pageIndex),
+            anchorPage = source.location.pageIndex,
+        )
+}
+
+/** [bookmarkMutationMutex] is shared with the bookmark sheet's remove/restore. */
 internal class OnlineReaderMarks(
     private val repository: OnlineContentRepository,
-    private val locationAt: (ReaderPageRef) -> OnlinePageLocation?,
+    private val isActiveVolume: (ComicVolume) -> Boolean,
     private val bookmarkAt: (OnlinePageIdentity) -> OnlinePageBookmark?,
-    private val favoriteAt: (OnlinePageIdentity) -> OnlinePageFavorite?,
-    private val chapterTitleAt: () -> String,
     private val refreshRecords: suspend () -> Unit,
-    private val pageBytesAt: suspend (Int) -> ByteArray,
     private val bookmarkMutationMutex: Mutex,
-) : ReaderMarks {
+) : ReaderMarks<OnlineReaderMarkTarget> {
     private val bookmarkGate = ReaderMarkGate()
     private val favoriteGate = ReaderMarkGate()
     private val favoriteMutationMutex = Mutex()
 
-    override suspend fun toggleBookmark(page: ReaderPageRef): ReaderMarkOutcome {
-        if (!bookmarkGate.enter(page)) return ReaderMarkOutcome.Ignored
+    override suspend fun toggleBookmark(page: OnlineReaderMarkTarget): ReaderMarkOutcome {
+        if (!bookmarkGate.enter(page.ref)) return ReaderMarkOutcome.Ignored
         return try {
             bookmarkMutationMutex.withLock {
-                val location = locationAt(page)
-                if (location == null) {
-                    ReaderMarkOutcome.Ignored
-                } else {
-                    val existing = bookmarkAt(location.identity)
-                    withContext(Dispatchers.IO) {
-                        if (existing == null) {
-                            repository.addPageBookmark(location, chapterTitleAt())
-                        } else {
-                            repository.removePageBookmark(existing.location.identity)
-                        }
-                    }
-                    refreshRecords()
+                // The sheet may have changed the bookmark while we waited. Only consult the
+                // refreshed projection if it still belongs to the tapped volume.
+                if (!isActiveVolume(page.source.volume)) return@withLock ReaderMarkOutcome.Ignored
+                val location = page.source.location
+                val existing = bookmarkAt(location.identity)
+                withContext(Dispatchers.IO) {
                     if (existing == null) {
-                        ReaderMarkOutcome.Added(ReaderMarkKind.BOOKMARK)
+                        repository.addPageBookmark(location, page.source.chapterTitle)
                     } else {
-                        ReaderMarkOutcome.Removed(ReaderMarkKind.BOOKMARK)
+                        repository.removePageBookmark(existing.location.identity)
                     }
+                }
+                refreshRecords()
+                if (existing == null) {
+                    ReaderMarkOutcome.Added(ReaderMarkKind.BOOKMARK)
+                } else {
+                    ReaderMarkOutcome.Removed(ReaderMarkKind.BOOKMARK)
                 }
             }
         } catch (e: CancellationException) {
@@ -212,30 +211,26 @@ internal class OnlineReaderMarks(
         } catch (e: Exception) {
             ReaderMarkOutcome.Failed(ReaderMarkKind.BOOKMARK, e)
         } finally {
-            bookmarkGate.leave(page)
+            bookmarkGate.leave(page.ref)
         }
     }
 
-    override suspend fun toggleFavorite(page: ReaderPageRef): ReaderMarkOutcome {
-        if (!favoriteGate.enter(page)) return ReaderMarkOutcome.Ignored
+    override suspend fun toggleFavorite(page: OnlineReaderMarkTarget): ReaderMarkOutcome {
+        if (!favoriteGate.enter(page.ref)) return ReaderMarkOutcome.Ignored
         return try {
             favoriteMutationMutex.withLock {
-                val location = locationAt(page)
-                if (location == null) {
-                    ReaderMarkOutcome.Ignored
-                } else {
-                    val existing = favoriteAt(location.identity)
+                val existing = page.favorite
+                val changed =
                     if (existing == null) {
-                        createFavoriteSnapshot(page.anchorPage, location, chapterTitleAt())
-                        refreshRecords()
-                        ReaderMarkOutcome.Added(ReaderMarkKind.FAVORITE)
+                        repository.addPageFavorite(page.source)
                     } else {
-                        withContext(Dispatchers.IO) {
-                            repository.removePageFavorite(existing.location.identity)
-                        }
-                        refreshRecords()
-                        ReaderMarkOutcome.Removed(ReaderMarkKind.FAVORITE)
+                        withContext(Dispatchers.IO) { repository.removePageFavorite(existing) }
                     }
+                refreshRecords()
+                when {
+                    !changed -> ReaderMarkOutcome.Ignored
+                    existing == null -> ReaderMarkOutcome.Added(ReaderMarkKind.FAVORITE)
+                    else -> ReaderMarkOutcome.Removed(ReaderMarkKind.FAVORITE)
                 }
             }
         } catch (e: CancellationException) {
@@ -243,69 +238,7 @@ internal class OnlineReaderMarks(
         } catch (e: Exception) {
             ReaderMarkOutcome.Failed(ReaderMarkKind.FAVORITE, e)
         } finally {
-            favoriteGate.leave(page)
+            favoriteGate.leave(page.ref)
         }
-    }
-
-    /** Writes the page bytes durably before metadata mentions the file. */
-    private suspend fun createFavoriteSnapshot(
-        page: Int,
-        location: OnlinePageLocation,
-        chapterTitle: String,
-    ) {
-        withContext(Dispatchers.IO) {
-            val bytes = pageBytesAt(page)
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            if (options.outWidth <= 0 || options.outHeight <= 0) {
-                throw ComicOpenException("本页图像无法解码")
-            }
-            val mimeType = options.outMimeType ?: "application/octet-stream"
-            val destination =
-                repository.pageFavoriteSnapshotFile(
-                    location.identity,
-                    snapshotExtension(mimeType),
-                )
-            val temporary =
-                destination.resolveSibling("${destination.name}.tmp-${UUID.randomUUID()}")
-            var published = false
-            try {
-                FileOutputStream(temporary).use { output ->
-                    output.write(bytes)
-                    output.fd.sync()
-                }
-                moveSnapshot(temporary, destination)
-                repository.recordPageFavoriteSnapshot(
-                    location = location,
-                    snapshotFile = destination,
-                    mimeType = mimeType,
-                    width = options.outWidth,
-                    height = options.outHeight,
-                    chapterTitleSnapshot = chapterTitle,
-                )
-                published = true
-            } finally {
-                if (temporary.exists()) temporary.delete()
-                if (!published && destination.exists()) destination.delete()
-            }
-        }
-    }
-}
-
-private fun snapshotExtension(mimeType: String): String =
-    when (mimeType.lowercase()) {
-        "image/jpeg" -> "jpg"
-        "image/png" -> "png"
-        "image/webp" -> "webp"
-        "image/gif" -> "gif"
-        "image/avif" -> "avif"
-        else -> "img"
-    }
-
-private fun moveSnapshot(source: File, destination: File) {
-    try {
-        Files.move(source.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
-    } catch (_: AtomicMoveNotSupportedException) {
-        Files.move(source.toPath(), destination.toPath())
     }
 }

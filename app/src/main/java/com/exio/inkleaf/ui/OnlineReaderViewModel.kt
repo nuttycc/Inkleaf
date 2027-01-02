@@ -116,28 +116,23 @@ internal class OnlineReaderViewModel(
     private var currentTitle: String = "在线漫画"
     private var currentPage by mutableIntStateOf(0)
     private var bookmarkEntriesByKey = emptyMap<String, OnlinePageBookmark>()
-    private var favoriteEntriesByKey = emptyMap<String, OnlinePageFavorite>()
+    private var favoriteEntries = emptyMap<OnlinePageIdentity, OnlinePageFavorite>()
+    private var nextRecordsRefresh = 0L
+    private var appliedRecordsRefresh = 0L
     private val chapterThumbnails =
         OnlineReaderThumbnails(viewModelScope, application, volumeUses) { currentPage }
     val thumbnails: ReaderThumbnails? get() = chapterThumbnails.current
     private val bookmarkMutationMutex = Mutex()
     private var galleryExportInFlight = false
 
-    private val readerMarks: ReaderMarks by lazy {
+    private val readerMarks: ReaderMarks<OnlineReaderMarkTarget> by lazy {
         OnlineReaderMarks(
             repository = repository,
-            locationAt = ::markLocation,
+            isActiveVolume = ::isActiveVolume,
             bookmarkAt = { identity ->
                 bookmarkEntriesByKey.values.firstOrNull { it.location.identity == identity }
             },
-            favoriteAt = { identity ->
-                favoriteEntriesByKey.values.firstOrNull { it.location.identity == identity }
-            },
-            chapterTitleAt = { currentChapterTitle },
             refreshRecords = { refreshUserRecords() },
-            pageBytesAt = { page ->
-                requireNotNull(volume) { "Reader is not ready" }.loadPageBytes(page)
-            },
             bookmarkMutationMutex = bookmarkMutationMutex,
         )
     }
@@ -474,14 +469,10 @@ internal class OnlineReaderViewModel(
     fun isActiveVolume(candidate: ComicVolume): Boolean = candidate === volume
 
     fun toggleBookmark(page: Int) {
-        val opened = volume ?: return
-        if (page !in opened.pages.indices) return
-        val chapter = chapterIdentity
-        val ref = chapterPageRef(opened, page)
-
+        val target = markTarget(page) ?: return
         viewModelScope.launch {
-            val outcome = readerMarks.toggleBookmark(ref)
-            if (chapter == chapterIdentity) readerMessage = outcome.message()
+            val outcome = readerMarks.toggleBookmark(target)
+            if (target.source.volume === volume) outcome.message()?.let { readerMessage = it }
         }
     }
 
@@ -506,16 +497,14 @@ internal class OnlineReaderViewModel(
     }
 
     fun toggleFavorite(page: Int) {
-        val opened = volume ?: return
-        if (page !in opened.pages.indices) return
-        val chapter = chapterIdentity
-        val ref = chapterPageRef(opened, page)
-
+        val target = markTarget(page) ?: return
+        val opened = target.source.volume
+        // Acquire synchronously inside the job, before queuing on the mark mutex or dispatching IO.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (!acquireVolumeTask(opened)) return@launch
+            if (!isActive || !acquireVolumeTask(opened)) return@launch
             try {
-                val outcome = readerMarks.toggleFavorite(ref)
-                if (chapter == chapterIdentity) readerMessage = outcome.message()
+                val outcome = readerMarks.toggleFavorite(target)
+                if (opened === volume) outcome.message()?.let { readerMessage = it }
             } finally {
                 releaseVolumeTask(opened)
             }
@@ -1097,11 +1086,14 @@ internal class OnlineReaderViewModel(
     }
 
     private fun clearChapterPresentation() {
+        // Invalidate in-flight reads even if a retained volume becomes active again (A → B → A).
+        appliedRecordsRefresh = ++nextRecordsRefresh
         bookmarkPages.clear()
         bookmarkPageKeys.clear()
         bookmarks.clear()
         favoritePages.clear()
         favoritePageKeys.clear()
+        favoriteEntries = emptyMap()
         bookmarkEntriesByKey = emptyMap()
         // Chapter switching owns readerMessage; clearing it here would erase an in-flight message.
     }
@@ -1187,7 +1179,11 @@ internal class OnlineReaderViewModel(
 
     private suspend fun refreshUserRecords() {
         val opened = volume ?: return
+        // Bookmark and favorite writes can both refresh the same volume, in either return order.
+        val refresh = ++nextRecordsRefresh
         val record = withContext(Dispatchers.IO) { repository.get(pluginId, sourceId) }
+        if (opened !== volume || refresh < appliedRecordsRefresh) return
+        appliedRecordsRefresh = refresh
         val allBookmarks = record?.pageBookmarks.orEmpty()
         val bookmarkItems =
             onlineBookmarkItems(
@@ -1216,7 +1212,7 @@ internal class OnlineReaderViewModel(
             record?.pageFavorites.orEmpty().filter {
                 it.location.identity.chapter == chapterIdentity
             }
-        favoriteEntriesByKey = chapterFavorites.associateBy { bookmarkKey(it.location.identity) }
+        favoriteEntries = chapterFavorites.associateBy { it.location.identity }
         favoritePages.clear()
         favoritePageKeys.clear()
         chapterFavorites.forEach { favorite ->
@@ -1254,33 +1250,15 @@ internal class OnlineReaderViewModel(
         return locationFor(page)
     }
 
-    /** The page reference a mark action points at; the same shape the reader's page badges use. */
-    private fun chapterPageRef(opened: OnlineChapterVolume, page: Int): ReaderPageRef =
-        ReaderPageRef(
-            namespace = PageIdentity.chapterNamespace(activeChapterId, opened.sourceRevision),
-            pageIdentity = PageIdentity.pageIdentity(opened, page),
-            anchorPage = page,
-        )
-
-    /**
-     * Resolves a page reference back to its plugin location, rejecting it if the chapter moved on.
-     */
-    private fun markLocation(ref: ReaderPageRef): OnlinePageLocation? {
+    private fun markTarget(page: Int): OnlineReaderMarkTarget? {
         val opened = volume ?: return null
-        if (ref.anchorPage !in opened.pages.indices) return null
-        return locationFor(ref.anchorPage).takeIf { chapterPageRef(opened, ref.anchorPage) == ref }
+        if (page !in opened.pages.indices) return null
+        val source = opened.MarkPage(contentIdentity, page)
+        return OnlineReaderMarkTarget(source, favoriteEntries[source.location.identity])
     }
 
-    private fun locationFor(page: Int): OnlinePageLocation {
-        val opened = requireNotNull(volume) { "Reader is not ready" }
-        val descriptor = opened.pages[page]
-        return OnlinePageLocation.create(
-            chapter = chapterIdentity,
-            pageId = descriptor.pageId,
-            pageIndex = page,
-            chapterRevision = currentRevision,
-        )
-    }
+    private fun locationFor(page: Int): OnlinePageLocation =
+        requireNotNull(volume) { "Reader is not ready" }.locationFor(contentIdentity, page)
 
     private fun persistPositionOnIo(location: OnlinePageLocation) {
         repository.recordPosition(

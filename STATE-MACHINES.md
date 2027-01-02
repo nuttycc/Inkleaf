@@ -77,6 +77,7 @@
 | 隐 | `OnlineReaderSessionRecorder`、`OnlineReadingSession`、`finishSession` | 首个可读位置 → 前台计时 ↔ 暂停/换章 → 显式退出或清除时结束一次。墙钟记录时间，单调时钟累计有效时长；`OnlineReadingSessions.record` 决定是否写历史。 |
 | 混 | `ReaderMarks`、`PageIdentity`、`ReaderMarkGate` | 页引用 → 同一标记的在途保护 → 添加/移除/失败 → 解锁和反馈。本地、在线分别适配存储，比较需考虑来源版本，不能只比页码。 |
 | 隐 | `ReaderBookmarksSheet`、`ReaderViewModel.refreshBookmarkPages`、`ReadingPositionResolver`、`onlineBookmarkItems`、`resolveOnlineBookmarkJump` | 本地书签与历史共用定位规则：版本相同直接按页码定位；版本变化后，PDF 或无法按身份重定位的页面需确认相近位置。仅精确定位的书签标记当前页。书签移除可撤销，在线跨章目标随本次点击传入。 |
+| 隐 | `OnlineChapterVolume.MarkPage`、`OnlineReaderMarks`、`addPageFavorite` | 点击时固定卷、章节标题、页身份、版本、索引、取图目标和已有收藏，排队前占用原卷，结束或取消时释放。图片同步落盘后仅在同页尚无收藏时提交；冲突或提交前失败只清理本次文件。阅读器取消收藏时核对原记录，移除记录后再删图。旧卷和乱序回读不能覆盖当前标记。 |
 | 隐 | `saveCurrentPageToGallery`、`setCurrentPageAsCover`、`GalleryExport` | 取当前卷与页 → 防重、读图、写入/失败 → 释放。申请卷失败不能锁死下一次导出；在线章没有本地封面设置。ZIP、图册和 PDF 的相册导出与收藏直写输出流；原尺寸 PDF 位图预计超过最大堆的四分之一时拒绝生成，指定尺寸的阅读渲染不受此限制。 |
 
 ## 历史、已保存、发现与在线详情
