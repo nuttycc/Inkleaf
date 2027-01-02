@@ -32,10 +32,13 @@ import com.exio.inkleaf.plugin.OnlineChapterSource
 import com.exio.inkleaf.plugin.OnlineChapterVolume
 import com.exio.inkleaf.plugin.OnlinePageBookmark
 import com.exio.inkleaf.plugin.OnlinePageFavorite
+import com.exio.inkleaf.plugin.OnlineReadingPosition
 import com.exio.inkleaf.plugin.PluginContentCodec
 import com.exio.inkleaf.plugin.VersionedChapterPages
+import java.util.UUID
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,6 +54,18 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
+
+internal class OnlinePageConfirmation(
+    val chapterTitle: String,
+    val page: Int,
+    val restartChapter: Boolean,
+) {
+    private val decision = CompletableDeferred<Boolean>()
+
+    fun answer(confirmed: Boolean): Boolean = decision.complete(confirmed)
+
+    suspend fun await(): Boolean = decision.await()
+}
 
 internal class OnlineReaderViewModel(
     app: Application,
@@ -68,6 +83,8 @@ internal class OnlineReaderViewModel(
     private val applicationScope = application.applicationScope
     private val contentIdentity = OnlineContentIdentity(pluginId, sourceId)
     private val initialChapterId = chapterId
+    private val hasInitialLocation = initialPageId != null || initialPageIndex != null
+    private val initialPageRevision = requestedRevision
     private val chapterSource =
         OnlineChapterSource(
             pluginId = pluginId,
@@ -85,7 +102,8 @@ internal class OnlineReaderViewModel(
     }
 
     private var activeChapterId: String = chapterId
-    private var activeRequestedRevision: String? = requestedRevision
+    // Never echo a saved page revision back as evidence of the current chapter version.
+    private var activeRequestedRevision: String? = requestedRevision.takeUnless { hasInitialLocation }
     private var activeOpaqueContext: JsonElement? = routeOpaqueContext
     private var contentOpaqueContext: JsonElement? = routeOpaqueContext
     private var chapterSummaries: List<ChapterSummary> = emptyList()
@@ -109,9 +127,15 @@ internal class OnlineReaderViewModel(
     var readerMessage by mutableStateOf<String?>(null)
         private set
 
+    var pendingConfirmation by mutableStateOf<OnlinePageConfirmation?>(null)
+        private set
+
+    var progressSaved by mutableStateOf(false)
+        private set
+
     private var volume: OnlineChapterVolume? = null
     private val volumeUses = ReaderVolumeUseRegistry<ComicVolume>(ComicVolume::close)
-    private var currentRevision: String? = requestedRevision
+    private var currentRevision: String? = null
     private var currentChapterTitle: String = chapterId
     private var currentTitle: String = "在线漫画"
     private var currentPage by mutableIntStateOf(0)
@@ -144,6 +168,7 @@ internal class OnlineReaderViewModel(
             onWriteFailure = { readerMessage = "阅读进度未保存，请检查剩余存储空间" },
         ) { location ->
             withContext(Dispatchers.IO) { persistPositionOnIo(location) }
+            progressSaved = true
         }
     private var chapterLoadJob: Job? = null
     private var descriptorRefreshJob: Job? = null
@@ -153,7 +178,7 @@ internal class OnlineReaderViewModel(
     // Preparation and visibility are independent: prefetch may finish before the boundary settles.
     private val adjacentLoads = mutableMapOf<ReaderTransitionDirection, AdjacentLoad>()
     private val revealedAdjacentChapters = mutableSetOf<ReaderTransitionDirection>()
-    private val lastPageByChapterId = mutableMapOf<String, Int>()
+    private val lastLocationByChapterId = mutableMapOf<String, OnlinePageLocation>()
 
     private val sessionRecorder =
         OnlineReaderSessionRecorder(
@@ -201,23 +226,44 @@ internal class OnlineReaderViewModel(
 
     /** Opens a bookmark anywhere in the book, switching chapters when necessary. */
     fun openBookmark(item: ReaderBookmarkItem) {
-        val target = item.target as? ReaderBookmarkTarget.Online ?: return
-        val index = chapterSummaries.indexOfFirst { it.chapterId == target.chapterId }
-        if (index < 0) {
-            readerMessage = "该书签所在章节已不存在，无法跳转"
-            return
-        }
-        val chapter = chapterSummaries[index]
-        if (!chapter.available) {
-            readerMessage = "该书签所在章节当前不可用，无法跳转"
+        val location = (item.target as? ReaderBookmarkTarget.Online)?.location ?: return
+        val target = location.identity.chapter
+        if (target.content != contentIdentity || !item.available) {
+            readerMessage = "原位置已不可用，无法定位"
             return
         }
         if (chapterLoadJob?.isActive == true) {
             readerMessage = "正在切换章节，请稍后再试"
             return
         }
+        if (target == chapterIdentity) {
+            val opened = volume ?: return
+            chapterLoadJob = viewModelScope.launch {
+                val page =
+                    selectResolvedPage(
+                        opened.resolveOnlinePageReference(chapterIdentity, location),
+                        currentChapterTitle,
+                    ) ?: return@launch
+                val ready = state as? ReaderPresentationState.Ready ?: return@launch
+                if (volume === opened && !sessionRecorder.isEnded) {
+                    state = ready.copy(startPage = page, pagerSession = UUID.randomUUID().toString())
+                }
+            }
+            return
+        }
+        val index = chapterSummaries.indexOfFirst { it.chapterId == target.chapterId }
+        val chapter = chapterSummaries.getOrNull(index)
+        if (chapter == null || !chapter.available) {
+            readerMessage = "该书签所在章节当前不可用，无法跳转"
+            return
+        }
+        val neighbor = adjacentLoads.values.firstNotNullOfOrNull { load ->
+            (load as? AdjacentLoad.Ready)?.prepared?.takeIf {
+                it.index == index && it.chapter.chapterId == target.chapterId
+            }
+        }
         chapterLoadJob = viewModelScope.launch {
-            prepareAndCommitChapter(chapter, index, bookmark = target)
+            prepareAndCommitChapter(chapter, index, prebuilt = neighbor, bookmark = location)
         }
     }
 
@@ -443,8 +489,8 @@ internal class OnlineReaderViewModel(
         val direction = page.compareTo(currentPage).takeIf { it != 0 } ?: pagePrefetchDirection
         currentPage = page
         schedulePagePrefetch(opened, page, direction)
-        lastPageByChapterId[activeChapterId] = page
         val location = locationFor(page)
+        lastLocationByChapterId[activeChapterId] = location
         sessionRecorder.pageVisible(location)
         progressWriteQueue.submit(location)
     }
@@ -542,6 +588,7 @@ internal class OnlineReaderViewModel(
     }
 
     fun endReadingSession() {
+        chapterLoadJob?.cancel()
         finishSession()
     }
 
@@ -560,6 +607,7 @@ internal class OnlineReaderViewModel(
      */
     private suspend fun loadActiveChapter() {
         val previousOpened = volume
+        var candidate: OnlineChapterVolume? = null
         state = ReaderPresentationState.Loading
         try {
             val snapshot = withContext(Dispatchers.IO) { repository.get(pluginId, sourceId) }
@@ -580,11 +628,19 @@ internal class OnlineReaderViewModel(
                 )
             if (resolvedChapterId != activeChapterId || restoreChapterMetadata) {
                 activeChapterId = resolvedChapterId
-                activeRequestedRevision =
-                    persistedPosition?.takeIf { it.chapterId == resolvedChapterId }?.chapterRevision
+                activeRequestedRevision = null
                 activeOpaqueContext = null
             }
             updateChapterNavigation(snapshot)
+            val lostProgressChapter =
+                resumeFromPersistedPosition && persistedChapterId != null && !restoreChapterMetadata
+            val unavailableChapter =
+                chapterSummaries.isNotEmpty() &&
+                    chapterSummaries.getOrNull(currentChapterIndex)?.available != true
+            if (lostProgressChapter || unavailableChapter) {
+                showUnavailableLocation("原章节已不可用，请返回目录选择其他章节")
+                return
+            }
             val chapter =
                 ChapterSummary(
                     chapterId = activeChapterId,
@@ -594,51 +650,55 @@ internal class OnlineReaderViewModel(
                 )
             val openedChapter = chapterSource.open(chapter, contentOpaqueContext)
             val opened = openedChapter.volume
+            candidate = opened
+            val startPage =
+                selectResolvedPage(
+                    restorePage(persistedPosition, opened),
+                    currentChapterTitle,
+                    selectedChapter = !hasInitialLocation && !resumeFromPersistedPosition,
+                ) ?: return
+            opened.loadPageBytes(startPage)
+            if (sessionRecorder.isEnded) return
             currentRevision = openedChapter.revision
             volume = opened
+            candidate = null
             previousOpened?.takeIf { it !== opened }?.let(::closeVolumeWhenUnused)
             clearChapterPresentation()
-            val restored = restorePage(snapshot?.position, opened)
-            val startPage = restored.page
-            opened.loadPageBytes(startPage)
             currentPage = startPage
-            lastPageByChapterId[activeChapterId] = startPage
-            val initialLocation = locationFor(startPage)
-            sessionRecorder.begin()
-            chapterOpened = true
-            sessionRecorder.pageVisible(initialLocation)
-            attachProcessLifecycle()
             withContext(Dispatchers.IO) {
                 repository.setAvailability(pluginId, sourceId, OnlineAvailability.AVAILABLE)
             }
             refreshUserRecords()
             chapterThumbnails.bind(opened, startPage)
+            if (sessionRecorder.isEnded) return
+            val initialLocation = locationFor(startPage)
+            lastLocationByChapterId[activeChapterId] = initialLocation
+            sessionRecorder.begin()
+            chapterOpened = true
+            sessionRecorder.pageVisible(initialLocation)
+            attachProcessLifecycle()
             state =
                 ReaderPresentationState.Ready(
                     volume = opened,
                     startPage = startPage,
                     title = currentTitle,
                     cacheKeyPrefix = opened.cacheKeyPrefix,
+                    pagerSession = UUID.randomUUID().toString(),
                 )
             publishReaderWindow()
             scheduleDescriptorRevalidation(chapter, opened)
             schedulePagePrefetch(opened, startPage, direction = 1)
-            if (restored.stale) {
-                readerMessage = "漫画内容已变化，已打开最接近的页面"
-            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             sessionRecorder.pageVisible(null)
             volume?.let(::closeVolumeWhenUnused)
             volume = null
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    repository.setAvailability(
-                        pluginId,
-                        sourceId,
-                        error.toOnlineAvailability(),
-                    )
+            // A single vanished chapter/page does not invalidate the entire book or its records.
+            val availability = error.toOnlineAvailability()
+            if (availability != OnlineAvailability.CONTENT_MISSING) {
+                withContext(Dispatchers.IO) {
+                    runCatching { repository.setAvailability(pluginId, sourceId, availability) }
                 }
             }
             state =
@@ -646,6 +706,8 @@ internal class OnlineReaderViewModel(
                     error.toContentLoadError(isNetworkAvailable = application.isNetworkAvailable())
                         .recordFailure("Open online chapter ($pluginId)", error)
                 )
+        } finally {
+            candidate?.let(::closeVolumeWhenUnused)
         }
     }
 
@@ -660,12 +722,13 @@ internal class OnlineReaderViewModel(
         direction: ChapterSwitchDirection = ChapterSwitchDirection.MANUAL,
         prebuilt: PreloadedChapter? = null,
         settledPage: Int? = null,
-        bookmark: ReaderBookmarkTarget.Online? = null,
+        bookmark: OnlinePageLocation? = null,
     ) {
         val previousChapterId = activeChapterId
         val previousRevision = currentRevision
         val previousIndex = currentChapterIndex
         val previousOpened = volume
+        val previousPage = currentPage
         val previousSummary =
             chapterSummaries.getOrNull(previousIndex)
                 ?: ChapterSummary(
@@ -674,14 +737,6 @@ internal class OnlineReaderViewModel(
                     revision = activeRequestedRevision,
                     opaqueContext = activeOpaqueContext,
                 )
-        val savedPosition =
-            if (direction == ChapterSwitchDirection.MANUAL) {
-                withContext(Dispatchers.IO) {
-                    runCatching { repository.get(pluginId, sourceId)?.position }.getOrNull()
-                }
-            } else {
-                null
-            }
         var prepared: OnlineChapterVolume? = null
         var committed = false
         readerMessage =
@@ -697,39 +752,46 @@ internal class OnlineReaderViewModel(
             if (prebuilt != null && prebuilt.index == index) {
                 candidate = prebuilt.volume
                 revision = prebuilt.revision
+                if (direction != ChapterSwitchDirection.MANUAL) prepared = candidate
             } else {
                 val openedChapter = chapterSource.open(chapter, contentOpaqueContext)
                 candidate = openedChapter.volume
                 revision = openedChapter.revision
+                prepared = candidate
             }
+            val startPage = if (direction == ChapterSwitchDirection.MANUAL) {
+                val target = OnlineChapterIdentity(contentIdentity, chapter.chapterId)
+                val location = bookmark ?: lastLocationByChapterId[chapter.chapterId]
+                val resolution = if (location != null) {
+                    candidate.resolveOnlinePageReference(target, location)
+                } else {
+                    val saved = withContext(Dispatchers.IO) { repository.get(pluginId, sourceId)?.position }
+                    restoreChapterPosition(candidate, target, saved)
+                }
+                selectResolvedPage(resolution, chapter.title, selectedChapter = bookmark == null)
+                    ?: return
+            } else {
+                requireNotNull(settledPage).also { require(it in candidate.pages.indices) }
+            }
+            // A declined bookmark only borrowed a ready neighbor. Leave that slot intact.
             prepared = candidate
-            val bookmarkJump = bookmark?.let { resolveOnlineBookmarkJump(it, revision, candidate.pages) }
-            val startPage =
-                onlineChapterStartPage(
-                    bookmarkJump = bookmarkJump,
-                    settledPage = settledPage,
-                    direction = direction,
-                    restoredPage =
-                        restorePageForChapter(
-                            chapter.chapterId,
-                            revision,
-                            savedPosition,
-                            candidate,
-                        ),
-                    currentPage = currentPage,
-                    pageCount = candidate.totalPageCount,
-                )
             candidate.loadPageBytes(startPage)
             if (activeChapterId != previousChapterId || currentRevision != previousRevision) return
+            if (direction == ChapterSwitchDirection.REFRESH && currentPage != previousPage) return
 
             sessionRecorder.pageVisible(null)
             flushCurrentProgress()
-            lastPageByChapterId[activeChapterId] = currentPage
+            locationForOrNull(currentPage)?.let { lastLocationByChapterId[activeChapterId] = it }
             cancelPagePrefetch()
             descriptorRefreshJob?.cancel()
             descriptorRefreshJob = null
             chapterThumbnails.bind(candidate, startPage)
             if (sessionRecorder.isEnded) return
+            if (direction == ChapterSwitchDirection.REFRESH && currentPage != previousPage) {
+                sessionRecorder.pageVisible(locationForOrNull(currentPage))
+                if (previousOpened != null) chapterThumbnails.bind(previousOpened, currentPage)
+                return
+            }
             clearChapterPresentation()
             activeChapterId = chapter.chapterId
             activeRequestedRevision = chapter.revision
@@ -758,8 +820,8 @@ internal class OnlineReaderViewModel(
             }
             volume = candidate
             currentPage = startPage
-            lastPageByChapterId[activeChapterId] = startPage
             val committedLocation = locationFor(startPage)
+            lastLocationByChapterId[activeChapterId] = committedLocation
             sessionRecorder.pageVisible(committedLocation)
             state =
                 ReaderPresentationState.Ready(
@@ -767,12 +829,19 @@ internal class OnlineReaderViewModel(
                     startPage = startPage,
                     title = currentTitle,
                     cacheKeyPrefix = candidate.cacheKeyPrefix,
+                    pagerSession = if (direction == ChapterSwitchDirection.MANUAL) {
+                        UUID.randomUUID().toString()
+                    } else {
+                        (state as? ReaderPresentationState.Ready)?.pagerSession
+                    },
                 )
             publishReaderWindow()
             committed = true
-            withContext(NonCancellable + Dispatchers.IO) {
-                runCatching { persistPositionOnIo(committedLocation) }
-            }
+            val saved =
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { persistPositionOnIo(committedLocation) }.isSuccess
+                }
+            if (saved) progressSaved = true
             scheduleDescriptorRevalidation(chapter, candidate)
             schedulePagePrefetch(
                 candidate,
@@ -786,14 +855,7 @@ internal class OnlineReaderViewModel(
             } catch (_: Exception) {
                 // User-record refresh never invalidates an otherwise readable prepared chapter.
             }
-            if (direction == ChapterSwitchDirection.MANUAL) {
-                readerMessage =
-                    if (bookmarkJump?.approximate == true) {
-                        "无法精确定位该书签，已打开最接近的页面"
-                    } else {
-                        null
-                    }
-            }
+            if (direction == ChapterSwitchDirection.MANUAL) readerMessage = null
         } catch (error: Exception) {
             // A shared page request can be cancelled while the reader is still active.
             if (!committed && currentCoroutineContext().isActive && !sessionRecorder.isEnded) {
@@ -899,9 +961,12 @@ internal class OnlineReaderViewModel(
             closeVolumeWhenUnused(candidate)
             return
         }
-        val targetPage =
-            candidate.findPageByIdentity(opened.pageIdentity(currentPage))
-                ?: currentPage.coerceIn(0, candidate.totalPageCount - 1)
+        // A background refresh cannot ask the reader to approve an approximate page.
+        val targetPage = candidate.findPageByIdentity(opened.pageIdentity(currentPage))
+        if (targetPage == null) {
+            closeVolumeWhenUnused(candidate)
+            return
+        }
         descriptorRefreshJob = null
         // Serialize the commit with chapter switches: while a chapter load is in flight the refresh
         // must not commit on top of it, and the commit itself must claim chapterLoadJob so switches
@@ -1066,7 +1131,9 @@ internal class OnlineReaderViewModel(
         currentChapterIndex = chapterSummaries.indexOfFirst { it.chapterId == activeChapterId }
         val chapter = chapterSummaries.getOrNull(currentChapterIndex)
         currentChapterTitle = chapter?.title?.takeIf(String::isNotBlank) ?: activeChapterId
-        if (activeRequestedRevision == null) activeRequestedRevision = chapter?.revision
+        if (activeRequestedRevision == null || hasInitialLocation || resumeFromPersistedPosition) {
+            activeRequestedRevision = chapter?.revision
+        }
         if (activeOpaqueContext == null) {
             activeOpaqueContext = chapter?.opaqueContext ?: contentOpaqueContext
         }
@@ -1099,82 +1166,75 @@ internal class OnlineReaderViewModel(
     }
 
     private fun restorePage(
-        saved: com.exio.inkleaf.plugin.OnlineReadingPosition?,
+        saved: OnlineReadingPosition?,
         opened: OnlineChapterVolume,
-    ): RestoredOnlinePage {
-        val rememberedPage = lastPageByChapterId[activeChapterId]
-        if (chapterOpened && rememberedPage != null && rememberedPage in opened.pages.indices) {
-            return RestoredOnlinePage(rememberedPage, stale = false)
+    ): OnlinePageResolution {
+        if (chapterOpened) {
+            lastLocationByChapterId[activeChapterId]?.let {
+                return opened.resolveOnlinePageReference(chapterIdentity, it)
+            }
         }
-        val explicitPage =
-            if (!chapterOpened && activeChapterId == initialChapterId) {
-                initialPageId?.let { pageId ->
-                    val exact = opened.pages.indexOfFirst { it.pageId == pageId }
-                    if (exact >= 0) RestoredOnlinePage(exact, stale = false)
-                    else {
-                        initialPageIndex
-                            ?.takeIf { it in opened.pages.indices }
-                            ?.let { RestoredOnlinePage(it, stale = true) }
-                    }
-                }
-                    ?: initialPageIndex
-                        ?.takeIf { it in opened.pages.indices }
-                        ?.let {
-                            RestoredOnlinePage(
-                                page = it,
-                                stale = activeRequestedRevision != currentRevision,
-                            )
-                        }
-            } else {
-                null
-            }
-        val persistedPage =
-            saved
-                ?.takeIf { it.chapterId == activeChapterId }
-                ?.let {
-                    resolveOnlinePageReference(
-                        pageId = it.pageId,
-                        fallbackPageIndex = it.pageIndex,
-                        fallbackChapterRevision = it.chapterRevision,
-                        currentChapterRevision = currentRevision,
-                        pages = opened.pages,
-                    )
-                }
-        val page =
-            ReaderProgressRestorePolicy.pageIndex(
-                resumeFromPersistedPosition = resumeFromPersistedPosition,
-                explicitPageIndex = explicitPage?.page,
-                persistedPageIndex = persistedPage,
-                fallbackPageIndex = 0,
+        // Choose the reference first: a failed explicit jump must never fall through to progress.
+        if (hasInitialLocation && activeChapterId == initialChapterId &&
+            !(resumeFromPersistedPosition && saved?.chapterId == activeChapterId)
+        ) {
+            return opened.resolveOnlinePageReference(
+                chapterIdentity, initialPageId, initialPageIndex, initialPageRevision,
             )
-        val stale =
-            if (resumeFromPersistedPosition && persistedPage != null) {
-                false
-            } else {
-                explicitPage?.takeIf { it.page == page }?.stale == true
-            }
-        return RestoredOnlinePage(page, stale)
+        }
+        return restoreChapterPosition(opened, chapterIdentity, saved)
     }
 
-    private fun restorePageForChapter(
-        chapterId: String,
-        revision: String,
-        saved: com.exio.inkleaf.plugin.OnlineReadingPosition?,
+    private fun restoreChapterPosition(
         opened: OnlineChapterVolume,
-    ): Int {
-        lastPageByChapterId[chapterId]
-            ?.takeIf { it in opened.pages.indices }
-            ?.let {
-                return it
+        target: OnlineChapterIdentity,
+        saved: OnlineReadingPosition?,
+    ): OnlinePageResolution {
+        // Only a chapter with no requested or remembered position starts at its first page.
+        if (saved == null || saved.chapterId != target.chapterId) return OnlinePageResolution.Exact(0)
+        return opened.resolveOnlinePageReference(target, saved.pageId, saved.pageIndex, saved.chapterRevision)
+    }
+
+    /** The load retains its candidate until the user decides. No second fetch or reusable consent. */
+    private suspend fun selectResolvedPage(
+        resolution: OnlinePageResolution,
+        chapterTitle: String,
+        selectedChapter: Boolean = false,
+    ): Int? {
+        val page = when (resolution) {
+            is OnlinePageResolution.Exact -> return resolution.page
+            is OnlinePageResolution.Approximate -> resolution.page
+            OnlinePageResolution.Unavailable -> {
+                if (!selectedChapter) {
+                    showUnavailableLocation("原页面已不可用，可从目录重新选择章节")
+                    return null
+                }
+                // The user explicitly chose this chapter but its last page disappeared. Offer a
+                // separate restart action; never offer it as a bookmark or history destination.
+                0
             }
-        if (saved?.chapterId != chapterId) return 0
-        return resolveOnlinePageReference(
-            pageId = saved.pageId,
-            fallbackPageIndex = saved.pageIndex,
-            fallbackChapterRevision = saved.chapterRevision,
-            currentChapterRevision = revision,
-            pages = opened.pages,
-        ) ?: 0
+        }
+        readerMessage = null
+        val request = OnlinePageConfirmation(
+            chapterTitle = chapterTitle.ifBlank { "未命名章节" },
+            page = page,
+            restartChapter = resolution == OnlinePageResolution.Unavailable,
+        )
+        pendingConfirmation = request
+        return try {
+            if (request.await()) page else null
+        } finally {
+            request.answer(false)
+            pendingConfirmation = null
+        }
+    }
+
+    private fun showUnavailableLocation(message: String) {
+        if (state is ReaderPresentationState.Ready) {
+            readerMessage = message
+        } else {
+            state = ReaderPresentationState.Error(plainContentLoadError(message, retryable = false))
+        }
     }
 
     private suspend fun refreshUserRecords() {
@@ -1189,10 +1249,8 @@ internal class OnlineReaderViewModel(
             onlineBookmarkItems(
                 bookmarks = allBookmarks,
                 chapters = chapterSummaries,
-                currentChapterId = activeChapterId,
-                currentChapterRevision = currentRevision,
-                currentChapterPageCount = opened.totalPageCount,
-                currentPageDescriptors = opened.pages,
+                currentChapter = chapterIdentity,
+                opened = opened,
                 keyOf = ::bookmarkKey,
             )
         bookmarkEntriesByKey = allBookmarks.associateBy { bookmarkKey(it.location.identity) }
@@ -1216,32 +1274,12 @@ internal class OnlineReaderViewModel(
         favoritePages.clear()
         favoritePageKeys.clear()
         chapterFavorites.forEach { favorite ->
-            val resolution = resolvePage(favorite.location, opened)
-            if (!resolution.stale) {
+            val resolution = opened.resolveOnlinePageReference(chapterIdentity, favorite.location)
+            if (resolution is OnlinePageResolution.Exact) {
                 favoritePages[resolution.page] = Unit
                 favoritePageKeys[opened.readerPageStateKey(resolution.page)] = Unit
             }
         }
-    }
-
-    private fun resolvePage(
-        location: OnlinePageLocation,
-        opened: OnlineChapterVolume,
-    ): ResolvedOnlinePage {
-        val fallback = location.identity.fallback
-        val resolved =
-            resolveOnlinePageReference(
-                pageId = location.identity.pageId,
-                fallbackPageIndex = fallback?.pageIndex,
-                fallbackChapterRevision = fallback?.chapterRevision,
-                currentChapterRevision = currentRevision,
-                pages = opened.pages,
-            )
-        if (resolved != null) return ResolvedOnlinePage(resolved, stale = false)
-        return ResolvedOnlinePage(
-            page = location.pageIndex.coerceIn(0, opened.totalPageCount - 1),
-            stale = true,
-        )
     }
 
     private fun locationForOrNull(page: Int): OnlinePageLocation? {
@@ -1302,9 +1340,9 @@ internal class OnlineReaderViewModel(
     private fun finishSession() {
         if (sessionRecorder.isEnded) return
         chapterThumbnails.close()
-        sessionRecorder.end(ReadingSessionEndReason.LEFT_READER, locationForOrNull(currentPage))
+        val finalLocation = if (chapterOpened) locationForOrNull(currentPage) else null
+        sessionRecorder.end(ReadingSessionEndReason.LEFT_READER, finalLocation)
         detachProcessLifecycle()
-        val finalLocation = locationForOrNull(currentPage)
         val queuedJob = progressWriteQueue.close()
         applicationScope.launch {
             queuedJob?.join()
@@ -1335,10 +1373,6 @@ internal class OnlineReaderViewModel(
         volume?.let(::closeVolumeWhenUnused)
         volume = null
     }
-
-    private data class ResolvedOnlinePage(val page: Int, val stale: Boolean)
-
-    private data class RestoredOnlinePage(val page: Int, val stale: Boolean)
 
     private sealed interface AdjacentLoad {
         class Loading(val job: Job) : AdjacentLoad
@@ -1409,37 +1443,4 @@ internal enum class ChapterSwitchDirection {
     NEXT,
     PREVIOUS,
     REFRESH,
-}
-
-/**
- * Page a chapter switch opens on: a bookmark jump wins, then the page the swiping pager settled on,
- * then the direction's default. Pages outside [pageCount] are ignored so a stale index cannot land
- * past the end.
- */
-internal fun onlineChapterStartPage(
-    bookmarkJump: OnlineBookmarkJump?,
-    settledPage: Int?,
-    direction: ChapterSwitchDirection,
-    restoredPage: Int,
-    currentPage: Int,
-    pageCount: Int,
-): Int {
-    val lastPage = (pageCount - 1).coerceAtLeast(0)
-    bookmarkJump
-        ?.page
-        ?.takeIf { it in 0..lastPage }
-        ?.let {
-            return it
-        }
-    settledPage
-        ?.takeIf { it in 0..lastPage }
-        ?.let {
-            return it
-        }
-    return when (direction) {
-        ChapterSwitchDirection.NEXT -> 0
-        ChapterSwitchDirection.PREVIOUS -> lastPage
-        ChapterSwitchDirection.MANUAL -> restoredPage
-        ChapterSwitchDirection.REFRESH -> currentPage.coerceIn(0, lastPage)
-    }
 }

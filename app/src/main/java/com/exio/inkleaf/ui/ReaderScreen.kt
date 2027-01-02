@@ -363,6 +363,7 @@ internal fun SharedReaderScreen(
                     title = current.title,
                     cacheKeyPrefix = current.cacheKeyPrefix,
                     chapterWindow = current.chapterWindow,
+                    pagerSession = current.pagerSession,
                     features = features,
                     actions = actions,
                     settings = settings,
@@ -398,6 +399,7 @@ private fun ComicPager(
     title: String,
     cacheKeyPrefix: String,
     chapterWindow: ReaderChapterWindow<ReaderWindowChapterContent>? = null,
+    pagerSession: String? = null,
     features: ReaderPresentationFeatures,
     actions: ReaderPresentationActions,
     settings: ReaderSettings,
@@ -408,7 +410,7 @@ private fun ComicPager(
     onToggleControls: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var visibleChapterWindow by remember { mutableStateOf(chapterWindow) }
+    var visibleChapterWindow by remember(pagerSession) { mutableStateOf(chapterWindow) }
     val pagerChapterWindow = visibleChapterWindow
     val retainedVolumes =
         remember(pagerChapterWindow, volume) {
@@ -431,7 +433,7 @@ private fun ComicPager(
                 )
                 .takeIf { it >= 0 } ?: startPage
         }
-    val pagerState =
+    val pagerState = key(pagerSession) {
         rememberPagerState(
             initialPage = initialPagerPage,
             // A touch can force remeasure before ComicPager recomposes. Count, key and
@@ -440,6 +442,7 @@ private fun ComicPager(
                 visibleChapterWindow?.items?.size ?: volume.totalPageCount
             },
         )
+    }
     // A gesture must use one immutable item set so it cannot cross a newly revealed boundary.
     LaunchedEffect(chapterWindow, pagerState) {
         snapshotFlow { pagerState.isScrollInProgress }.first(::canAdoptReaderChapterWindow)
@@ -875,29 +878,16 @@ private fun ComicPager(
                             onToggleBookmark = onToggleBookmarkAction,
                             onSelect = { item ->
                                 activePanel = null
-                                val target =
-                                    when (val bookmarkTarget = item.target) {
-                                        is ReaderBookmarkTarget.Local ->
-                                            windowIndexForCurrentChapterPage(
-                                                bookmarkTarget.globalPage
-                                            )
-                                        is ReaderBookmarkTarget.Online ->
-                                            onlineBookmarkWindowIndex(
-                                                target = bookmarkTarget,
-                                                chapterOrder = item.chapterOrder,
-                                                window = pagerChapterWindow,
-                                                currentChapterIndex =
-                                                    chapterNavigation?.currentChapterIndex,
-                                            )
-                                    }
-                                val onBookmarkSelected = actions.onBookmarkSelected
-                                when {
-                                    target >= 0 -> scope.launch { pagerState.scrollToPage(target) }
-                                    onBookmarkSelected != null -> onBookmarkSelected(item)
-                                    else ->
+                                when (val target = item.target) {
+                                    is ReaderBookmarkTarget.Local -> {
+                                        val index = windowIndexForCurrentChapterPage(target.globalPage)
                                         scope.launch {
-                                            snackbarHostState.showSnackbar("无法定位到该书签所在页面")
+                                            if (index >= 0) pagerState.scrollToPage(index)
+                                            else snackbarHostState.showSnackbar("无法定位到该书签所在页面")
                                         }
+                                    }
+                                    is ReaderBookmarkTarget.Online ->
+                                        actions.onBookmarkSelected?.invoke(item)
                                 }
                             },
                             removalsInFlight = bookmarkRemovalsInFlight,
@@ -963,21 +953,6 @@ private fun ComicPager(
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
-}
-
-/** Window index of an online bookmark's page; -1 when the pager does not hold that page. */
-internal fun onlineBookmarkWindowIndex(
-    target: ReaderBookmarkTarget.Online,
-    chapterOrder: Int,
-    window: ReaderChapterWindow<*>?,
-    currentChapterIndex: Int?,
-): Int {
-    val pageIndex = target.chapterPageIndex ?: return -1
-    if (window != null) {
-        return readerWindowIndexForChapterPage(window, target.chapterId, pageIndex)
-    }
-    // A windowless pager holds only the active chapter, so its page index is the target.
-    return if (chapterOrder == currentChapterIndex) pageIndex else -1
 }
 
 @Composable

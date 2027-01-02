@@ -16,7 +16,7 @@ data class OnlineReaderTarget(
     val chapterRevision: String?,
     val opaqueContextJson: String?,
     val initialPageId: String?,
-    val initialPageIndex: Int,
+    val initialPageIndex: Int?,
 )
 
 internal data class OnlineSavedBookmarkUi(
@@ -69,6 +69,16 @@ internal fun OnlineAvailability.displayLabel(): String =
         OnlineAvailability.TEMPORARY_ERROR -> "上次加载失败，可重试"
     }
 
+/** A missing chapter affects only this row. With no catalog, let the plugin check the chapter. */
+internal fun OnlineComicRecord.availabilityFor(location: OnlinePageLocation): OnlineAvailability {
+    if (!availability.canOpenReader()) return availability
+    val target = location.identity.chapter
+    if (target.content != key ||
+        (chapters.isNotEmpty() && chapters.none { it.chapterId == target.chapterId && it.available })
+    ) return OnlineAvailability.CONTENT_MISSING
+    return availability
+}
+
 internal fun OnlineComicRecord.readerTarget(location: OnlinePageLocation): OnlineReaderTarget {
     val chapterId = location.identity.chapter.chapterId
     val chapter = chapters.firstOrNull { it.chapterId == chapterId }
@@ -77,7 +87,9 @@ internal fun OnlineComicRecord.readerTarget(location: OnlinePageLocation): Onlin
         pluginId = key.pluginId,
         sourceId = key.sourceId,
         chapterId = chapterId,
-        chapterRevision = location.chapterRevision ?: chapter?.revision,
+        // This is the version of the saved page list. The reader requests the current chapter
+        // with its own metadata and compares the two only after the new page list arrives.
+        chapterRevision = location.chapterRevision,
         opaqueContextJson = opaqueContext?.toString(),
         initialPageId = location.identity.pageId,
         initialPageIndex = location.pageIndex,

@@ -835,9 +835,6 @@ class MainActivity : AppCompatActivity() {
                                         READER_PROGRESS_ROUTE_STATE_KEY
                                     ) == true
                                 }
-                            LaunchedEffect(entry) {
-                                entry.savedStateHandle.set(READER_PROGRESS_ROUTE_STATE_KEY, true)
-                            }
                             OnlineReaderScreen(
                                 pluginId = route.pluginId,
                                 sourceId = route.sourceId,
@@ -847,6 +844,9 @@ class MainActivity : AppCompatActivity() {
                                 initialPageId = route.initialPageId,
                                 initialPageIndex = route.initialPageIndex,
                                 resumeFromPersistedPosition = resumeFromPersistedPosition,
+                                onProgressSaved = {
+                                    entry.savedStateHandle.set(READER_PROGRESS_ROUTE_STATE_KEY, true)
+                                },
                                 onBack = { outerNavController.popBackStack() },
                             )
                         }

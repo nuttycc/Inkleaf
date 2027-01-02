@@ -56,11 +56,11 @@
 | 隐 | `SharedReaderScreen` 的 `exitReader`、`ReaderViewModel.endReadingSession/onCleared` | 显式退出恢复系统栏、结束会话并返回。本地打开失败可移出书架后返回，预览仅返回，在线可重试。本地 ViewModel 意外清除时暂停会话；等读取任务退出再关卷、清预览缓存。 |
 | 隐 | `ComicBook.openCached`、`ReaderCache.openPinnedBook` | 查缓存 → 复用或复制重建 → 正文及缩略图使用 → 释放占用。正在打开和仍被阅读的书受保护。 |
 | 隐 | `PdfComicVolume` 的 `chapterLayout`、`openDocumentLocked` | 未知页数 → 按需探测 → 发布章节布局 → 重新定位；打开文档、复用、淘汰、关闭。不可读章节和全局页变化要核对章节内页。 |
-| 混 | `OnlineReaderViewModel.loadActiveChapter`、`ReaderProgressRestorePolicy` | 请求章/持久化位置 → 取描述、解析版本、尝试首个目标页 → 可读或错误。续读、明确指定页与内容变化时的近似定位分开。 |
+| 混 | `OnlineReaderViewModel.loadActiveChapter`、`ReaderProgressRestorePolicy` | 首次打开优先使用入口记录的原位置。取实际页列表 → 定位或等待确认 → 试读目标页 → 就绪。取消首次定位时返回，不开始会话或写入候选页。在线路由在进度写入成功后才允许重建时跟随持久化进度。 |
 | 显 | [AdjacentLoad](app/src/main/java/com/exio/inkleaf/ui/OnlineReaderViewModel.kt)、`ReaderTransitionStatus` | 每个方向独立：无目标为边界；有目标可预取 → 加载中 → 就绪/失败。预取就绪与停在分隔页后展开是两个条件；跨章后反向保留的旧章已展开。 |
-| 隐 | `prepareAndCommitChapter`、`discardChapterCandidate`、`retainWindowAfterCommit` | 手选章、书签跳转、跨界停页或版本刷新 → 验证候选页 → 排空旧进度 → 提交新章。失败或取消时只把仍持有该候选卷的方向标为失败，重试取新卷。书签目标只属于本次请求。 |
-| 混 | `ReaderChapterWindow`、`ComicPager`、`readerChapterWindowAdoption` | 滑动结束后按稳定页键或边界键换窗，键消失则回退到新窗口活动章的 `startPage`，再找不到用索引 0。停在分隔页不提交章节；旧窗口退出时核对卷是否仍在使用。 |
-| 混 | `OnlineChapterSource.revalidate`、`commitRevalidatedRevision` | 到期重查 → 无变化 / 同版替换描述 / 新版候选。活动卷已变或正在切章时丢弃过期结果；新版本优先按页身份重新定位。 |
+| 隐 | `prepareAndCommitChapter`、`discardChapterCandidate`、`retainWindowAfterCommit` | 手选章、书签跳转、跨界停页或版本刷新 → 验证候选页 → 排空旧进度 → 提交新章。取消定位时保留借用的邻章，释放本次新开的卷；读图失败只将仍持有该候选卷的方向标为失败。 |
+| 混 | `ReaderChapterWindow`、`ComicPager`、`readerChapterWindowAdoption` | 在线首开和手动跳转用新 `pagerSession` 从已定位页起读。滑动换窗按稳定页键或边界键保留位置，键消失则回退到活动章的 `startPage`。停在分隔页不提交章节；旧窗口退出时核对卷是否仍在使用。 |
+| 混 | `OnlineChapterSource.revalidate`、`commitRevalidatedRevision` | 到期重查 → 无变化 / 同版替换描述 / 新版候选。活动卷已变或正在切章时丢弃过期结果；新版无法精确匹配当前页时继续使用原卷。 |
 | 隐 | `OnlineChapterVolume.loadPage/refreshTarget` | 页读取 → 缓存或网络 → 有限重试、刷新目标、替换描述 / 失败。刷新受互斥和版本约束，关闭后拒绝新请求并终止在途工作。 |
 | 隐 | `schedulePagePrefetch`、`launchPagePrefetch` | 方向、距边界距离、计费网络决定本章/邻章预取。换向、网络变化、切章、退出时停止旧工作，预取不写阅读进度。 |
 | 隐 | `ReaderVolumeUseRegistry` | 可取得 → 使用计数增减 → 请求关闭后拒绝新使用者 → 最后一个释放时关闭。按卷实例区分，同一书的新卷不能继承旧计数。 |
@@ -76,7 +76,7 @@
 | 混 | `OfflineReaderSessionRecorder`、`ReadingSessionRepository.dispatch/hydrateLocked` | 首次就绪只报告一次；前台启停检查点。仓库首次处理事件前从 Room 恢复可续会话或结算，后续事件串行写入。终止事件须先于下一次打开入队。 |
 | 隐 | `OnlineReaderSessionRecorder`、`OnlineReadingSession`、`finishSession` | 首个可读位置 → 前台计时 ↔ 暂停/换章 → 显式退出或清除时结束一次。墙钟记录时间，单调时钟累计有效时长；`OnlineReadingSessions.record` 决定是否写历史。 |
 | 混 | `ReaderMarks`、`PageIdentity`、`ReaderMarkGate` | 页引用 → 同一标记的在途保护 → 添加/移除/失败 → 解锁和反馈。本地、在线分别适配存储，比较需考虑来源版本，不能只比页码。 |
-| 隐 | `ReaderBookmarksSheet`、`ReaderViewModel.refreshBookmarkPages`、`ReadingPositionResolver`、`onlineBookmarkItems`、`resolveOnlineBookmarkJump` | 本地书签与历史共用定位规则：版本相同直接按页码定位；版本变化后，PDF 或无法按身份重定位的页面需确认相近位置。仅精确定位的书签标记当前页。书签移除可撤销，在线跨章目标随本次点击传入。 |
+| 隐 | `ReaderBookmarksSheet`、`ReaderViewModel.refreshBookmarkPages`、`ReadingPositionResolver`、`onlineBookmarkItems`、`OnlinePageResolution`、`selectResolvedPage` | 本地书签与历史共用定位规则：版本相同直接按页码定位；版本变化后，PDF 或无法按身份重定位的页面需确认相近位置。在线书签用原 `OnlinePageLocation` 对实际打开的卷解析，稳定 ID 命中或同版无 ID 才精确；旧序号 ID、版本变化需确认相近页，原 ID 消失则不可用。书签移除可撤销，在线跨章目标随本次点击传入。 |
 | 隐 | `OnlineChapterVolume.MarkPage`、`OnlineReaderMarks`、`addPageFavorite` | 点击时固定卷、章节标题、页身份、版本、索引、取图目标和已有收藏，排队前占用原卷，结束或取消时释放。图片同步落盘后仅在同页尚无收藏时提交；冲突或提交前失败只清理本次文件。阅读器取消收藏时核对原记录，移除记录后再删图。旧卷和乱序回读不能覆盖当前标记。 |
 | 隐 | `saveCurrentPageToGallery`、`setCurrentPageAsCover`、`GalleryExport` | 取当前卷与页 → 防重、读图、写入/失败 → 释放。申请卷失败不能锁死下一次导出；在线章没有本地封面设置。ZIP、图册和 PDF 的相册导出与收藏直写输出流；原尺寸 PDF 位图预计超过最大堆的四分之一时拒绝生成，指定尺寸的阅读渲染不受此限制。 |
 
@@ -87,7 +87,7 @@
 | 混 | `HistoryTimelineState`、`HistoryViewModel` | 本地流和在线快照 → 按日期合并、筛选 → 局部失败可重试。跨日更新分组；删除或清空后的旧读取不得恢复过期条目。 |
 | 隐 | `continueReading`、`cancelPendingResolve`、`HistoryScreen` | 点记录 → 定位中 → 打开 / 等待近似位置确认 / 失效；换目标取消旧定位。删除可撤销，清空需确认并分别报告本地和在线结果。 |
 | 混 | `SavedViewModel`、`SavedScreen` | 书签/收藏切换；缩略图按需加载或回退。隐藏已移除项 → 仓库对账 / 撤销。页面恢复或重试时订阅在线书签和收藏，首读后按变化更新，暂停时注销；失败不阻断本地流。 |
-| 混 | `SavedViewModel.resolve`、`BookmarkRepository.resolve`、`BookmarkResolution` | 已保存页点本地书签 → 异步定位 → 直达 / 确认近似页 / 不可用提示。留意连续点选和离页后的回调。在线书签与在线收藏按 `canOpenReader` 分流。 |
+| 混 | `SavedViewModel.resolve`、`BookmarkRepository.resolve`、`BookmarkResolution`、`OnlineRecordModels.availabilityFor` | 已保存页点本地书签 → 异步定位 → 直达 / 确认近似页 / 不可用提示。留意连续点选和离页后的回调。在线书签、收藏和历史按 `availabilityFor` 核对记录归属与章节，再由阅读器用原位置验证实际页；在线记录刷新独立于本地流。 |
 | 隐 | `FavoriteViewerScreen`、`FavoritesViewModel.openSource` | 初始图片定位 → 翻页、原书跳转、分享或导出 → 确认取消收藏 / 目标消失 → 退出并回传一次消息。Room v23 起本地收藏按来源和 `pageIdentity` 定位。旧收藏或无法解析身份的记录保留快照，不按页码猜测原页。 |
 | 隐 | `DiscoverViewModel.refreshSources/loadFeeds` | 安装集 → 可用源及版本签名 → 并发读分类 → 选择/恢复内容流。安装集和内容流各有请求代次，部分源失败不抹掉可用源。 |
 | 隐 | `moveFeed`、`onCategoryDragFinished` | 记住分类顺序 → 拖动中调整 → 结束时写回并对齐首项。首次读取旧顺序与用户编辑存在先后关系。 |
@@ -160,6 +160,7 @@
 | --- | --- | --- |
 | 隐 | [共用脚本](plugin-sources/shared/runtime.js) `responseText`、`requestText` | 宿主响应 → 分段读取、结束或中止。请求生命周期与宿主 `PluginHostSession` 一起看。 |
 | 隐 | [copycomic](plugin-sources/copycomic/src/main.js)、[zaimanhua](plugin-sources/zaimanhua/src/main.js) | 设置在实例内首次读取并复用。页面缓存用 `accessScope` 区分画质，拷贝漫画按原图开关、再漫画按回退后选用的图片列表区分。浏览、搜索或章节请求推进页码/偏移，结束时停止提供下一页。 |
+| 隐 | `orderedImageRevision`、`bindLegacyPageOrdinals` | 拷贝漫画、绅士漫画、再漫画无稳定页 ID，按有序图片列表生成版本。目录日期和页数不能验证原页。旧插件返回的序号 ID 在建卷、缓存和刷新前转换成独立的列表版本与页序号；旧记录、收藏快照和移除键保持原样。 |
 | 隐 | [jmcomic](plugin-sources/jmcomic/src/main.js) `endpoints`、`apiRequest` | 读取设置和已记住的地址 → 发现、尝试候选、切换或刷新 → 成功或耗尽。 |
 | 隐 | [wnacg](plugin-sources/wnacg/src/main.js) `hostQueue`、`autoLogin`、`checkSession` | 主机发现、优先级变化、登录失败记录、自动登录和会话核验相互影响；收藏夹选项与写入需对应同一账号。 |
 | 隐 | [picacg](plugin-sources/picacg/src/main.js) `clientFor`、`checkSession`、`setFavorite` | 登录/退出与会话检查改变授权请求；收藏动作先核对当前值。`collectPages` 汇集分页结果。 |

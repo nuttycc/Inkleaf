@@ -3,6 +3,7 @@ package com.exio.inkleaf.ui
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import com.exio.inkleaf.data.ComicVolume
+import com.exio.inkleaf.data.OnlinePageLocation
 import com.exio.inkleaf.data.ReaderPageDirection
 import com.exio.inkleaf.data.ReaderPageStatusColor
 import com.exio.inkleaf.data.ReaderPageStatusPosition
@@ -113,6 +114,8 @@ internal sealed interface ReaderPresentationState {
         val title: String,
         val cacheKeyPrefix: String,
         val chapterWindow: ReaderChapterWindow<ReaderWindowChapterContent>? = null,
+        /** New on explicit online jumps; a saved window index must not override the resolved page. */
+        val pagerSession: String? = null,
     ) : ReaderPresentationState
 }
 
@@ -146,11 +149,7 @@ internal data class ReaderChapterNavigation(
 internal sealed interface ReaderBookmarkTarget {
     data class Local(val globalPage: Int) : ReaderBookmarkTarget
 
-    data class Online(
-        val chapterId: String,
-        val chapterPageIndex: Int?,
-        val pageId: String?,
-    ) : ReaderBookmarkTarget
+    data class Online(val location: OnlinePageLocation) : ReaderBookmarkTarget
 }
 
 internal data class ReaderBookmarkItem(
@@ -165,7 +164,7 @@ internal data class ReaderBookmarkItem(
     val chapterTitle: String,
     /** Source changed; confirm before opening an approximate location. */
     val stale: Boolean,
-    /** False when the target chapter is missing or unavailable. */
+    /** False when the target chapter or page is unavailable. */
     val available: Boolean,
     val addedAtMs: Long,
     /** Page that can be thumbnailed in the current context; null for cross-chapter entries. */
@@ -194,6 +193,8 @@ internal fun readerBookmarkPageLabel(bookmark: ReaderBookmarkItem): String? {
         globalPage != null && globalPage == pageIndex -> "第 ${globalPage + 1} 页"
         globalPage != null && pageIndex != null ->
             "全书第 ${globalPage + 1} 页 · 章节第 ${pageIndex + 1} 页"
+        bookmark.target is ReaderBookmarkTarget.Online && bookmark.thumbnailPage == null &&
+            pageIndex != null -> "记录时第 ${pageIndex + 1L} 页"
         pageIndex != null -> "章节第 ${pageIndex + 1} 页"
         globalPage != null -> "全书第 ${globalPage + 1} 页"
         else -> null
@@ -205,7 +206,7 @@ internal data class ReaderBookmarkUndo(val restore: suspend () -> Unit)
 internal data class ReaderPresentationActions(
     val onToggleBookmark: ((Int) -> Unit)?,
     val onRemoveBookmark: (suspend (ReaderBookmarkItem) -> ReaderBookmarkUndo)?,
-    /** Handles bookmarks that cannot be resolved by the current pager (online cross-chapter). */
+    /** Online jumps always resolve the original location, even inside the loaded window. */
     val onBookmarkSelected: ((ReaderBookmarkItem) -> Unit)? = null,
     val onToggleFavorite: ((Int) -> Unit)?,
     val onSetCover: ((Int) -> Unit)?,

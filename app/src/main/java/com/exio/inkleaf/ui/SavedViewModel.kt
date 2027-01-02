@@ -212,7 +212,7 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                                             pageIndex = location.pageIndex,
                                             addedAtMs = bookmark.addedAtMs,
                                             cover = record.detail?.cover,
-                                            availability = record.availability,
+                                            availability = record.availabilityFor(location),
                                             target = record.readerTarget(location),
                                             stored = bookmark,
                                         )
@@ -244,7 +244,7 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                                                     }
                                                     .getOrNull()
                                                     ?.takeIf { it.isFile },
-                                            availability = record.availability,
+                                            availability = record.availabilityFor(location),
                                             target = record.readerTarget(location),
                                             stored = favorite,
                                         )

@@ -547,3 +547,44 @@ private fun ByteArray.toLowerHex(): String =
     joinToString(separator = "") { byte ->
         "%02x".format(byte.toInt() and 0xff)
     }
+
+/** Only these sources used the chapter and one-based ordinal as a purported page ID. */
+internal fun isLegacyPageOrdinal(
+    pluginId: String,
+    chapterId: String,
+    pageId: String?,
+    index: Int,
+): Boolean =
+    when (pluginId) {
+        "io.inkleaf.source.copycomic", "io.inkleaf.source.zaimanhua" ->
+            pageId == "$chapterId-${index + 1}"
+        "io.inkleaf.source.wnacg" -> pageId == "$chapterId/${index + 1}"
+        else -> false
+    }
+
+/**
+ * Installed plugins can predate the ordered-list revisions. Normalize their responses before
+ * opening, refreshing or caching any page. Never change a stored ID (also a snapshot/removal key).
+ * The old plugin can't provide the new edition metadata, so keep its fingerprints separate.
+ */
+internal fun PluginPagesResponse.bindLegacyPageOrdinals(pluginId: String): PluginPagesResponse {
+    fun ordinal(page: PageDescriptor) =
+        isLegacyPageOrdinal(pluginId, chapterId, page.pageId, page.index)
+
+    if (pages.none(::ordinal)) return this
+    val paths = pages.map { page ->
+        page.url.substringBefore('?').substringBefore('#').substringAfter("://").substringAfter('/', "")
+    }
+    val distinct = paths.none { it.isBlank() } && paths.toSet().size == paths.size
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(revision.orEmpty().toByteArray(Charsets.UTF_8))
+    digest.update(0.toByte())
+    pages.forEachIndexed { index, page ->
+        digest.update((if (distinct) paths[index] else page.url).toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+    }
+    return copy(
+        revision = "legacy-images-v1:${digest.digest().toLowerHex()}",
+        pages = pages.map { if (ordinal(it)) it.copy(pageId = null) else it },
+    )
+}

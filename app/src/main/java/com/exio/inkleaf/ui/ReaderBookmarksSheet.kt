@@ -120,7 +120,8 @@ internal fun ColumnScope.ReaderBookmarksPanelContent(
                         onClick = {
                             when {
                                 !item.available -> Unit
-                                item.stale -> pendingStaleSelection = item
+                                item.stale && item.target is ReaderBookmarkTarget.Local ->
+                                    pendingStaleSelection = item
                                 else -> onSelect(item)
                             }
                         },
@@ -217,13 +218,17 @@ private fun ReaderBookmarkRow(
 
                 if (!bookmark.available) {
                     Text(
-                        text = "章节已不可用，无法定位",
+                        text = "原位置已不可用，无法定位",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
                     )
                 } else if (bookmark.stale) {
                     Text(
-                        text = "漫画内容已变化，页码为近似位置",
+                        text = if (bookmark.target is ReaderBookmarkTarget.Online) {
+                            "原页可能已变，可打开相近位置"
+                        } else {
+                            "漫画内容已变化，页码为近似位置"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
                     )

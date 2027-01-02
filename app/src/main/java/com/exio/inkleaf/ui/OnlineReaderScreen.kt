@@ -1,6 +1,7 @@
 package com.exio.inkleaf.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -16,6 +17,7 @@ fun OnlineReaderScreen(
     initialPageId: String? = null,
     initialPageIndex: Int? = null,
     resumeFromPersistedPosition: Boolean = false,
+    onProgressSaved: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -38,6 +40,9 @@ fun OnlineReaderScreen(
         ReaderSettingsViewModel(app, "online:${pluginId.length}:$pluginId$sourceId")
     }
     val readerSettings = settingsViewModel.settings.collectAsStateWithLifecycle().value ?: return
+    LaunchedEffect(viewModel.progressSaved) {
+        if (viewModel.progressSaved) onProgressSaved()
+    }
     val features =
         ReaderPresentationFeatures(
             thumbnails = viewModel.thumbnails,
@@ -89,4 +94,23 @@ fun OnlineReaderScreen(
         errorRetryLabel = "重试",
         modifier = modifier,
     )
+
+    viewModel.pendingConfirmation?.let { request ->
+        ConfirmDialog(
+            title = if (request.restartChapter) "上次阅读的页面已不可用" else "无法确认原页",
+            text = if (request.restartChapter) {
+                "要从「${request.chapterTitle}」的第一页重新阅读吗？"
+            } else {
+                "章节内容可能已变化。要打开「${request.chapterTitle}」第 ${request.page + 1} 页吗？"
+            },
+            confirmLabel = if (request.restartChapter) "从头阅读" else "打开相近位置",
+            onConfirm = { request.answer(true) },
+            onDismiss = {
+                if (request.answer(false) && viewModel.state == ReaderPresentationState.Loading) {
+                    viewModel.endReadingSession()
+                    onBack()
+                }
+            },
+        )
+    }
 }

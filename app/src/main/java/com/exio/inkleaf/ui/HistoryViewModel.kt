@@ -455,7 +455,7 @@ private fun OnlineComicRecord.toOnlineHistorySessions(): List<OnlineHistorySessi
                 formatTimeRange(session.startedAtMs, session.endedAtMs, session.timeZoneId),
             durationLabel = formatDuration(session.activeReadingMillis),
             cover = detail?.cover,
-            availability = availability,
+            availability = availabilityFor(end),
             target = readerTarget(end),
             stored = session,
         )

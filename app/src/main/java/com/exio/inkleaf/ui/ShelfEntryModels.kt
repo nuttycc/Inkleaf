@@ -139,10 +139,10 @@ internal fun OnlineComicRecord.resumeTarget(): OnlineReaderTarget? {
         key.pluginId,
         key.sourceId,
         chapter?.chapterId ?: last?.chapterId ?: return null,
-        last?.chapterRevision ?: chapter?.revision,
+        if (last == null) chapter?.revision else last.chapterRevision,
         (chapter?.opaqueContext ?: detail?.opaqueContext)?.toString(),
         last?.pageId,
-        last?.pageIndex ?: 0,
+        last?.pageIndex,
     )
 }
 

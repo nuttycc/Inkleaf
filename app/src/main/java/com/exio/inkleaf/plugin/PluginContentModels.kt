@@ -778,7 +778,10 @@ class PluginCatalog(
 
     suspend fun pages(pluginId: String, request: PluginPagesRequest): PluginPagesResponse {
         val result = call(pluginId, "pages", PluginContentCodec.encode(request))
-        val pages = withContext(Dispatchers.Default) { PluginContentCodec.pages(result, pluginId) }
+        val pages =
+            withContext(Dispatchers.Default) {
+                PluginContentCodec.pages(result, pluginId).bindLegacyPageOrdinals(pluginId)
+            }
         if (pages.sourceId != request.sourceId || pages.chapterId != request.chapterId) {
             throw PluginContentValidationException("Pages identity does not match the request")
         }
