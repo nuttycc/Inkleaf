@@ -1252,10 +1252,10 @@ async function pages(request, context) {
   return {
     sourceId: sourceId,
     chapterId: chapterId,
+    revision: orderedImageRevision(found.urls),
     pages: found.urls.map(function (url, index) {
       return Object.assign(
         {
-          pageId: chapterId + "/" + (index + 1),
           index: index,
         },
         imageRequest(url, referer)

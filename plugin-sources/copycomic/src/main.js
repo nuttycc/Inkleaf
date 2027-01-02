@@ -709,11 +709,11 @@
       return {
         sourceId: sourceId,
         chapterId: chapterId,
-        revision: request.revision || null,
+        // Use the ordered source list before applying the reader's image quality preference.
+        revision: orderedImageRevision(urls, chapter.datetime_updated),
         accessScope: active.originalImage ? "original" : "standard",
         pages: urls.map(function (url, index) {
           return {
-            pageId: chapterId + "-" + (index + 1),
             index: index,
             // CopyComic uses a .c<width>x suffix for resized images; removing it requests source.
             url: active.originalImage ? url.replace(/\.c[0-9]+x\./, ".") : url,

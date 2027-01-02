@@ -585,11 +585,10 @@ inkleaf.register({
     return {
       sourceId: sourceId,
       chapterId: chapterId,
-      revision: request.revision || null,
+      revision: orderedImageRevision(urls, node.updatetime),
       accessScope: useHd ? "hd" : "standard",
       pages: urls.map(function (url, index) {
         const page = {
-          pageId: chapterId + "-" + (index + 1),
           index: index,
           url: url,
           headers: imageHeaders(active),

@@ -27,6 +27,26 @@ function text(value) {
   return value === null || value === undefined ? "" : String(value).trim();
 }
 
+// For sources exposing an ordered image list without page IDs. Fingerprint the whole edition,
+// including order, without persisting URLs or letting CDN rotation and renewed signatures move it.
+function orderedImageRevision(urls, updatedAt) {
+  const paths = urls.map(function (url) {
+    return url.split(/[?#]/, 1)[0].replace(/^(?:https?:)?\/\/[^/]+/i, "");
+  });
+  // Some image endpoints put the actual file in the query. Prefer an extra confirmation after
+  // renewal to treating different images at the same path as interchangeable.
+  const distinct = paths.every(function (path) { return path && path !== "/"; }) &&
+    new Set(paths).size === paths.length;
+  const manifest = JSON.stringify([text(updatedAt), distinct ? paths : urls]);
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < manifest.length; i += 1) {
+    a = Math.imul(a ^ manifest.charCodeAt(i), 0x01000193);
+    b = Math.imul(b ^ manifest.charCodeAt(manifest.length - i - 1), 0x85ebca6b);
+  }
+  return "images-v1:" + (a >>> 0).toString(16) + ":" + (b >>> 0).toString(16);
+}
+
 function finiteNumber(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
