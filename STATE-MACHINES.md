@@ -86,7 +86,7 @@
 | --- | --- | --- |
 | 混 | `HistoryTimelineState`、`HistoryViewModel` | 本地流和在线快照 → 按日期合并、筛选 → 局部失败可重试。跨日更新分组；删除或清空后的旧读取不得恢复过期条目。 |
 | 隐 | `continueReading`、`cancelPendingResolve`、`HistoryScreen` | 点记录 → 定位中 → 打开 / 等待近似位置确认 / 失效；换目标取消旧定位。删除可撤销，清空需确认并分别报告本地和在线结果。 |
-| 混 | `SavedViewModel`、`SavedScreen` | 书签/收藏切换；缩略图按需加载或回退。隐藏已移除项 → 仓库对账 / 撤销；在线记录刷新独立于本地流。 |
+| 混 | `SavedViewModel`、`SavedScreen` | 书签/收藏切换；缩略图按需加载或回退。隐藏已移除项 → 仓库对账 / 撤销。页面恢复或重试时订阅在线书签和收藏，首读后按变化更新，暂停时注销；失败不阻断本地流。 |
 | 混 | `SavedViewModel.resolve`、`BookmarkRepository.resolve`、`BookmarkResolution` | 已保存页点本地书签 → 异步定位 → 直达 / 确认近似页 / 不可用提示。留意连续点选和离页后的回调。在线书签与在线收藏按 `canOpenReader` 分流。 |
 | 隐 | `FavoriteViewerScreen`、`FavoritesViewModel.openSource` | 初始图片定位 → 翻页、原书跳转、分享或导出 → 确认取消收藏 / 目标消失 → 退出并回传一次消息。Room v23 起本地收藏按来源和 `pageIdentity` 定位。旧收藏或无法解析身份的记录保留快照，不按页码猜测原页。 |
 | 隐 | `DiscoverViewModel.refreshSources/loadFeeds` | 安装集 → 可用源及版本签名 → 并发读分类 → 选择/恢复内容流。安装集和内容流各有请求代次，部分源失败不抹掉可用源。 |
@@ -100,7 +100,8 @@
 | 混 | `OnlineFavoriteSheetState`、`runFavoriteAction` | 用户主动打开 / 上架触发 → 检查账号和偏好 → 读取选项、重选失效收藏夹 → 仅本地 / 网站写入 / 登录或失败重试。关闭时处理未完成任务。 |
 | 混 | `WebsiteFavoritesModel`、`refreshIfInvalidated` | 会话切换清除旧列表 → 首屏、选夹、分页、选择和导入。延迟到当前操作结束再检查页面代次；书架读取失败保留上次归属。 |
 | 隐 | `WebsiteFavorites.wholeFolder/subscribe/syncLocked` | 整夹遍历防游标循环；订阅先建立基线 → 定期/手动查新增 → 按夹报告失败。取消订阅不移除已上架内容。 |
-| 混 | `OnlineContentRepository`、`OnlineAvailability` | 写详情、章节、进度和用户记录 → 递增修订号通知读取方。源不可用、需登录、内容消失、暂时错误各有恢复条件；元数据失效与删除用户数据分开。 |
+| 隐 | `OnlineContentStore`、`OnlineContentRepository` | 同一进程内按规范文件路径共享锁和不可变快照。串行读取、合并 → 原子替换整份 JSON → 发布快照并通知受影响的订阅；写入失败保留原快照。下次读到文件替换、删除、读失败或恢复时使所有订阅重新读取。 |
+| 混 | `OnlineContentRevision`、`OnlineAvailability` | 先注册再首读，异步结果发布前核对订阅版本。单独保存进度只通知书架和本书详情；网站收藏关注本源上架变化，历史与已保存各自关注记录及跳转信息。恢复按合并结果通知。源不可用、需登录、内容消失、暂时错误各有恢复条件；元数据失效与删除用户数据分开。 |
 
 ## 漫画源、运行时与账号
 

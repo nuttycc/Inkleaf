@@ -36,11 +36,14 @@ import com.exio.inkleaf.data.db.GroupWithCount
 import com.exio.inkleaf.data.db.OnlineComicGroupEntity
 import com.exio.inkleaf.data.fileNameForTitle
 import com.exio.inkleaf.plugin.OnlineComicRecord
+import com.exio.inkleaf.plugin.OnlineContentRevision
 import com.exio.inkleaf.plugin.OnlineUserReference
 import com.exio.inkleaf.plugin.PluginChapterRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,7 +53,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
@@ -66,18 +69,22 @@ data class ScanState(
 )
 
 internal fun observeOnlineRecords(
-    revisions: Flow<Int>,
+    revisions: Flow<OnlineContentRevision>,
     read: suspend () -> List<OnlineComicRecord>,
 ): Flow<List<OnlineComicRecord>> =
-    revisions.map {
-        try {
-            withContext(Dispatchers.IO) { read() }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            // A corrupt snapshot should hide online entries, not stop this revision stream.
-            emptyList()
-        }
+    revisions.mapNotNull { revision ->
+        if (!revision.isCurrent) return@mapNotNull null
+        val records =
+            try {
+                withContext(Dispatchers.IO) { read() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // A corrupt snapshot should hide online entries, not stop this revision stream.
+                emptyList()
+            }
+        currentCoroutineContext().ensureActive()
+        records.takeIf { revision.isCurrent }
     }
 
 class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycleObserver {
@@ -157,7 +164,7 @@ class ShelfViewModel(app: Application) : AndroidViewModel(app), DefaultLifecycle
 
     /** 阅读页覆盖书架时仍持续刷新在线快照，返回书架直接拿到最新记录。 */
     private val onlineRecords =
-        observeOnlineRecords(onlineRepo.revision) {
+        observeOnlineRecords(onlineRepo.shelfChanges()) {
             onlineRepo.list().filter {
                 it.position != null || OnlineUserReference.BOOKMARK in it.references
             }

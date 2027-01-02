@@ -10,6 +10,7 @@ import com.exio.inkleaf.plugin.ComicSummary
 import com.exio.inkleaf.plugin.FavoritePreferences
 import com.exio.inkleaf.plugin.OnlineAvailability
 import com.exio.inkleaf.plugin.OnlineComicRecord
+import com.exio.inkleaf.plugin.OnlineContentRevision
 import com.exio.inkleaf.plugin.OnlineReadingPosition
 import com.exio.inkleaf.plugin.OnlineUserReference
 import com.exio.inkleaf.plugin.PluginActionDescriptor
@@ -145,7 +146,7 @@ internal class OnlineComicViewModel(
     private var bookmarkMutationVersion = 0
     private var pendingBookmark: Boolean? = null
     private var persistedBookmarkState = false
-    private var observedBookmarkRevision: Int? = null
+    private var observedBookmarkRevision: OnlineContentRevision? = null
     private var refreshJob: Job? = null
     private var comicActionJob: Job? = null
     private var favoriteJob: Job? = null
@@ -193,7 +194,7 @@ internal class OnlineComicViewModel(
         }
         viewModelScope.launch {
             // A retry can target the same revision as a pending read. Give both a single owner.
-            val revisions = application.onlineContentRepository.revision
+            val revisions = application.onlineContentRepository.userRecordChanges(pluginId, sourceId)
             combine(revisions, userRecordRetries) { revision, _ -> revision }
                 .collectLatest { readUserRecord(it) }
         }
@@ -208,7 +209,8 @@ internal class OnlineComicViewModel(
 
     // Subscriptions, restore and the shelf can all change this record while details stay open.
     // Publish only a current revision, after any local write, preserving a newer pending tap.
-    private suspend fun readUserRecord(revision: Int) {
+    private suspend fun readUserRecord(revision: OnlineContentRevision) {
+        if (!revision.isCurrent) return
         val repository = application.onlineContentRepository
         val record =
             try {
@@ -217,13 +219,13 @@ internal class OnlineComicViewModel(
                 throw e
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (revision == repository.revision.value)
+                if (revision.isCurrent)
                     _state.value = _state.value.copy(userRecordError = "暂时无法读取书架和阅读进度")
                 return
             }
         bookmarkMutationMutex.withLock {
             currentCoroutineContext().ensureActive()
-            if (revision != repository.revision.value) return
+            if (!revision.isCurrent) return
             val bookmarked = record?.references?.contains(OnlineUserReference.BOOKMARK) == true
             if (pendingBookmark == null && persistedBookmarkState && !bookmarked) {
                 // An external removal also supersedes any pending automatic website favorite.
@@ -425,8 +427,9 @@ internal class OnlineComicViewModel(
         currentCoroutineContext().ensureActive()
         if (version != bookmarkMutationVersion) return false
         val shelf = application.onlineContentRepository
-        val revision = shelf.revision.value
-        if (observedBookmarkRevision == revision) return persistedBookmarkState
+        val observed = observedBookmarkRevision ?: return false
+        if (observed.isCurrent) return persistedBookmarkState
+        val revision = observed.latest()
         val bookmarked =
             runCatchingStorage {
                 val record = shelf.get(pluginId, sourceId)
@@ -434,9 +437,8 @@ internal class OnlineComicViewModel(
             }
         currentCoroutineContext().ensureActive()
         if (version != bookmarkMutationVersion) return false
-        val latest = shelf.revision.value
-        if (observedBookmarkRevision == latest) return persistedBookmarkState
-        if (revision == latest && bookmarked != null) return bookmarked
+        if (observedBookmarkRevision?.isCurrent == true) return persistedBookmarkState
+        if (revision.isCurrent && bookmarked != null) return bookmarked
         // Offer a retry instead of repeatedly reading storage under the source action lock.
         shelfFeedback("暂时无法确认书架状态，请检查网站收藏", true, offerFavorite = true)
         return false

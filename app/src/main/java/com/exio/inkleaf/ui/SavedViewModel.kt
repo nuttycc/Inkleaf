@@ -18,10 +18,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -59,7 +61,7 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
             .onEach(::reconcileRemovedBookmarks)
             .stateIn(viewModelScope, SharingStarted.Lazily, null)
     private val eventChannel = Channel<SavedEvent>(Channel.BUFFERED)
-    private var onlineRefreshJob: Job? = null
+    private var onlineRecordsJob: Job? = null
     private var resolveJob: Job? = null
 
     internal var onlineBookmarks by mutableStateOf<List<OnlineSavedBookmarkUi>?>(null)
@@ -167,9 +169,19 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshOnlineRecords() {
-        onlineRefreshJob?.cancel()
+        stopObservingOnlineRecords()
         onlineLoadFailed = false
-        onlineRefreshJob = viewModelScope.launch {
+        onlineRecordsJob = viewModelScope.launch { observeOnlineRecords() }
+    }
+
+    internal fun stopObservingOnlineRecords() {
+        onlineRecordsJob?.cancel()
+        onlineRecordsJob = null
+    }
+
+    private suspend fun observeOnlineRecords() {
+        onlineRepository.savedChanges().collectLatest { revision ->
+            if (!revision.isCurrent) return@collectLatest
             try {
                 val (bookmarks, favorites) =
                     withContext(Dispatchers.IO) {
@@ -178,6 +190,7 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                             records
                                 .flatMap { record ->
                                     record.pageBookmarks.map { bookmark ->
+                                        ensureActive()
                                         val location = bookmark.location
                                         OnlineSavedBookmarkUi(
                                             key =
@@ -210,6 +223,7 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                             records
                                 .flatMap { record ->
                                     record.pageFavorites.map { favorite ->
+                                        ensureActive()
                                         val location = favorite.location
                                         OnlineSavedFavoriteUi(
                                             key =
@@ -239,11 +253,15 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                                 .sortedByDescending { it.addedAtMs }
                         bookmarkItems to favoriteItems
                     }
+                if (!revision.isCurrent) return@collectLatest
                 onlineBookmarks = bookmarks
                 onlineFavorites = favorites
+                onlineLoadFailed = false
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (!revision.isCurrent) return@collectLatest
                 // 失败不等于零条；不能把上次会话的在线记录当作仍然有效。
                 onlineBookmarks = null
                 onlineFavorites = null
@@ -258,7 +276,6 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     check(onlineRepository.removePageBookmark(item.stored.location.identity))
                 }
-                refreshOnlineRecords()
                 eventChannel.send(SavedEvent.OnlineBookmarkRemoved(item.stored))
             } catch (error: CancellationException) {
                 throw error
@@ -276,7 +293,6 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     onlineRepository.restorePageBookmark(bookmark)
                 }
-                refreshOnlineRecords()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -293,7 +309,6 @@ class SavedViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     check(onlineRepository.removePageFavorite(item.stored.location.identity))
                 }
-                refreshOnlineRecords()
                 eventChannel.send(SavedEvent.Message("已取消收藏"))
             } catch (error: CancellationException) {
                 throw error

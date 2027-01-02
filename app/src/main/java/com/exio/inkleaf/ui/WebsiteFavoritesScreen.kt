@@ -39,6 +39,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.exio.inkleaf.InkleafApplication
 import com.exio.inkleaf.plugin.ComicSummary
 import com.exio.inkleaf.plugin.FavoritePreferences
+import com.exio.inkleaf.plugin.OnlineContentRevision
 import com.exio.inkleaf.plugin.PluginActionKind
 import com.exio.inkleaf.plugin.PluginErrorCode
 import com.exio.inkleaf.plugin.PluginFilterOption
@@ -112,7 +113,7 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
             }
         }
         viewModelScope.launch {
-            val revisions = app.onlineContentRepository.revision
+            val revisions = app.onlineContentRepository.followChanges(id)
             combine(revisions, shelfRetries) { revision, _ -> revision }
                 .collectLatest { readShelf(it) }
         }
@@ -122,7 +123,8 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
         shelfRetries.value++
     }
 
-    private suspend fun readShelf(revision: Int) {
+    private suspend fun readShelf(revision: OnlineContentRevision) {
+        if (!revision.isCurrent) return
         val shelf = app.onlineContentRepository
         val bookmarks =
             try {
@@ -134,11 +136,11 @@ private class WebsiteFavoritesModel(private val app: InkleafApplication, private
             } catch (_: IOException) {
                 // Keep the last known membership until a retry or the next shelf change.
                 currentCoroutineContext().ensureActive()
-                if (revision == shelf.revision.value) shelfReadFailed = true
+                if (revision.isCurrent) shelfReadFailed = true
                 return
             }
         currentCoroutineContext().ensureActive()
-        if (revision != shelf.revision.value) return
+        if (!revision.isCurrent) return
         onShelf = bookmarks
         shelfReadFailed = false
         selection -= onShelf

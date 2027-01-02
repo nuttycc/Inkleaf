@@ -5,18 +5,15 @@ import com.exio.inkleaf.data.OnlineContentIdentity
 import com.exio.inkleaf.data.OnlinePageIdentity
 import com.exio.inkleaf.data.OnlinePageLocation
 import com.exio.inkleaf.diagnostics.runBestEffort
-import com.exio.inkleaf.replaceFileAtomically
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -129,40 +126,87 @@ data class OnlineComicRecord(
     val readingSessions: List<OnlineReadingSessionRecord> = emptyList(),
 )
 
-@Serializable
-private data class OnlineContentState(val records: List<OnlineComicRecord> = emptyList())
+private val OnlineComicRecord?.followed: Boolean
+    get() = this != null && OnlineUserReference.BOOKMARK in references
+
+// History and saved pages open their own stored locations, independently of the resume position.
+private fun OnlineComicRecord?.navigationChanged(next: OnlineComicRecord): Boolean =
+    this == null ||
+        availability != next.availability ||
+        chapters != next.chapters ||
+        detail?.title != next.detail?.title ||
+        detail?.cover != next.detail?.cover ||
+        detail?.opaqueContext != next.detail?.opaqueContext
 
 /**
  * Source-aware online metadata snapshot store. Page bytes and temporary image URLs are never owned
  * by this repository.
  */
 class OnlineContentRepository(
-    private val file: File,
+    file: File,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val json: Json = defaultJson,
 ) {
-    private val lock = Any()
-    private val snapshotDirectory = file.resolveSibling("page-favorites")
-
-    /** 每次写入递增；外部 observe 此 flow 即可感知存储变化，无需轮询 */
-    private val _revision = MutableStateFlow(0)
-    val revision: StateFlow<Int> = _revision.asStateFlow()
+    private val owner = OnlineContentStore.Owner(file)
+    private val lock get() = owner.store
+    private val snapshotDirectory get() = lock.file.resolveSibling("page-favorites")
 
     init {
         require(file.isAbsolute) { "Online content state path must be absolute" }
     }
 
     fun get(pluginId: String, sourceId: String): OnlineComicRecord? =
-        synchronized(lock) { read().records.firstOrNull { it.key == key(pluginId, sourceId) } }
+        synchronized(lock) { read()[key(pluginId, sourceId)] }
 
     fun list(): List<OnlineComicRecord> = synchronized(lock) { read().records }
+
+    internal fun shelfChanges() =
+        owner.changes { old, next ->
+            (old.followed || next.followed || old?.position != null || next.position != null) &&
+                (old == null ||
+                    old.followed != next.followed ||
+                    old.position != next.position ||
+                    old.lastSeenAtMs != next.lastSeenAtMs ||
+                    old.newChapterIds != next.newChapterIds ||
+                    old.updatedAtMs != next.updatedAtMs ||
+                    old.navigationChanged(next))
+        }
+
+    internal fun followChanges(pluginId: String) =
+        owner.changes { old, next ->
+            next.key.pluginId == pluginId && old.followed != next.followed
+        }
+
+    internal fun userRecordChanges(pluginId: String, sourceId: String) =
+        owner.changes { old, next ->
+            next.key.pluginId == pluginId &&
+                next.key.sourceId == sourceId &&
+                (old.followed != next.followed ||
+                    old?.position != next.position ||
+                    old?.newChapterIds.orEmpty() != next.newChapterIds)
+        }
+
+    internal fun historyChanges() =
+        owner.changes { old, next ->
+            old?.readingSessions.orEmpty() != next.readingSessions ||
+                (next.readingSessions.isNotEmpty() && old.navigationChanged(next))
+        }
+
+    internal fun savedChanges() =
+        owner.changes { old, next ->
+            old?.pageBookmarks.orEmpty() != next.pageBookmarks ||
+                old?.pageFavorites.orEmpty() != next.pageFavorites ||
+                ((next.pageBookmarks.isNotEmpty() || next.pageFavorites.isNotEmpty()) &&
+                    old.navigationChanged(next))
+        }
 
     /**
      * Merge user data only. Never import requests, credentials, cached responses or storage paths.
      */
     internal fun restoreUserData(records: List<OnlineComicRecord>, snapshots: List<File>) =
         synchronized(lock) {
-            val merged = read().records.associateByTo(linkedMapOf()) { it.key }
+            val original = read()
+            val merged = original.records.associateByTo(linkedMapOf()) { it.key }
             val files = snapshots.iterator()
             val created = mutableListOf<File>()
             try {
@@ -228,16 +272,15 @@ class OnlineContentRepository(
                 check(!files.hasNext())
                 if (records.isNotEmpty()) write(OnlineContentState(merged.values.toList()))
             } catch (e: Throwable) {
-                created.forEach { it.delete() }
+                // Once published, even a failure delivering notifications cannot roll back images.
+                if (lock.isCommitted(original)) created.forEach { it.delete() }
                 throw e
             }
         }
 
     /** 用户标记了"追漫"的系列级记录 */
     fun listBookmarked(): List<OnlineComicRecord> =
-        synchronized(lock) {
-            read().records.filter { OnlineUserReference.BOOKMARK in it.references }
-        }
+        Collections.unmodifiableList(list().filter { it.followed })
 
     /** Save summaries in one snapshot. Importing a website folder never writes back to the site. */
     internal fun addToShelf(pluginId: String, comics: Collection<ComicSummary>): Int =
@@ -290,9 +333,7 @@ class OnlineContentRepository(
         synchronized(lock) {
             val contentKey = key(bookmark.location.identity.chapter.content)
             val existing =
-                read()
-                    .records
-                    .firstOrNull { it.key == contentKey }
+                read()[contentKey]
                     ?.pageBookmarks
                     ?.firstOrNull { it.location.identity == bookmark.location.identity }
             if (existing != null) return@synchronized existing
@@ -587,17 +628,10 @@ class OnlineContentRepository(
         key: OnlineContentKey,
         transform: (OnlineComicRecord) -> OnlineComicRecord,
     ): OnlineComicRecord {
-        val state = read()
-        val current = state.records.firstOrNull { it.key == key } ?: OnlineComicRecord(key)
+        val current = read()[key] ?: OnlineComicRecord(key)
         val updated = transform(current)
         if (updated == current) return current
-        val records = state.records.filterNot { it.key == key } + updated
-        write(
-            OnlineContentState(
-                records.sortedWith(compareBy({ it.key.pluginId }, { it.key.sourceId }))
-            )
-        )
-        return updated
+        return lock.writeRecord(updated, json)
     }
 
     private fun storePageBookmark(contentKey: OnlineContentKey, bookmark: OnlinePageBookmark) {
@@ -616,16 +650,10 @@ class OnlineContentRepository(
         key: OnlineContentKey,
         transform: (OnlineComicRecord) -> Pair<OnlineComicRecord, Boolean>,
     ): Boolean {
-        val state = read()
-        val current = state.records.firstOrNull { it.key == key } ?: return false
+        val current = read()[key] ?: return false
         val (updated, changed) = transform(current)
         if (!changed) return false
-        val records = state.records.filterNot { it.key == key } + updated
-        write(
-            OnlineContentState(
-                records.sortedWith(compareBy({ it.key.pluginId }, { it.key.sourceId }))
-            )
-        )
+        lock.writeRecord(updated, json)
         return true
     }
 
@@ -649,7 +677,7 @@ class OnlineContentRepository(
         require(fileMatch?.groupValues?.get(1) == snapshotStorageKey(identity)) {
             "Snapshot file was not allocated for this page identity"
         }
-        val contentDirectory = requireNotNull(file.parentFile).canonicalFile
+        val contentDirectory = requireNotNull(lock.file.parentFile).canonicalFile
         return contentDirectory
             .toPath()
             .relativize(canonicalSnapshot.toPath())
@@ -664,7 +692,7 @@ class OnlineContentRepository(
     }
 
     private fun resolveStoredSnapshot(relativePath: String): File {
-        val contentDirectory = requireNotNull(file.parentFile).canonicalFile
+        val contentDirectory = requireNotNull(lock.file.parentFile).canonicalFile
         val snapshot =
             contentDirectory.resolve(relativePath.replace('/', File.separatorChar)).canonicalFile
         require(snapshot.toPath().startsWith(snapshotDirectory.canonicalFile.toPath())) {
@@ -699,28 +727,9 @@ class OnlineContentRepository(
         }
     }
 
-    private fun read(): OnlineContentState {
-        if (!file.isFile) return OnlineContentState()
-        return runCatching {
-                json.decodeFromString<OnlineContentState>(file.readText(StandardCharsets.UTF_8))
-            }
-            .getOrElse { throw IOException("Online content state is corrupt", it) }
-    }
+    private fun read(): OnlineContentState = lock.read(json)
 
-    private fun write(state: OnlineContentState) {
-        file.parentFile?.let(::ensureDirectory)
-        val temp = file.resolveSibling("${file.name}.tmp-${UUID.randomUUID()}")
-        try {
-            temp.writeText(
-                json.encodeToString(OnlineContentState.serializer(), state),
-                StandardCharsets.UTF_8,
-            )
-            replaceFileAtomically(temp.toPath(), file.toPath())
-        } finally {
-            if (temp.exists()) temp.delete()
-        }
-        _revision.value++
-    }
+    private fun write(state: OnlineContentState) = lock.writeAll(state.records, json)
 
     private companion object {
         val FILE_EXTENSION = Regex("[a-z0-9]{1,8}")

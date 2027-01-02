@@ -28,6 +28,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -148,21 +150,29 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
-            onlineRepository.revision.combine(onlineReload) { _, _ -> Unit }.collectLatest {
+            val revisions = onlineRepository.historyChanges()
+            combine(revisions, onlineReload) { revision, _ -> revision }.collectLatest { revision ->
+                if (!revision.isCurrent) return@collectLatest
                 val loadGeneration = onlineMutationGeneration
                 val previous = onlineHistory.value.sessions
                 onlineHistory.value = OnlineHistoryLoadState.Loading(previous)
                 try {
                     val sessions =
                         withContext(Dispatchers.IO) {
-                            onlineRepository.list().flatMap(OnlineComicRecord::toOnlineHistorySessions)
+                            onlineRepository.list().flatMap { record ->
+                                ensureActive()
+                                record.toOnlineHistorySessions()
+                            }
                         }
-                    if (loadGeneration != onlineMutationGeneration) return@collectLatest
+                    if (!revision.isCurrent || loadGeneration != onlineMutationGeneration)
+                        return@collectLatest
                     onlineHistory.value = OnlineHistoryLoadState.Ready(sessions)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    if (loadGeneration != onlineMutationGeneration) return@collectLatest
+                    currentCoroutineContext().ensureActive()
+                    if (!revision.isCurrent || loadGeneration != onlineMutationGeneration)
+                        return@collectLatest
                     // Keep the last readable snapshot. A malformed or temporarily unavailable
                     // online store must not turn local history into a loading or empty state.
                     onlineHistory.value = OnlineHistoryLoadState.Failed(previous)

@@ -165,7 +165,10 @@ fun SavedScreen(
 
     LifecycleResumeEffect(savedViewModel) {
         savedViewModel.refreshOnlineRecords()
-        onPauseOrDispose { savedViewModel.cancelPendingResolve() }
+        onPauseOrDispose {
+            savedViewModel.stopObservingOnlineRecords()
+            savedViewModel.cancelPendingResolve()
+        }
     }
 
     SnackbarMessageEffect(
