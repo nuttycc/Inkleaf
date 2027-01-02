@@ -1,6 +1,7 @@
 package com.exio.inkleaf.data
 
 import com.exio.inkleaf.data.db.BookSourceType
+import com.exio.inkleaf.data.db.BookmarkEntity
 
 /**
  * Shared reading-position resolution for bookmarks and history continue-reading.
@@ -20,15 +21,28 @@ sealed interface ReadingPositionResolution {
     data class Unavailable(val message: String) : ReadingPositionResolution
 }
 
-object ReadingPositionResolver {
+/**
+ * Scope to one lookup or bookmark batch on an open volume. Bookmarks use the comic's source type;
+ * history uses the type recorded by the session. Reading the page count can probe PDF chapters.
+ */
+internal class ReadingPositionResolver(
+    private val sourceType: BookSourceType,
+    private val volume: ComicVolume,
+) {
+    private val currentSourceRevision = volume.sourceRevision
+    private val currentPageCount = volume.totalPageCount
+
+    fun resolve(bookmark: BookmarkEntity): ReadingPositionResolution =
+        resolve(
+            storedSourceRevision = bookmark.sourceRevision,
+            storedGlobalPage = bookmark.globalPageIndex,
+            pageIdentity = bookmark.pageIdentity,
+        )
+
     fun resolve(
-        sourceType: BookSourceType,
         storedSourceRevision: String,
         storedGlobalPage: Int,
         pageIdentity: String?,
-        currentSourceRevision: String,
-        currentPageCount: Int,
-        findPageByIdentity: (String) -> Int?,
     ): ReadingPositionResolution {
         if (currentPageCount <= 0) {
             return ReadingPositionResolution.Unavailable("漫画中没有可读取的页面")
@@ -42,7 +56,7 @@ object ReadingPositionResolver {
         val remappedPage =
             pageIdentity
                 ?.takeIf { it.isNotBlank() }
-                ?.let(findPageByIdentity)
+                ?.let(volume::findPageByIdentity)
                 ?.takeIf { it in 0 until currentPageCount }
 
         if (sourceType == BookSourceType.PDF_SERIES) {

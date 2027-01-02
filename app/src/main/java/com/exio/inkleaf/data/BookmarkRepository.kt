@@ -5,7 +5,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.room.withTransaction
 import com.exio.inkleaf.data.db.AppDatabase
-import com.exio.inkleaf.data.db.BookSourceType
 import com.exio.inkleaf.data.db.BookmarkEntity
 import com.exio.inkleaf.data.db.BookmarkWithComic
 import com.exio.inkleaf.data.db.ComicEntity
@@ -64,20 +63,12 @@ class BookmarkRepository(
             )
 
         return db.withTransaction {
-            val matches =
-                bookmarkMatchesForCurrentPage(
-                    bookmarks = bookmarkDao.getForComic(comic.id),
-                    comicId = comic.id,
-                    sourceType = comic.sourceType,
-                    currentSourceRevision = volume.sourceRevision,
-                    currentPageCount = volume.totalPageCount,
-                    currentGlobalPage = normalizedGlobalPage,
-                    findPageByIdentity = volume::findPageByIdentity,
-                )
-            if (matches.ready.isNotEmpty()) {
-                bookmarkDao.deleteByIds(matches.ready.map(BookmarkEntity::id))
-                val removed =
-                    matches.ready.firstOrNull { it.targetKey == targetKey } ?: matches.ready.first()
+            val bookmarks = bookmarkDao.getForComic(comic.id)
+            val resolver = ReadingPositionResolver(comic.sourceType, volume)
+            val matches = bookmarks.filter { resolver.resolve(it).readyPageOrNull() == normalizedGlobalPage }
+            if (matches.isNotEmpty()) {
+                bookmarkDao.deleteByIds(matches.map(BookmarkEntity::id))
+                val removed = matches.firstOrNull { it.targetKey == targetKey } ?: matches.first()
                 BookmarkToggleResult.Removed(removed)
             } else {
                 // A stale PDF bookmark can retain the same chapter/page identity after the file
@@ -146,17 +137,8 @@ class BookmarkRepository(
             }
         return try {
             val page =
-                resolveBookmarkLocation(
-                        comicId = bookmark.comicId,
-                        sourceType = comic.sourceType,
-                        storedSourceRevision = bookmark.sourceRevision,
-                        storedGlobalPage = bookmark.globalPageIndex,
-                        pageIdentity = bookmark.pageIdentity,
-                        currentSourceRevision = volume.sourceRevision,
-                        currentPageCount = volume.totalPageCount,
-                        findPageByIdentity = volume::findPageByIdentity,
-                    )
-                    .thumbnailPageOrNull() ?: return null
+                ReadingPositionResolver(comic.sourceType, volume).resolve(bookmark).readyPageOrNull()
+                    ?: return null
             val currentIdentity = volume.pageIdentity(page)
             ReaderCache.readThumbnail(
                     context = appContext,
@@ -203,16 +185,13 @@ class BookmarkRepository(
                 return BookmarkResolution.Unavailable(e.message ?: "无法打开漫画")
             }
         return try {
-            resolveBookmarkLocation(
-                comicId = comic.id,
-                sourceType = comic.sourceType,
-                storedSourceRevision = bookmark.sourceRevision,
-                storedGlobalPage = bookmark.globalPageIndex,
-                pageIdentity = bookmark.pageIdentity,
-                currentSourceRevision = volume.sourceRevision,
-                currentPageCount = volume.totalPageCount,
-                findPageByIdentity = volume::findPageByIdentity,
-            )
+            when (val result = ReadingPositionResolver(comic.sourceType, volume).resolve(bookmark)) {
+                is ReadingPositionResolution.Ready ->
+                    BookmarkResolution.Ready(comic.id, result.globalPage)
+                is ReadingPositionResolution.SourceChanged ->
+                    BookmarkResolution.SourceChanged(comic.id, result.approximateGlobalPage)
+                is ReadingPositionResolution.Unavailable -> BookmarkResolution.Unavailable(result.message)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -227,54 +206,9 @@ class BookmarkRepository(
     }
 }
 
-internal data class BookmarkPageMatches(
-    val ready: List<BookmarkEntity>,
-    val sourceChanged: List<BookmarkEntity>,
-)
-
-internal fun bookmarkMatchesForCurrentPage(
-    bookmarks: List<BookmarkEntity>,
-    comicId: Long,
-    sourceType: BookSourceType,
-    currentSourceRevision: String,
-    currentPageCount: Int,
-    currentGlobalPage: Int,
-    findPageByIdentity: (String) -> Int?,
-): BookmarkPageMatches {
-    val ready = mutableListOf<BookmarkEntity>()
-    val sourceChanged = mutableListOf<BookmarkEntity>()
-    bookmarks.forEach { bookmark ->
-        when (
-            val resolution =
-                resolveBookmarkLocation(
-                    comicId = comicId,
-                    sourceType = sourceType,
-                    storedSourceRevision = bookmark.sourceRevision,
-                    storedGlobalPage = bookmark.globalPageIndex,
-                    pageIdentity = bookmark.pageIdentity,
-                    currentSourceRevision = currentSourceRevision,
-                    currentPageCount = currentPageCount,
-                    findPageByIdentity = findPageByIdentity,
-                )
-        ) {
-            is BookmarkResolution.Ready -> {
-                if (resolution.globalPage == currentGlobalPage) ready += bookmark
-            }
-
-            is BookmarkResolution.SourceChanged -> {
-                if (resolution.approximateGlobalPage == currentGlobalPage) {
-                    sourceChanged += bookmark
-                }
-            }
-
-            is BookmarkResolution.Unavailable -> Unit
-        }
-    }
-    return BookmarkPageMatches(ready = ready, sourceChanged = sourceChanged)
-}
-
-internal fun BookmarkResolution.thumbnailPageOrNull(): Int? =
-    (this as? BookmarkResolution.Ready)?.globalPage
+/** An approximate target cannot identify a page for toggling or thumbnail generation. */
+private fun ReadingPositionResolution.readyPageOrNull(): Int? =
+    (this as? ReadingPositionResolution.Ready)?.globalPage
 
 internal fun bookmarkTargetKey(
     pageIdentity: String?,
@@ -292,37 +226,3 @@ internal fun bookmarkTargetKey(
         }
     return "bookmark:${ReaderPageCacheKey.sourceRevision(parts)}"
 }
-
-/**
- * Bookmark-facing wrapper around [ReadingPositionResolver]. Keeps comicId on the resolution so
- * Saved UI can navigate without a second lookup.
- */
-internal fun resolveBookmarkLocation(
-    comicId: Long,
-    sourceType: BookSourceType,
-    storedSourceRevision: String,
-    storedGlobalPage: Int,
-    pageIdentity: String?,
-    currentSourceRevision: String,
-    currentPageCount: Int,
-    findPageByIdentity: (String) -> Int?,
-): BookmarkResolution =
-    when (
-        val resolution =
-            ReadingPositionResolver.resolve(
-                sourceType = sourceType,
-                storedSourceRevision = storedSourceRevision,
-                storedGlobalPage = storedGlobalPage,
-                pageIdentity = pageIdentity,
-                currentSourceRevision = currentSourceRevision,
-                currentPageCount = currentPageCount,
-                findPageByIdentity = findPageByIdentity,
-            )
-    ) {
-        is ReadingPositionResolution.Ready ->
-            BookmarkResolution.Ready(comicId, resolution.globalPage)
-        is ReadingPositionResolution.SourceChanged ->
-            BookmarkResolution.SourceChanged(comicId, resolution.approximateGlobalPage)
-        is ReadingPositionResolution.Unavailable ->
-            BookmarkResolution.Unavailable(resolution.message)
-    }

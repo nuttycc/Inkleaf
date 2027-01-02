@@ -22,6 +22,8 @@ import com.exio.inkleaf.data.ComicVolume
 import com.exio.inkleaf.data.FavoriteRepository
 import com.exio.inkleaf.data.PdfComicVolume
 import com.exio.inkleaf.data.ReaderCache
+import com.exio.inkleaf.data.ReadingPositionResolution
+import com.exio.inkleaf.data.ReadingPositionResolver
 import com.exio.inkleaf.data.ReadingPositionSnapshot
 import com.exio.inkleaf.data.ReadingSessionComicRef
 import com.exio.inkleaf.data.ReadingSessionEndReason
@@ -97,7 +99,6 @@ class ReaderViewModel(
         private set
     val bookmarkPages = mutableStateMapOf<Int, BookmarkEntity>()
     internal val resolvedBookmarks = mutableStateListOf<ResolvedReaderBookmark>()
-    val staleBookmarkIds = mutableStateMapOf<Long, Unit>()
     val favoritePages = mutableStateMapOf<Int, FavoritePageEntity>()
 
     var readerMessage by mutableStateOf<String?>(null)
@@ -210,7 +211,7 @@ class ReaderViewModel(
                         )
                     val safeStartPage = startPage.coerceIn(0, opened.totalPageCount - 1)
                     currentPage = safeStartPage
-                    observeBookmarks(opened)
+                    observeBookmarks(comic.sourceType, opened)
                     readerMarks =
                         OfflineReaderMarks(
                             bookmarks = bookmarkRepo,
@@ -445,64 +446,40 @@ class ReaderViewModel(
         }
     }
 
-    private fun observeBookmarks(opened: ComicVolume) {
+    private fun observeBookmarks(sourceType: BookSourceType, opened: ComicVolume) {
         if (isPreview) return
         viewModelScope.launch {
             bookmarkRepo.observeForComic(comicId).collect { bookmarks ->
-                refreshBookmarkPages(opened, bookmarks)
+                refreshBookmarkPages(sourceType, opened, bookmarks)
             }
         }
     }
 
     private suspend fun refreshBookmarkPages(
+        sourceType: BookSourceType,
         opened: ComicVolume,
         bookmarks: List<BookmarkEntity>,
     ) {
         val resolutions =
             withContext(Dispatchers.IO) {
+                val resolver = ReadingPositionResolver(sourceType, opened)
                 bookmarks.mapNotNull { bookmark ->
-                    resolveBookmarkPage(opened, bookmark)?.let { resolution ->
-                        ResolvedReaderBookmark(
-                            bookmark = bookmark,
-                            globalPage = resolution.globalPage,
-                            stale = resolution.stale,
-                        )
+                    when (val result = resolver.resolve(bookmark)) {
+                        is ReadingPositionResolution.Ready ->
+                            ResolvedReaderBookmark(bookmark, result.globalPage, stale = false)
+                        is ReadingPositionResolution.SourceChanged ->
+                            ResolvedReaderBookmark(bookmark, result.approximateGlobalPage, stale = true)
+                        is ReadingPositionResolution.Unavailable -> null
                     }
-                }
+                }.sortedBy { it.globalPage }
             }
 
         bookmarkPages.clear()
         resolvedBookmarks.clear()
-        staleBookmarkIds.clear()
-        resolvedBookmarks.addAll(resolutions.sortedBy { it.globalPage })
-        resolvedBookmarks.forEach { item ->
-            if (item.stale) {
-                staleBookmarkIds[item.bookmark.id] = Unit
-            } else {
-                bookmarkPages[item.globalPage] = item.bookmark
-            }
+        resolvedBookmarks.addAll(resolutions)
+        resolutions.forEach { item ->
+            if (!item.stale) bookmarkPages[item.globalPage] = item.bookmark
         }
-    }
-
-    private fun resolveBookmarkPage(
-        opened: ComicVolume,
-        bookmark: BookmarkEntity,
-    ): ReaderBookmarkResolution? {
-        if (opened.totalPageCount <= 0) return null
-        val approximatePage = bookmark.globalPageIndex.coerceIn(0, opened.totalPageCount - 1)
-        if (bookmark.sourceRevision == opened.sourceRevision) {
-            return ReaderBookmarkResolution(approximatePage, stale = false)
-        }
-        val remappedPage =
-            bookmark.pageIdentity
-                ?.takeIf { it.isNotBlank() }
-                ?.let(opened::findPageByIdentity)
-                ?.takeIf { it in 0 until opened.totalPageCount }
-        val sourceType = comic?.sourceType
-        return ReaderBookmarkResolution(
-            globalPage = remappedPage ?: approximatePage,
-            stale = sourceType == BookSourceType.PDF_SERIES || remappedPage == null,
-        )
     }
 
     val canRemoveFromShelf: Boolean
@@ -607,11 +584,6 @@ class ReaderViewModel(
         private const val PROGRESS_WRITE_INTERVAL_MS = 500L
     }
 }
-
-private data class ReaderBookmarkResolution(
-    val globalPage: Int,
-    val stale: Boolean,
-)
 
 internal data class ResolvedReaderBookmark(
     val bookmark: BookmarkEntity,

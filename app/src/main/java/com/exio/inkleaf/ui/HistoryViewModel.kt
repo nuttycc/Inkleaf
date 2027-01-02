@@ -258,15 +258,12 @@ class HistoryViewModel(app: Application) : AndroidViewModel(app) {
                 ?: return@withContext HistoryEvent.Message("漫画内容当前不可用")
             val volume = comicRepo.openBook(comic)
             try {
-                val result = ReadingPositionResolver.resolve(
-                    sourceType = session.sourceType,
-                    storedSourceRevision = session.endSourceRevision,
-                    storedGlobalPage = session.endGlobalPageIndex,
-                    pageIdentity = session.endPageIdentity,
-                    currentSourceRevision = volume.sourceRevision,
-                    currentPageCount = volume.totalPageCount,
-                    findPageByIdentity = volume::findPageByIdentity,
-                )
+                val result =
+                    ReadingPositionResolver(session.sourceType, volume).resolve(
+                        storedSourceRevision = session.endSourceRevision,
+                        storedGlobalPage = session.endGlobalPageIndex,
+                        pageIdentity = session.endPageIdentity,
+                    )
                 when (result) {
                     is ReadingPositionResolution.Ready ->
                         HistoryEvent.NavigateToReader(comic.id, result.globalPage)

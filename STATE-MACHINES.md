@@ -76,7 +76,7 @@
 | 混 | `OfflineReaderSessionRecorder`、`ReadingSessionRepository.dispatch/hydrateLocked` | 首次就绪只报告一次；前台启停检查点。仓库首次处理事件前从 Room 恢复可续会话或结算，后续事件串行写入。终止事件须先于下一次打开入队。 |
 | 隐 | `OnlineReaderSessionRecorder`、`OnlineReadingSession`、`finishSession` | 首个可读位置 → 前台计时 ↔ 暂停/换章 → 显式退出或清除时结束一次。墙钟记录时间，单调时钟累计有效时长；`OnlineReadingSessions.record` 决定是否写历史。 |
 | 混 | `ReaderMarks`、`PageIdentity`、`ReaderMarkGate` | 页引用 → 同一标记的在途保护 → 添加/移除/失败 → 解锁和反馈。本地、在线分别适配存储，比较需考虑来源版本，不能只比页码。 |
-| 隐 | `ReaderBookmarksSheet`、`ReaderViewModel.resolveBookmarkPage`、`onlineBookmarkItems`、`resolveOnlineBookmarkJump` | 本书书签 → 精确定位 / 内容改变待确认 / 不可用；移除后可撤销。跨章目标随本次点击传入。 |
+| 隐 | `ReaderBookmarksSheet`、`ReaderViewModel.refreshBookmarkPages`、`ReadingPositionResolver`、`onlineBookmarkItems`、`resolveOnlineBookmarkJump` | 本地书签与历史共用定位规则：版本相同直接按页码定位；版本变化后，PDF 或无法按身份重定位的页面需确认相近位置。仅精确定位的书签标记当前页。书签移除可撤销，在线跨章目标随本次点击传入。 |
 | 隐 | `saveCurrentPageToGallery`、`setCurrentPageAsCover`、`GalleryExport` | 取当前卷与页 → 防重、读图、写入/失败 → 释放。申请卷失败不能锁死下一次导出；在线章没有本地封面设置。ZIP、图册和 PDF 的相册导出与收藏直写输出流；原尺寸 PDF 位图预计超过最大堆的四分之一时拒绝生成，指定尺寸的阅读渲染不受此限制。 |
 
 ## 历史、已保存、发现与在线详情
