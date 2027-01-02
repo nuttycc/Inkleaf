@@ -185,8 +185,7 @@ const SETTING_DESCRIPTORS = [
   },
 ];
 
-// Settings are immutable during one isolate lifetime. The host rebuilds this isolate when the user
-// leaves the source settings screen, which makes a batch of edits take effect atomically.
+// The host retires this isolate when it commits a batch of settings.
 let cachedSettings = null;
 
 async function settings() {
@@ -573,9 +572,8 @@ inkleaf.register({
     const node = asObject(asObject(data).data);
     const hd = asArray(node.page_url_hd).map(text).filter(Boolean);
     const standard = asArray(node.page_url).map(text).filter(Boolean);
-    const preferred = active.hdImages ? hd : standard;
-    const fallback = active.hdImages ? standard : hd;
-    const urls = preferred.length ? preferred : fallback;
+    const useHd = hd.length > 0 && (active.hdImages || !standard.length);
+    const urls = useHd ? hd : standard;
 
     if (!urls.length) {
       if (node.canRead === false) {
@@ -588,6 +586,7 @@ inkleaf.register({
       sourceId: sourceId,
       chapterId: chapterId,
       revision: request.revision || null,
+      accessScope: useHd ? "hd" : "standard",
       pages: urls.map(function (url, index) {
         const page = {
           pageId: chapterId + "-" + (index + 1),

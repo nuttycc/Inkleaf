@@ -157,7 +157,7 @@
 | 形态 | 状态归属 / 搜索入口 | 事件、状态与约束 |
 | --- | --- | --- |
 | 隐 | [共用脚本](plugin-sources/shared/runtime.js) `responseText`、`requestText` | 宿主响应 → 分段读取、结束或中止。请求生命周期与宿主 `PluginHostSession` 一起看。 |
-| 隐 | [copycomic](plugin-sources/copycomic/src/main.js)、[zaimanhua](plugin-sources/zaimanhua/src/main.js) | 设置首次读取与复用；浏览、搜索或章节请求推进页码/偏移，结束时停止提供下一页。 |
+| 隐 | [copycomic](plugin-sources/copycomic/src/main.js)、[zaimanhua](plugin-sources/zaimanhua/src/main.js) | 设置在实例内首次读取并复用。页面缓存用 `accessScope` 区分画质，拷贝漫画按原图开关、再漫画按回退后选用的图片列表区分。浏览、搜索或章节请求推进页码/偏移，结束时停止提供下一页。 |
 | 隐 | [jmcomic](plugin-sources/jmcomic/src/main.js) `endpoints`、`apiRequest` | 读取设置和已记住的地址 → 发现、尝试候选、切换或刷新 → 成功或耗尽。 |
 | 隐 | [wnacg](plugin-sources/wnacg/src/main.js) `hostQueue`、`autoLogin`、`checkSession` | 主机发现、优先级变化、登录失败记录、自动登录和会话核验相互影响；收藏夹选项与写入需对应同一账号。 |
 | 隐 | [picacg](plugin-sources/picacg/src/main.js) `clientFor`、`checkSession`、`setFavorite` | 登录/退出与会话检查改变授权请求；收藏动作先核对当前值。`collectPages` 汇集分页结果。 |

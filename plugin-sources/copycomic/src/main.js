@@ -45,8 +45,7 @@
     }
   ];
 
-  // Settings are immutable during one isolate lifetime. The host rebuilds this isolate when the
-  // user leaves the source settings screen, which makes a batch of edits take effect atomically.
+  // The host retires this isolate when it commits a batch of settings.
   let cachedSettings = null;
 
   async function settings() {
@@ -711,6 +710,7 @@
         sourceId: sourceId,
         chapterId: chapterId,
         revision: request.revision || null,
+        accessScope: active.originalImage ? "original" : "standard",
         pages: urls.map(function (url, index) {
           return {
             pageId: chapterId + "-" + (index + 1),
