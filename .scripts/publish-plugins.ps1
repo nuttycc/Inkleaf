@@ -48,7 +48,7 @@ $IndexEntryFields = @(
 # --- git and the plugin repository --------------------------------------
 
 function Invoke-Git([string]$Repository, [string[]]$GitArguments, [bool]$Check = $true) {
-    $merged = & git -C $Repository @GitArguments 2>&1 | ForEach-Object { "$_" }
+    $merged = @(& git -C $Repository @GitArguments 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
     $text = (($merged -join "`n").TrimEnd())
     if ($Check -and $code -ne 0) {
@@ -108,14 +108,89 @@ function Initialize-PluginRepository([string]$Repository) {
     }
 }
 
-# Recorded per release: copycomic 0.4.3 shipped from a dirty tree and matched no commit.
-function Assert-CommittedSource($Plugin) {
-    $relative = [IO.Path]::GetRelativePath($RepositoryRoot, $Plugin.Root) -replace '\\', '/'
-    $status = (Invoke-Git $RepositoryRoot @('status', '--porcelain', '--', $relative)).Output
-    if ($status) {
-        throw "${relative} has uncommitted changes; commit them before publishing $($Plugin.Name)"
+function Get-SourceCommit {
+    $commit = (Invoke-Git $RepositoryRoot @('--no-replace-objects', 'rev-parse', '--verify', 'HEAD^{commit}')).Output
+    if ($commit -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z') { throw 'Invalid Inkleaf commit ID' }
+    return $commit
+}
+
+function Get-SourcePath([string]$Path) {
+    $relative = [IO.Path]::GetRelativePath($RepositoryRoot, $Path).Replace([IO.Path]::DirectorySeparatorChar, [char]'/')
+    if ([IO.Path]::IsPathRooted($relative) -or $relative -in @('.', '..') -or $relative.StartsWith('../')) {
+        throw "Build input must be inside the Inkleaf repository: $Path"
     }
-    return (Invoke-Git $RepositoryRoot @('rev-parse', 'HEAD')).Output.Trim()
+    return $relative
+}
+
+# Compare the actual snapshot with Git's raw blob IDs, independent of
+# working-tree filters, index flags and timestamp shortcuts.
+function Get-BlobId([byte[]]$Bytes, [int]$IdLength) {
+    $algorithm = if ($IdLength -eq 40) {
+        [Security.Cryptography.HashAlgorithmName]::SHA1
+    } else {
+        [Security.Cryptography.HashAlgorithmName]::SHA256
+    }
+    $hash = [Security.Cryptography.IncrementalHash]::CreateHash($algorithm)
+    try {
+        $hash.AppendData([Text.Encoding]::ASCII.GetBytes("blob $($Bytes.LongLength)`0"))
+        $hash.AppendData($Bytes)
+        return [BitConverter]::ToString($hash.GetHashAndReset()).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hash.Dispose()
+    }
+}
+
+# Recorded per release: copycomic 0.4.3 shipped from a dirty tree and matched no commit.
+function Assert-CommittedSource($Plugin, [string]$Commit) {
+    if (-not $Plugin.Inputs.Complete) { throw "Incomplete build inputs for $($Plugin.Name)" }
+    $relative = Get-SourcePath $Plugin.Root
+    $paths = @($Plugin.Inputs.Paths | ForEach-Object { Get-SourcePath $_ })
+    # Keep the whole source-directory check, including non-package files, and
+    # cover staged and unstaged edits to dependencies outside that directory.
+    $status = (Invoke-Git $RepositoryRoot (@(
+        '--no-replace-objects', '--literal-pathspecs', 'status', '--porcelain', '--untracked-files=all', '--', $relative
+    ) + $paths)).Output
+    if ($status) {
+        throw "Commit changes before publishing $($Plugin.Name):`n$status"
+    }
+
+    # Compare both sets: an ignored file can be absent from status, and an
+    # optional config or a tracked asset can be absent from the snapshot.
+    $files = [Collections.Generic.Dictionary[string, byte[]]]::new([StringComparer]::Ordinal)
+    foreach ($file in $Plugin.Inputs.Files.GetEnumerator()) {
+        $files.Add((Get-SourcePath $file.Key), $file.Value)
+    }
+    $tree = (Invoke-Git $RepositoryRoot (@(
+        '--no-replace-objects', '--literal-pathspecs', 'ls-tree', '-r', '-z', $Commit, '--'
+    ) + $paths)).Output
+    # The final NUL protects trailing spaces from Invoke-Git's TrimEnd. Do not
+    # accept names that could have been changed by native line/UTF-8 decoding.
+    if ($tree -and ($tree -notmatch '\x00\z' -or $tree -match '[\r\n\uFFFD]')) {
+        throw "Cannot read unambiguous Git paths for $($Plugin.Name)"
+    }
+    foreach ($record in $tree.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($record -cnotmatch '\A100(?:644|755) blob ([0-9a-f]+)\t(.+)\z') {
+            throw "Expected a regular committed plugin file: $record"
+        }
+        $id = $Matches[1]
+        $path = $Matches[2]
+        if (-not $files.ContainsKey($path) -or (Get-BlobId $files[$path] $Commit.Length) -cne $id) {
+            throw "Build input is missing or differs from ${Commit}: $path"
+        }
+        $null = $files.Remove($path)
+    }
+    if ($files.Count) {
+        throw "Build inputs missing from ${Commit}: $($files.Keys -join ', ')"
+    }
+}
+
+function Get-CommittedPlugins([string[]]$Names, [string]$Commit) {
+    $sources = @(Select-Plugins $Names (Get-Plugins -Names $Names) -Snapshot)
+    foreach ($source in $sources) {
+        Assert-CommittedSource $source $Commit
+    }
+    if ((Get-SourceCommit) -cne $Commit) { throw 'Inkleaf HEAD changed during release; start again' }
+    return $sources
 }
 
 # --- index ---------------------------------------------------------------
@@ -351,12 +426,19 @@ function Test-PublishedPackages($Entries) {
 # --- publish -------------------------------------------------------------
 
 function Publish-Plugins(
-    [object[]]$Plugins, [string]$RepositoryValue, [string]$CommitMessage,
+    [string[]]$Plugins, [string]$RepositoryValue, [string]$CommitMessage,
     [bool]$PushRelease, [bool]$Replace, [string]$PreviewDate
 ) {
     if ($null -eq $Plugins -or $Plugins.Count -eq 0) {
         throw 'Select at least one plugin to publish'
     }
+    # Freeze one commit for the entire batch before reading any plugin inputs.
+    if ((Invoke-Git $RepositoryRoot @('rev-parse', '--show-prefix')).Output) {
+        throw "Inkleaf must be the root of its Git worktree: $RepositoryRoot"
+    }
+    $sourceCommit = Get-SourceCommit
+    $sources = @(Get-CommittedPlugins $Plugins $sourceCommit)
+
     $repository = Resolve-PluginRepository $RepositoryValue
     Initialize-PluginRepository $repository
     $loaded = Read-PluginIndex $repository
@@ -370,15 +452,13 @@ function Publish-Plugins(
     $selectedIds = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $pending = [ordered]@{}
     $published = [System.Collections.Generic.List[object]]::new()
-    $sourceCommit = ''
-    foreach ($source in $Plugins) {
+    foreach ($source in $sources) {
         if (-not $selectedIds.Add($source.Id)) { throw "Duplicate plugin id: $($source.Id)" }
-        $sourceCommit = Assert-CommittedSource $source
         $nextVersion = Get-NextPluginVersion $entries $source.Id $releaseDate
         $plugin = Set-PluginVersion $source $nextVersion
-        $packagePath = New-PluginPackage $plugin $null
-        $packageName = Split-Path -Leaf $packagePath
-        $data = [IO.File]::ReadAllBytes($packagePath)
+        $package = New-PluginPackage $plugin $null -IncludeBytes
+        $packageName = Split-Path -Leaf $package.Path
+        $data = $package.Bytes
         $entry = New-IndexEntry $plugin $packageName $data
         $staged = Join-Path $repository $PluginRepositoryPackages $packageName
         if ((Test-Path -LiteralPath $staged -PathType Leaf) -and -not $Replace) {
@@ -395,6 +475,9 @@ function Publish-Plugins(
 
     Assert-IndexPackages $repository $entries $pending
     $rendered = Format-PluginIndex $index $entries
+    # Fetching and preparing the batch can take time. Reject stale inputs,
+    # including new ignored assets, before showing a preview or writing files.
+    $null = Get-CommittedPlugins $Plugins $sourceCommit
     Show-IndexDiff $original $rendered
     if (-not $PushRelease) {
         Write-Host '[info] Prepared only. Re-run with -Push to commit and publish.'
@@ -419,9 +502,8 @@ try {
     if ($null -eq $Plugins -or $Plugins.Count -eq 0) {
         throw 'Specify one or more plugins, for example: ./.scripts/publish-plugins.ps1 wnacg -Push'
     }
-    $available = Get-Plugins
     Publish-Plugins `
-        (Select-Plugins $Plugins $available) `
+        $Plugins `
         $RepoDir `
         $Message `
         ([bool]$Push) `
@@ -439,6 +521,10 @@ try {
     Derives YYYY.MM.DD.N from the Shanghai date and each plugin's published
     index entry. Only the packaged manifest receives the version. Without
     -Push, the ZIPs and index diff are previews and consume no numbers.
+
+    Commit each selected source directory and any declared runtime first.
+    Inputs, including optional build declarations and assets, must match the
+    exact bytes at one Inkleaf HEAD. -Force does not bypass this check.
 
     Upgrade the Inkleaf host before publishing calendar versions to the shared
     index. Older SemVer-only hosts cannot install or update these packages.

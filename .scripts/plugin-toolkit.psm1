@@ -7,7 +7,8 @@
 
     Plugin source lives at plugin-sources/<name>/src/main.js. Optional
     plugin.build.json data affects only the build; every ZIP exposes the same
-    root-level manifest.json and main.js contract to the Android host.
+    root-level manifest.json and main.js contract to the Android host. ZIPs
+    are built from captured inputs; dist/build is no longer refreshed.
 #>
 
 Set-StrictMode -Version Latest
@@ -100,17 +101,28 @@ function Ensure-SafeDirectory([string]$Path, [string]$Root) {
     }
 }
 
-function Write-TextFile([string]$Path, [string]$Text) {
+function ConvertTo-TextBytes([string]$Text) {
     $normalized = $Text.Replace("`r`n", "`n").Replace("`r", "`n")
-    [IO.File]::WriteAllText($Path, $normalized, $Utf8NoBom)
+    return ,$Utf8NoBom.GetBytes($normalized)
 }
 
-function Read-JsonObject([string]$Path, [string]$Label) {
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Missing ${Label}: $Path"
-    }
+function Write-TextFile([string]$Path, [string]$Text) {
+    [IO.File]::WriteAllBytes($Path, (ConvertTo-TextBytes $Text))
+}
+
+function Read-InputText([byte[]]$Bytes) {
+    # Match ReadAllText's BOM detection without reopening the working file.
+    $reader = [IO.StreamReader]::new([IO.MemoryStream]::new($Bytes, $false), $Utf8NoBom, $true)
     try {
-        $raw = Get-Content -LiteralPath $Path -Raw -Encoding utf8
+        return $reader.ReadToEnd()
+    } finally {
+        $reader.Dispose()
+    }
+}
+
+function Read-JsonObject([byte[]]$Bytes, [string]$Path, [string]$Label) {
+    try {
+        $raw = Read-InputText $Bytes
         if ([string]::IsNullOrWhiteSpace($raw)) { throw 'file is empty' }
         $value = $raw | ConvertFrom-Json -AsHashtable
     } catch {
@@ -190,6 +202,44 @@ function Get-VersionedPackageName($Plugin) {
     return "$($Plugin.Name)-plugin-v$($Plugin.Version).zip"
 }
 
+# Keep optional paths even when absent: Git must also detect a deleted build
+# declaration or a missing asset. Files holds the bytes used by the ZIP writer.
+function Add-PluginInput($Inputs, [string]$Path, [switch]$Optional, [switch]$Directory) {
+    $Inputs.Paths.Add($Path)
+    if ($Optional -and -not (Test-Path -LiteralPath $Path)) { return }
+    Assert-SafeInput $Path $FixturesRoot -Directory:$Directory
+    $files = if ($Directory) {
+        foreach ($item in (Get-ChildItem -LiteralPath $Path -Recurse -Force)) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Plugin assets must not contain links: $($item.FullName)"
+            }
+            if (-not $item.PSIsContainer) { $item.FullName }
+        }
+    } else {
+        $Path
+    }
+    foreach ($file in $files) {
+        if (-not $Inputs.Files.ContainsKey($file)) {
+            $Inputs.Files.Add($file, [IO.File]::ReadAllBytes($file))
+        }
+    }
+}
+
+# Discovery needs only the two JSON files. Read scripts and assets only for
+# selected plugins, before release validation or when building a local install.
+function Get-PluginInputs($Plugin) {
+    if ($Plugin.Inputs.Complete) { return $Plugin.Inputs }
+    $inputs = [pscustomobject]@{
+        Paths = [Collections.Generic.List[string]]::new($Plugin.Inputs.Paths)
+        Files = [Collections.Generic.Dictionary[string, byte[]]]::new($Plugin.Inputs.Files, [StringComparer]::Ordinal)
+        Complete = $true
+    }
+    Add-PluginInput $inputs $Plugin.Source
+    if ($Plugin.Runtime) { Add-PluginInput $inputs $Plugin.Runtime }
+    Add-PluginInput $inputs $Plugin.Assets -Directory -Optional
+    return $inputs
+}
+
 function Get-Plugin([string]$Directory) {
     $name = Split-Path -Leaf $Directory
     if ($name -notmatch $PluginNamePattern) {
@@ -197,11 +247,16 @@ function Get-Plugin([string]$Directory) {
     }
     Assert-PlainDirectory $Directory
 
+    $inputs = [pscustomobject]@{
+        Paths = [Collections.Generic.List[string]]::new()
+        Files = [Collections.Generic.Dictionary[string, byte[]]]::new([StringComparer]::Ordinal)
+        Complete = $false
+    }
     $manifestPath = Join-Path $Directory 'manifest.json'
     $source = Join-Path $Directory 'src' 'main.js'
-    Assert-SafeInput $manifestPath $FixturesRoot
+    Add-PluginInput $inputs $manifestPath
     Assert-SafeInput $source $FixturesRoot
-    $manifest = Read-JsonObject $manifestPath 'plugin manifest'
+    $manifest = Read-JsonObject $inputs.Files[$manifestPath] $manifestPath 'plugin manifest'
     foreach ($field in @('id', 'version')) {
         $value = $manifest[$field]
         if (-not ($value -is [string]) -or [string]::IsNullOrWhiteSpace($value)) {
@@ -214,9 +269,9 @@ function Get-Plugin([string]$Directory) {
 
     $buildPath = Join-Path $Directory 'plugin.build.json'
     $runtime = $null
-    if (Test-Path -LiteralPath $buildPath -PathType Leaf) {
-        Assert-SafeInput $buildPath $FixturesRoot
-        $build = Read-JsonObject $buildPath 'plugin build configuration'
+    Add-PluginInput $inputs $buildPath -Optional
+    if ($inputs.Files.ContainsKey($buildPath)) {
+        $build = Read-JsonObject $inputs.Files[$buildPath] $buildPath 'plugin build configuration'
         $unknown = @($build.Keys | Where-Object { $_ -ne 'runtime' })
         if ($unknown.Count -gt 0) {
             $fields = ($unknown | Sort-Object) -join ', '
@@ -226,13 +281,19 @@ function Get-Plugin([string]$Directory) {
         if (-not ($runtimeValue -is [string]) -or [string]::IsNullOrWhiteSpace($runtimeValue)) {
             throw "plugin.build.json must declare a non-empty 'runtime': $buildPath"
         }
-        $runtime = [IO.Path]::GetFullPath((Join-Path $Directory $runtimeValue))
+        $runtimeValue = $runtimeValue.Replace('\', '/')
+        if ([IO.Path]::IsPathRooted($runtimeValue) -or $runtimeValue -match '^[A-Za-z]:') {
+            throw "Runtime must be relative to the plugin directory: $buildPath"
+        }
+        $runtime = [IO.Path]::GetFullPath($runtimeValue, $Directory)
         Assert-SafeInput $runtime $FixturesRoot
     }
 
     return [pscustomobject]@{
         Name             = $name
         Root             = $Directory
+        Inputs           = $inputs
+        Assets           = Join-Path $Directory 'assets'
         Source           = $source
         ManifestPath     = $manifestPath
         Manifest         = $manifest
@@ -258,13 +319,14 @@ function Set-PluginVersion($Plugin, [string]$Version, [switch]$DebugVersion) {
     return $versioned
 }
 
-function Get-Plugins {
+function Get-Plugins([string[]]$Names) {
     Assert-PlainDirectory $FixturesRoot
     $plugins = [System.Collections.Generic.List[object]]::new()
     $failures = [System.Collections.Generic.List[string]]::new()
     $directories = Get-ChildItem -LiteralPath $FixturesRoot -Directory -Force |
         Sort-Object { $_.Name.ToLowerInvariant() }
     foreach ($directory in $directories) {
+        if ($Names -and $directory.Name -notin $Names) { continue }
         if (-not (Test-Path -LiteralPath (Join-Path $directory.FullName 'manifest.json'))) {
             continue
         }
@@ -278,6 +340,7 @@ function Get-Plugins {
         throw "Invalid plugin directories:`n  - " + ($failures -join "`n  - ")
     }
     if ($plugins.Count -eq 0) {
+        if ($Names) { throw "No matching plugins below ${FixturesRoot}: $($Names -join ', ')" }
         throw "No plugins found below $FixturesRoot"
     }
     return $plugins.ToArray()
@@ -295,12 +358,14 @@ function Find-Plugin([string]$Name, [object[]]$Plugins = $null) {
     throw "Unknown plugin '${Name}'. Available plugins: $names"
 }
 
-function Select-Plugins([string[]]$Names, [object[]]$Available) {
+function Select-Plugins([string[]]$Names, [object[]]$Available, [switch]$Snapshot) {
     $selected = [System.Collections.Generic.List[object]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in $Names) {
         if ($seen.Add($name)) {
-            $selected.Add((Find-Plugin $name $Available))
+            $plugin = Find-Plugin $name $Available
+            if ($Snapshot) { $plugin.Inputs = Get-PluginInputs $plugin }
+            $selected.Add($plugin)
         }
     }
     return $selected.ToArray()
@@ -326,7 +391,7 @@ function Resolve-OutputPath($Plugin, [string]$Value) {
     }
     $buildRoot = [IO.Path]::GetFullPath((Join-Path $DistRoot 'build'))
     if ($candidate -eq $buildRoot -or (Test-PathBelow $candidate $buildRoot)) {
-        throw "Output path must not be inside the staging directory: $buildRoot"
+        throw "Output path must not be inside the reserved build directory: $buildRoot"
     }
     Ensure-SafeDirectory (Split-Path -Parent $candidate) $DistRoot
     if ((Test-Path -LiteralPath $candidate -PathType Container) -or (Test-IsLink $candidate)) {
@@ -335,82 +400,48 @@ function Resolve-OutputPath($Plugin, [string]$Value) {
     return $candidate
 }
 
-function Copy-Assets([string]$Source, [string]$Destination) {
-    foreach ($item in (Get-ChildItem -LiteralPath $Source -Recurse -Force)) {
-        if (Test-IsLink $item.FullName) {
-            throw "Plugin assets must not contain links: $($item.FullName)"
-        }
-        $relative = [IO.Path]::GetRelativePath($Source, $item.FullName)
-        $target = Join-Path $Destination $relative
-        if ($item.PSIsContainer) {
-            $null = [IO.Directory]::CreateDirectory($target)
-        } else {
-            $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $target))
-            Copy-Item -LiteralPath $item.FullName -Destination $target -Force
-        }
-    }
-}
-
-function Stage-Plugin($Plugin) {
-    $buildRoot = Join-Path $DistRoot 'build'
-    Ensure-SafeDirectory $buildRoot $DistRoot
-    $staging = Join-Path $buildRoot $Plugin.Name
-    if (Test-Path -LiteralPath $staging) {
-        if ((Test-IsLink $staging) -or -not (Test-Path -LiteralPath $staging -PathType Container)) {
-            throw "Build directory must be a plain directory: $staging"
-        }
-        Remove-Item -LiteralPath $staging -Recurse -Force
-    }
-    $null = [IO.Directory]::CreateDirectory($staging)
-
-    $stagedManifest = Join-Path $staging 'manifest.json'
+function Get-PackageEntries($Plugin) {
+    $files = (Get-PluginInputs $Plugin).Files
+    $entries = [Collections.Generic.SortedDictionary[string, byte[]]]::new([StringComparer]::Ordinal)
     if ($Plugin.ManifestOverride) {
-        Write-TextFile $stagedManifest (ConvertTo-Json -Depth 20 -InputObject $Plugin.Manifest)
+        $json = ConvertTo-Json -Depth 20 -InputObject $Plugin.Manifest
+        $entries.Add('manifest.json', (ConvertTo-TextBytes $json))
     } else {
-        Copy-Item -LiteralPath $Plugin.ManifestPath -Destination $stagedManifest -Force
+        $entries.Add('manifest.json', $files[$Plugin.ManifestPath])
     }
-    $sourceText = [IO.File]::ReadAllText($Plugin.Source)
     if ($Plugin.Runtime) {
-        $runtimeText = [IO.File]::ReadAllText($Plugin.Runtime)
+        $sourceText = Read-InputText $files[$Plugin.Source]
+        $runtimeText = Read-InputText $files[$Plugin.Runtime]
         $generated = "// GENERATED FILE -- do not edit.`n" +
             "// Built from plugin-sources/$($Plugin.Name)/src/main.js.`n" +
             "(function () {`n" +
             "  `"use strict`";`n" +
             "$runtimeText`n$sourceText`n" +
             "})();`n"
-        Write-TextFile (Join-Path $staging 'main.js') $generated
+        $entries.Add('main.js', (ConvertTo-TextBytes $generated))
     } else {
-        Copy-Item -LiteralPath $Plugin.Source -Destination (Join-Path $staging 'main.js') -Force
+        $entries.Add('main.js', $files[$Plugin.Source])
     }
 
-    $assets = Join-Path $Plugin.Root 'assets'
-    if (Test-Path -LiteralPath $assets -PathType Container) {
-        Assert-SafeInput $assets $FixturesRoot -Directory
-        Copy-Assets $assets (Join-Path $staging 'assets')
+    foreach ($path in $files.Keys) {
+        if (Test-PathBelow $path $Plugin.Assets) {
+            $name = [IO.Path]::GetRelativePath($Plugin.Root, $path).Replace([IO.Path]::DirectorySeparatorChar, [char]'/')
+            if ($name.Contains('\') -or $name.Contains(':')) { throw "Invalid asset path: $path" }
+            $entries.Add($name, $files[$path])
+        }
     }
-    return $staging
+    return ,$entries
 }
 
-function New-PluginPackage($Plugin, [string]$OutputValue) {
+function New-PluginPackage($Plugin, [string]$OutputValue, [switch]$IncludeBytes) {
     Write-Host "[info] Packaging $($Plugin.Name) v$($Plugin.Version) ($(Get-BuildStrategy $Plugin))"
     $output = Resolve-OutputPath $Plugin $OutputValue
-    $staging = Stage-Plugin $Plugin
-    $temporary = Join-Path (Split-Path -Parent $output) ('.' + (Split-Path -Leaf $output) + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $entries = Get-PackageEntries $Plugin
+    $buffer = [IO.MemoryStream]::new()
     try {
-        $names = [System.Collections.Generic.List[string]]::new()
-        $names.Add('manifest.json')
-        $names.Add('main.js')
-        $assets = Join-Path $staging 'assets'
-        if (Test-Path -LiteralPath $assets -PathType Container) {
-            foreach ($file in (Get-ChildItem -LiteralPath $assets -Recurse -Force -File)) {
-                $names.Add(([IO.Path]::GetRelativePath($staging, $file.FullName) -replace '\\', '/'))
-            }
-        }
-        $names.Sort([StringComparer]::Ordinal)
-
-        $archive = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
+        $archive = [IO.Compression.ZipArchive]::new($buffer, [IO.Compression.ZipArchiveMode]::Create, $true)
         try {
-            foreach ($name in $names) {
+            foreach ($name in $entries.Keys) {
                 $entry = $archive.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
                 # Fixed timestamps keep a rebuild of the same source byte-identical, which is
                 # what lets an index sha256 assert something about plugin content at all.
@@ -418,7 +449,7 @@ function New-PluginPackage($Plugin, [string]$OutputValue) {
                 $entry.ExternalAttributes = 0x1A40000
                 $stream = $entry.Open()
                 try {
-                    $bytes = [IO.File]::ReadAllBytes((Join-Path $staging $name))
+                    $bytes = $entries[$name]
                     $stream.Write($bytes, 0, $bytes.Length)
                 } finally {
                     $stream.Dispose()
@@ -427,6 +458,18 @@ function New-PluginPackage($Plugin, [string]$OutputValue) {
         } finally {
             $archive.Dispose()
         }
+        $packageBytes = $buffer.ToArray()
+    } finally {
+        $buffer.Dispose()
+    }
+    $temporary = Join-Path (Split-Path -Parent $output) ('.' + (Split-Path -Leaf $output) + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $file = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew)
+    try {
+        try {
+            $file.Write($packageBytes, 0, $packageBytes.Length)
+        } finally {
+            $file.Dispose()
+        }
         Move-Item -LiteralPath $temporary -Destination $output -Force
     } finally {
         if (Test-Path -LiteralPath $temporary) {
@@ -434,11 +477,18 @@ function New-PluginPackage($Plugin, [string]$OutputValue) {
         }
     }
     Write-Host "[ok] Created $output"
+    if ($IncludeBytes) { return [pscustomobject]@{ Path = $output; Bytes = $packageBytes } }
     return $output
 }
 
 function Get-Sha256Hex([byte[]]$Data) {
-    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Data)).ToLowerInvariant()
+    # PowerShell 7.0 runs on .NET Core 3.1, before HashData and ToHexString.
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($hash.ComputeHash($Data)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hash.Dispose()
+    }
 }
 
 Export-ModuleMember -Function Get-Plugins, Find-Plugin, Select-Plugins, New-PluginPackage,
